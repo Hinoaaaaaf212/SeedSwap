@@ -17,15 +17,15 @@ const path = require('node:path');
 const I = require('./image.cjs');
 
 const INSTALL_DIR = '/kaihen/ml/install';
-const CONFIG = '/seedswap/config.ini';
 const RUN_LOG = '/kaihen/seedsow_run.log';   // the Seedsow route's run log; SeedSwap reads the loader's lines there
 const ZERO16 = Buffer.alloc(16);
 const check = (ok, message) => { if (!ok) throw Error(message); };
 const hx = v => '0x' + BigInt(v).toString(16);
 const json = v => JSON.stringify(v, (k, x) => typeof x === 'bigint' ? hx(x) : x, 2) + '\n';
 
-// Users the guard must never allow: SD:/seedswap/config.ini exploit_user and protected_users
-// (s2_ml.lua protected_users).
+// Users the guard must never allow: config.ini exploit_user and protected_users
+// (s2_ml.lua protected_users). SD:/seedswap/config.ini if that folder already exists,
+// otherwise SD:/config/seedswap/config.ini.
 function protectedUsers(cfg) {
   const out = new Map();
   const text = '\n' + (cfg || '');
@@ -213,7 +213,9 @@ async function installLoader(run, {modloader, directory, log: print = console.lo
     if (img.guard) {                                   // before anything is written to FS
       await stage('check save guard');
       const G = img.guard;
-      const cfg = await sd.type(CONFIG) === 1 ? (await sd.read(CONFIG, 0x10000)).toString('utf8') : '';
+      const legacy = await sd.type('/seedswap') === 0;
+      const cfgPath = legacy ? '/seedswap/config.ini' : '/config/seedswap/config.ini';
+      const cfg = await sd.type(cfgPath) === 1 ? (await sd.read(cfgPath, 0x10000)).toString('utf8') : '';
       const prot = protectedUsers(cfg);
       check(typeof G.user === 'string' && G.user.length === 32 && !prot.has(G.user.toLowerCase()),
         `save guard: the allowed user must not be a protected user (${G.user})`);
@@ -225,7 +227,7 @@ async function installLoader(run, {modloader, directory, log: print = console.lo
       }
       // s2_ml.lua's wording: SeedSwap reads the program and user from this line
       log(`save guard: account saves of program ${G.program} refused (${hx(G.result)}) after pid ${helperPid} for every user except ${G.user}`);
-      if (prot.size) log(`${prot.size} protected user(s) in ${CONFIG}`);
+      if (prot.size) log(`${prot.size} protected user(s) in ${cfgPath}`);
     }
 
     await stage('check SD files');

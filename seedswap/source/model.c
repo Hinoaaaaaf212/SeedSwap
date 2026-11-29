@@ -30,7 +30,7 @@ static void load_icon(Game *g, const char *dir) {
 }
 
 static void slot_path(const Library *L, const char *id, char *out, size_t n) {
-    snprintf(out, n, SS_ROOT "/saves/%s/%s", id, L->play_user_hex);
+    snprintf(out, n, "%s/%s/%s", SAVES_DIR, id, L->play_user_hex);
 }
 
 static void load_slot(Library *L, Game *g) {
@@ -88,7 +88,7 @@ static void load_backups(Library *L) {
     L->backup_count = 0;
     VfsEntry *e;
     int n;
-    if (vfs_list(VFS_SD, SS_ROOT "/backups", &e, &n) != 0) return;
+    if (vfs_list(VFS_SD, BACKUPS_DIR, &e, &n) != 0) return;
     for (int i = 0; i < n && L->backup_count < MAX_BACKUPS; i++) {
         if (!e[i].is_dir) continue;
         Backup *b = &L->backups[L->backup_count++];
@@ -101,7 +101,7 @@ static void load_backups(Library *L) {
             snprintf(b->when, sizeof(b->when), "%.4s-%.2s-%.2s %.2s:%.2s", stamp, stamp + 4, stamp + 6, stamp + 9, stamp + 11);
         else snprintf(b->when, sizeof(b->when), "%s", stamp);
         char p[256];
-        snprintf(p, sizeof(p), SS_ROOT "/backups/%s", e[i].name);
+        snprintf(p, sizeof(p), "%s/%s", BACKUPS_DIR, e[i].name);
         tree_stats(VFS_SD, p, &b->st);
     }
     free(e);
@@ -172,7 +172,7 @@ static void builtin_id(const Host *h, char *out, size_t n) {
 
 // state.ini: host=<the host shown>, active=<Seedsow's game>, active.<host>=<another host's game>
 static void read_state(Library *L) {
-    char *state = read_text(VFS_SD, SS_ROOT "/state.ini", 8192);
+    char *state = read_text(VFS_SD, STATE_INI, 8192);
     char v[24], key[32];
     L->host = 0;
     L->host_chosen = false;
@@ -204,7 +204,7 @@ static bool write_state(const Library *L) {
             k += (size_t)snprintf(st + k, sizeof(st) - k, "active.%s=%s\n", L->hs.list[i].hex, L->hs.list[i].active_id);
     if (k < sizeof(st) && L->host_chosen) k += (size_t)snprintf(st + k, sizeof(st) - k, "host=%s\n", L->hs.list[L->host].hex);
     if (k < sizeof(st)) snprintf(st + k, sizeof(st) - k, "changed=%s\nby=SeedSwap\n", when);
-    return write_text(VFS_SD, SS_ROOT "/state.ini", st);
+    return write_text(VFS_SD, STATE_INI, st);
 }
 
 const char *lib_boot_step(const Library *L, bool capital) {
@@ -226,7 +226,7 @@ static bool title_in(const char *list, const char *hex) {
 
 void lib_load(Library *L) {
     lib_free(L);
-    mkdirs(VFS_SD, SS_ROOT "/games");
+    mkdirs(VFS_SD, GAMES_DIR);
     // loader capability: an install image built for switching on the console says so
     char *img = read_text(VFS_SD, INSTALL_DIR "/image.lua", 256 * 1024);
     L->live_sizes = img && strstr(img, "live_sizes = true");
@@ -251,17 +251,17 @@ void lib_load(Library *L) {
         L->hs.list[i].unserved = L->loader == LOADER_FIXED || !lib_host_served(L, &L->hs.list[i]);
     hosts_boot_step(lib_boot_step(L, false), L->loader != LOADER_OFF);
 
-    // games parked or described under /seedswap/games/<id>/
+    // games parked or described under /switch/seedswap/games/<id>/
     VfsEntry *e;
     int n;
-    if (vfs_list(VFS_SD, SS_ROOT "/games", &e, &n) == 0) {
+    if (vfs_list(VFS_SD, GAMES_DIR, &e, &n) == 0) {
         for (int i = 0; i < n && L->count < MAX_GAMES - 1 - HOSTS_MAX; i++) {
             if (!e[i].is_dir) continue;
             Game *g = &L->games[L->count++];
             memset(g, 0, sizeof(*g));
             g->host = -1;
             char dir[256], p[300];
-            snprintf(dir, sizeof(dir), SS_ROOT "/games/%s", e[i].name);
+            snprintf(dir, sizeof(dir), "%s/%s", GAMES_DIR, e[i].name);
             snprintf(g->id, sizeof(g->id), "%s", e[i].name);
             snprintf(p, sizeof(p), "%s/game.ini", dir);
             char *ini = read_text(VFS_SD, p, 16384);
@@ -373,7 +373,7 @@ void lib_load(Library *L) {
 
     qsort(L->games, (size_t)L->count, sizeof(Game), cmp_games);
 
-    L->journal_pending = vfs_stat(VFS_SD, SS_ROOT "/journal.ini", &d, NULL) == 0;
+    L->journal_pending = vfs_stat(VFS_SD, JOURNAL_INI, &d, NULL) == 0;
     L->sd_free = vfs_free_space(VFS_SD);
 
     // which hosts the play user has a save for; the shown host's save
@@ -398,7 +398,7 @@ void lib_load(Library *L) {
 static bool compat_paths(const Library *L, const Game *g, char *exefs, size_t en, char *gdir, size_t gn) {
     const Host *h = lib_game_host(L, g);
     if (g->builtin || g->unknown || !g->title_id || !(h || g->parked)) return false;
-    snprintf(gdir, gn, SS_ROOT "/games/%s", g->id);
+    snprintf(gdir, gn, "%s/%s", GAMES_DIR, g->id);
     if (h) snprintf(exefs, en, "%s/exefs.nsp", h->dir);
     else snprintf(exefs, en, "%s/exefs.nsp", gdir);
     return true;
@@ -423,7 +423,7 @@ static bool fit_host(Library *L, int host, const char *game_id, const char *exef
     }
     if (!hosts_npdm(h, &npdm, &n, err, errn)) return false;
     char gdir[160], old_key[17] = "", new_key[17] = "";
-    snprintf(gdir, sizeof(gdir), SS_ROOT "/games/%s", game_id);
+    snprintf(gdir, sizeof(gdir), "%s/%s", GAMES_DIR, game_id);
     bool have_key = compat_image_key(exefs, old_key), changed = false;
     bool ok = exefs_rehost(exefs, npdm, n, &changed, cb, err, errn);
     free(npdm);
@@ -494,7 +494,7 @@ bool lib_dlc_add(Library *L, int idx, const char *nsp_path, const char *keys_pat
     }
     char gdir[160], folder[160];
     const Host *h = lib_game_host(L, g);
-    snprintf(gdir, sizeof(gdir), SS_ROOT "/games/%s", g->id);
+    snprintf(gdir, sizeof(gdir), "%s/%s", GAMES_DIR, g->id);
     snprintf(folder, sizeof(folder), "%s", h ? h->dir : gdir);
     return dlc_add(nsp_path, keys_path, folder, gdir, g->title_id, g->version_code, siblings, nsiblings, cb, res, err,
                    errn);
@@ -510,7 +510,7 @@ bool lib_dlc_add_many(Library *L, int idx, const char *const *nsp_paths, int npa
     }
     char gdir[160], folder[160];
     const Host *h = lib_game_host(L, g);
-    snprintf(gdir, sizeof(gdir), SS_ROOT "/games/%s", g->id);
+    snprintf(gdir, sizeof(gdir), "%s/%s", GAMES_DIR, g->id);
     snprintf(folder, sizeof(folder), "%s", h ? h->dir : gdir);
     return dlc_add_many(nsp_paths, npaths, keys_path, folder, gdir, g->title_id, g->version_code, siblings, nsiblings,
                         cb, res, err, errn);
@@ -671,14 +671,14 @@ static void fail(char *err, size_t n, const char *what) {
     app_log("ERROR %s", err);
 }
 
-// Copy the play user's save to SD:/seedswap/backups/<stamp>-<game>-<uid8>/
+// Copy the play user's save to SD:/switch/seedswap/backups/<stamp>-<game>-<uid8>/
 static bool backup_save(Library *L, char *out_dir, size_t on, ProgressFn cb, char *err, size_t errn) {
     if (!L->play_user_set) { snprintf(err, errn, "No play user is chosen (Saves tab, Y)."); return false; }
     if (uid_protected(&L->play_user)) { snprintf(err, errn, "refused: protected user"); return false; }
     char stamp[24];
     plat_now(stamp, sizeof(stamp), true);
     int a = lib_active(L);
-    snprintf(out_dir, on, SS_ROOT "/backups/%s-%s-%.8s", stamp, a >= 0 ? L->games[a].id : "unknown", L->play_user_hex);
+    snprintf(out_dir, on, "%s/%s-%s-%.8s", BACKUPS_DIR, stamp, a >= 0 ? L->games[a].id : "unknown", L->play_user_hex);
     if (save_mount(&L->play_user, false) != 0) { fail(err, errn, "open the save"); return false; }
     TreeStats st = {0};
     tree_stats(VFS_SAVE, "/", &st);
@@ -762,7 +762,7 @@ static void prune_backups(Library *L, int keep) {
     load_backups(L);
     for (int i = keep; i < L->backup_count; i++) {
         char p[256];
-        snprintf(p, sizeof(p), SS_ROOT "/backups/%s", L->backups[i].dir);
+        snprintf(p, sizeof(p), "%s/%s", BACKUPS_DIR, L->backups[i].dir);
         vfs_rmtree(VFS_SD, p);
     }
     load_backups(L);
@@ -782,7 +782,7 @@ bool saves_backup_now(Library *L, const char *why, ProgressFn cb, char *err, siz
 bool saves_restore(Library *L, int bi, ProgressFn cb, char *err, size_t errn) {
     if (bi < 0 || bi >= L->backup_count) return false;
     char src[256], safety[256];
-    snprintf(src, sizeof(src), SS_ROOT "/backups/%s", L->backups[bi].dir);
+    snprintf(src, sizeof(src), "%s/%s", BACKUPS_DIR, L->backups[bi].dir);
     app_log("restore %s into the save of %s", src, L->play_user_hex);
     if (!backup_save(L, safety, sizeof(safety), cb, err, errn)) return false;
     int a = lib_active(L);
@@ -831,7 +831,7 @@ bool lib_switch(Library *L, int idx, ProgressFn cb, char *err, size_t errn) {
     // 0. the incoming game's code: the host's own patches must not touch it, and it must carry the host's NPDM
     if (!to->builtin) {
         char gdir[160], exefs[200];
-        snprintf(gdir, sizeof(gdir), SS_ROOT "/games/%s", to->id);
+        snprintf(gdir, sizeof(gdir), "%s/%s", GAMES_DIR, to->id);
         snprintf(exefs, sizeof(exefs), "%s/exefs.nsp", gdir);
         int changes = 0;
         char e2[300] = "";
@@ -874,12 +874,12 @@ bool lib_switch(Library *L, int idx, ProgressFn cb, char *err, size_t errn) {
     // 2. files, with a journal in case the console stops half way
     char j[512];
     snprintf(j, sizeof(j), "from=%s\nto=%s\nbackup=%s\n", from ? from->id : "", to->id, backup);
-    write_text(VFS_SD, SS_ROOT "/journal.ini", j);
+    write_text(VFS_SD, JOURNAL_INI, j);
     static const char *FILES[] = {"exefs.nsp", "romfs.bin"};
     bool ok = true;
     if (from && !from->builtin) {
         char gdir[160];
-        snprintf(gdir, sizeof(gdir), SS_ROOT "/games/%s", from->id);
+        snprintf(gdir, sizeof(gdir), "%s/%s", GAMES_DIR, from->id);
         mkdirs(VFS_SD, gdir);
         for (int i = 0; i < 2 && ok; i++) {
             char a[256], b[256];
@@ -892,7 +892,7 @@ bool lib_switch(Library *L, int idx, ProgressFn cb, char *err, size_t errn) {
         mkdirs(VFS_SD, H->dir);
         for (int i = 0; i < 2 && ok; i++) {
             char a[256], b[256];
-            snprintf(a, sizeof(a), SS_ROOT "/games/%s/%s", to->id, FILES[i]);
+            snprintf(a, sizeof(a), "%s/%s/%s", GAMES_DIR, to->id, FILES[i]);
             snprintf(b, sizeof(b), "%s/%s", H->dir, FILES[i]);
             ok = vfs_rename(VFS_SD, a, b) == 0;
         }
@@ -900,7 +900,7 @@ bool lib_switch(Library *L, int idx, ProgressFn cb, char *err, size_t errn) {
     if (!ok) { fail(err, errn, "move the game files (journal kept)"); return false; }
     snprintf(H->active_id, sizeof(H->active_id), "%s", to->id);
     write_state(L);
-    vfs_delete(VFS_SD, SS_ROOT "/journal.ini");
+    vfs_delete(VFS_SD, JOURNAL_INI);
     prune_backups(L, 30);
     app_log("switch done: %s is active in %s", to->id, H->hex);
 
@@ -909,7 +909,7 @@ bool lib_switch(Library *L, int idx, ProgressFn cb, char *err, size_t errn) {
     if (!to->builtin && to->title_id && compat_patcher_present()) {
         char gdir[160], e2[300] = "", exefs[96];
         CompatInfo info;
-        snprintf(gdir, sizeof(gdir), SS_ROOT "/games/%s", to->id);
+        snprintf(gdir, sizeof(gdir), "%s/%s", GAMES_DIR, to->id);
         snprintf(exefs, sizeof(exefs), "%s/exefs.nsp", H->dir);
         compat_load(exefs, gdir, &info);
         if (info.state == COMPAT_ST_UNKNOWN || info.state == COMPAT_ST_PENDING) {
@@ -980,15 +980,15 @@ bool lib_host_add(Library *L, uint64_t id, const char *name, char *err, size_t e
     }
     char stamp[24], backup[96], hex[17], path[96], ini[160];
     plat_now(stamp, sizeof(stamp), true);
-    snprintf(backup, sizeof(backup), SS_ROOT "/install-backups/%s", stamp);
+    snprintf(backup, sizeof(backup), "%s/%s", INSTALL_BACKUPS_DIR, stamp);
     if (!hostimg_retitle(INSTALL_DIR, L->hs.spares[0], id, backup, err, errn)) {
         app_log("ERROR add host %016llx: %s", (unsigned long long)id, err);
         return false;
     }
     hosts_hex(id, hex);
-    snprintf(path, sizeof(path), HOSTS_DIR "/%s", hex);
+    snprintf(path, sizeof(path), "%s/%s", HOSTS_DIR, hex);
     mkdirs(VFS_SD, path);
-    snprintf(path, sizeof(path), HOSTS_DIR "/%s/host.ini", hex);
+    snprintf(path, sizeof(path), "%s/%s/host.ini", HOSTS_DIR, hex);
     snprintf(ini, sizeof(ini), "name=%s\n", name && name[0] ? name : hex);
     write_text(VFS_SD, path, ini);
     app_log("host added: %s (%s)", hex, name ? name : "");

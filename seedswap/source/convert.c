@@ -422,7 +422,7 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
         if (progs[i].index == c->index) pi = i;
     char id[24], gdir[160], folder[160], path[300], part_romfs[300], part_exefs[300];
     snprintf(id, sizeof(id), "%016llx", (unsigned long long)c->program_id);
-    snprintf(gdir, sizeof(gdir), SS_ROOT "/games/%s", id);
+    snprintf(gdir, sizeof(gdir), "%s/%s", GAMES_DIR, id);
     int lib = library_index(L, c->program_id);
     Game *old = lib >= 0 ? &L->games[lib] : NULL;
     snprintf(folder, sizeof(folder), "%s", old && old->active ? lib_host(L)->dir : gdir);

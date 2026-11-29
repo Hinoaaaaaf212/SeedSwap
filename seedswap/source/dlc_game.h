@@ -33,7 +33,7 @@ typedef struct {
 // A short name for a DLC ID, from SeedSwap's own table; "" when unknown.
 const char *dlc_known_name(uint64_t title_id);
 // folder: where the game's exefs.nsp and romfs.bin are now (the overlay folder or its own folder);
-// game_dir: SD:/seedswap/games/<id>. siblings: other DLC dumps on the card (any game; the ones of this
+// game_dir: SD:/switch/seedswap/games/<id>. siblings: other DLC dumps on the card (any game; the ones of this
 // game are read to compare with when the new dump is not an original, see dumpcheck.h). A dump that is
 // not an original and lacks files the game's original packs hold is refused.
 bool dlc_add(const char *nsp_path, const char *keys_path, const char *folder, const char *game_dir, uint64_t program_id,

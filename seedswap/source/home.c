@@ -346,7 +346,7 @@ static bool job_open(const char *base_path, const char *update_path, const char 
 // ---- SeedSwap's list of its installs
 
 static void ini_path(uint64_t app, char *out, size_t n) {
-    snprintf(out, n, HOME_DIR "/%016llx.ini", (unsigned long long)app);
+    snprintf(out, n, "%s/%016llx.ini", HOME_DIR, (unsigned long long)app);
 }
 
 static void codeinfo_path(uint64_t program, char *out, size_t n) {
@@ -412,7 +412,7 @@ int home_list(HomeInstall *out, int max) {
     for (int i = 0; i < count && n < max; i++) {
         if (e[i].is_dir || !ends_with(e[i].name, ".ini")) continue;
         char path[300];
-        snprintf(path, sizeof(path), HOME_DIR "/%s", e[i].name);
+        snprintf(path, sizeof(path), "%s/%s", HOME_DIR, e[i].name);
         char *t = read_text(VFS_SD, path, 64 * 1024);
         if (t && parse_install(t, &out[n])) n++;
         free(t);
@@ -773,9 +773,9 @@ static bool find_donor(const uint8_t *game, size_t gn, Donor *d, char *why, size
         uint8_t *npdm = NULL, *info = NULL;
         size_t n = 0, in = 0;
         uint32_t off, size;
-        snprintf(p, sizeof(p), HOSTS_DIR "/%s/main.npdm", ents[i].name);
+        snprintf(p, sizeof(p), "%s/%s/main.npdm", HOSTS_DIR, ents[i].name);
         bool ok = read_blob(VFS_SD, p, 0x4000, (void **)&npdm, &n);
-        snprintf(p, sizeof(p), HOSTS_DIR "/%s/codeinfo.bin", ents[i].name);
+        snprintf(p, sizeof(p), "%s/%s/codeinfo.bin", HOSTS_DIR, ents[i].name);
         ok = ok && read_blob(VFS_SD, p, 0x1000, (void **)&info, &in) && in == 0x1a4;
         if (ok) seen++;
         ok = ok && npdm_acid_key_bits(npdm, n) == 3072 && npdm_host_ok(npdm, n, id, info, in, w, sizeof(w)) &&
@@ -793,7 +793,7 @@ static bool find_donor(const uint8_t *game, size_t gn, Donor *d, char *why, size
             memcpy(d->info, info, sizeof(d->info));
             npdm = NULL;
             snprintf(d->name, sizeof(d->name), "%s", ents[i].name);
-            snprintf(p, sizeof(p), HOSTS_DIR "/%s/host.ini", ents[i].name);
+            snprintf(p, sizeof(p), "%s/%s/host.ini", HOSTS_DIR, ents[i].name);
             char *ini = read_text(VFS_SD, p, 4096), *nm = ini ? strstr(ini, "name=") : NULL;
             if (nm && (nm == ini || nm[-1] == '\n')) {
                 nm += 5;

@@ -14,7 +14,7 @@
 --       fingerprint, SD object, registry, context, runtime pages, lfs_initialize, gateway, hooks,
 --       lfs_activate. Without the image, M2 runs its allocate/free self-test instead.
 --   B   first, only when the launcher's B entry set _G.__s2_install_nro: copy save:/seedswap.nro to
---       SD:/switch/seedswap.nro (see install_nro below); failures never stop M1-M3 or kaiHEN.
+--       SD:/switch/seedswap/seedswap.nro (see install_nro below); failures never stop M1-M3 or kaiHEN.
 --   Images may carry two semi-untethered options (tools/build_install_image.cjs, default on):
 --     guard       FS save-open guard. Its two hooked FS functions are fingerprinted whole; the pid
 --                 floor (live value `pidfloor`) is the helper RO's pid, so the running exploit
@@ -44,16 +44,19 @@ local REFERENCE = {name = "a8cf885c", text_bytes = 0x24e000, notifier_slot4 = 0x
 local CMD = {challenge = 0x524f0001, info = 0x524f0010, read = 0x524f0011, map = 0x524f0012,
     unmap = 0x524f0013, patch = 0x524f0014, perm = 0x524f0015, bulk = 0x524f0016}
 -- Seedsow saves that tools never write: main (research files) and third (exploit save) users of the
--- first console. Other consoles' come from SeedSwap's SD:/seedswap/config.ini (exploit_user, which
+-- first console. Other consoles' come from SeedSwap's config.ini (exploit_user, which
 -- SeedSwap fills by finding the chain's files in a user's Seedsow save, and protected_users); the save
--- guard check below refuses an image that would let any of them in.
-local PROTECTED_USERS = {}   -- release: each console's come from SD:/seedswap/config.ini
+-- guard check below refuses an image that would let any of them in. Path: SD:/seedswap/config.ini
+-- when that folder already exists, otherwise SD:/config/seedswap/config.ini.
+local PROTECTED_USERS = {}   -- release: each console's come from SeedSwap's config.ini
 
--- PROTECTED_USERS plus the users SD:/seedswap/config.ini names (read: function(path, max) -> string)
-local function protected_users(read, log)
+-- PROTECTED_USERS plus the users config.ini names (read: function(path, max) -> string)
+-- legacy: true when SD:/seedswap already exists, so the same file SeedSwap itself reads is used.
+local function protected_users(read, log, legacy)
     local out, added = {}, 0
     for uid, why in pairs(PROTECTED_USERS) do out[uid] = why end
-    local ok, cfg = pcall(read, "/seedswap/config.ini", 0x4000)
+    local path = legacy and "/seedswap/config.ini" or "/config/seedswap/config.ini"
+    local ok, cfg = pcall(read, path, 0x4000)
     if not ok or type(cfg) ~= "string" then return out end
     for _, key in ipairs({"exploit_user", "protected_users"}) do
         local v = ("\n" .. cfg):match("\n%s*" .. key .. "%s*=([^\r\n]*)")
@@ -62,7 +65,7 @@ local function protected_users(read, log)
             if #uid == 32 and not out[uid] then out[uid] = key; added = added + 1 end
         end
     end
-    if added > 0 then log("protected users: " .. added .. " more from /seedswap/config.ini") end
+    if added > 0 then log("protected users: " .. added .. " more from " .. path) end
     return out
 end
 
@@ -73,8 +76,8 @@ end
 -- "0.12.0", compared as numbers; when either can't be read the save copy is installed as before).
 -- New bytes go to a .tmp file, are compared byte for byte with the save copy, then the old copy is
 -- deleted and the .tmp renamed into place. Any failure is logged and M1-M3 and kaiHEN continue as on A.
-local NRO = {save = "seedswap.nro", dir = "/switch", path = "/switch/seedswap.nro",
-    tmp = "/switch/seedswap.nro.tmp", max = 0x4000000, part = 0x10000}
+local NRO = {save = "seedswap.nro", dir = "/switch/seedswap", path = "/switch/seedswap/seedswap.nro",
+    tmp = "/switch/seedswap/seedswap.nro.tmp", old = "/switch/seedswap.nro", max = 0x4000000, part = 0x10000}
 
 local function install_nro(h, log)
     local P, env = h.P, h.env
@@ -171,19 +174,37 @@ local function install_nro(h, log)
         return false
     end
 
-    if not exists(NRO.dir) then
-        local cr = fs.ipc_create_directory(sdh, NRO.dir)
-        assert(cr == 0, "cannot create " .. NRO.dir .. " (" .. hx(cr or 0) .. ")")
+    local function ensure_dir(path)
+        if exists(path) then return end
+        local parent = path:match("^(.*)/[^/]+$")
+        if parent and parent ~= "" then ensure_dir(parent) end
+        local cr = fs.ipc_create_directory(sdh, path)
+        assert(cr == 0, "cannot create " .. path .. " (" .. hx(cr or 0) .. ")")
     end
-    local had = exists(NRO.path)
-    if had and same_as_save(NRO.path) then
+    local function drop_loose()
+        if exists(NRO.old) then fs.ipc_delete_file(sdh, NRO.old) end
+        if exists(NRO.old .. ".tmp") then fs.ipc_delete_file(sdh, NRO.old .. ".tmp") end
+    end
+    local function take_loose(src, why)
+        ensure_dir(NRO.dir)
+        if exists(NRO.path) then fs.ipc_delete_file(sdh, NRO.path) end
+        local rr = fs.ipc_rename_file(sdh, src, NRO.path)
+        assert(rr == 0, "rename " .. src .. " -> " .. NRO.path .. " failed (" .. hx(rr or 0) .. ")")
+        log(string.format("moved %s to %s (%s)", src, NRO.path, why))
+    end
+    ensure_dir(NRO.dir)
+    local src = exists(NRO.path) and NRO.path or (exists(NRO.old) and NRO.old or nil)
+    local had = src ~= nil
+    if src and same_as_save(src) then
+        if src ~= NRO.path then take_loose(src, "already up to date") end
+        drop_loose()
         log(string.format("%s is already up to date (%d B); nothing written", NRO.path, size))
         return "same"
     end
-    if had then                                  -- never put an older SeedSwap over a newer one
+    if src then                                  -- never put an older SeedSwap over a newer one
         local sv, st = nro_version(save_read)
         local dv, dt
-        local fh = fs.ipc_open_file(sdh, NRO.path, 1, 0x301)
+        local fh = fs.ipc_open_file(sdh, src, 1, 0x301)
         if fh ~= 0 then
             local fsize = fs.ipc_file_get_size(fh)
             dv, dt = nro_version(function(at, n)
@@ -193,6 +214,8 @@ local function install_nro(h, log)
             rt.close_handle(fh)
         end
         if sv and dv and newer(dv, sv) then
+            if src ~= NRO.path then take_loose(src, "newer than the save") end
+            drop_loose()
             log(string.format("%s is SeedSwap %s, newer than the save's %s; kept", NRO.path, dt, st))
             return "newer"
         end
@@ -223,13 +246,15 @@ local function install_nro(h, log)
         error(errw, 0)
     end
 
-    if had then
+    local had_path = exists(NRO.path)
+    if had_path then
         local dr = fs.ipc_delete_file(sdh, NRO.path)
         assert(dr == 0, "cannot delete the old " .. NRO.path .. " (" .. hx(dr or 0) .. "); new copy left at " .. NRO.tmp)
     end
     local rr = fs.ipc_rename_file(sdh, NRO.tmp, NRO.path)
     assert(rr == 0, "rename " .. NRO.tmp .. " -> " .. NRO.path .. " failed (" .. hx(rr or 0) .. ")")
-    log(string.format("installed %s (%d B, read back identical%s)", NRO.path, size, had and ", replaced the old copy" or ""))
+    drop_loose()
+    log(string.format("installed %s (%d B, read back identical%s)", NRO.path, size, (had_path or had) and ", replaced the old copy" or ""))
     return "installed"
 end
 
@@ -691,7 +716,8 @@ function ML.run(h)
         if img.guard then                                    -- before anything is written to FS
             st.stage = "check save guard"
             local G = img.guard
-            local protected = protected_users(sd_str, log)
+            local e = fs.ipc_get_entry_type(sdh, "/seedswap", 0x301)
+            local protected = protected_users(sd_str, log, e.transport == 0 and e.result == 0)
             assert(type(G.user) == "string" and #G.user == 32 and not protected[G.user:lower()],
                 "save guard: the allowed user must not be a protected user (" .. tostring(G.user) .. ")")
             assert(type(helper_pid) == "number" and helper_pid > 0 and helper_pid == helper_pid_echo,

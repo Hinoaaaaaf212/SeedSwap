@@ -9,11 +9,9 @@
 #include "util.h"
 
 // The system patcher: the `main` file of system program 0400000000000052 (cmptldr), copied from the
-// console's own system by compat_ensure_patcher. Without it SeedSwap applies nothing.
-#define COMPAT_PATCHER SS_ROOT "/system/cmptldr.nso"
-// Present while a copy is under way: a copy that never finished (SeedSwap closed or crashed) is not
-// tried again at start, only when asked for.
-#define COMPAT_PATCHER_TRY SS_ROOT "/system/cmptldr.try"
+// console's own system by compat_ensure_patcher to COMPAT_PATCHER. Without it SeedSwap applies nothing.
+// COMPAT_PATCHER_TRY is present while a copy is under way: a copy that never finished (SeedSwap closed
+// or crashed) is not tried again at start, only when asked for.
 // The game image as it was before patching, kept once per game in its SeedSwap folder.
 #define COMPAT_ORIGINAL "exefs-nocompat.nsp"
 

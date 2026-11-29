@@ -11,7 +11,7 @@
 //    refused. The host's NPDM comes from the loader's report: the runtime logs every listed title's
 //    main.npdm and code verification data ("Host NPDM" / "Host code info" rows) when it starts.
 //    SeedSwap keeps the ones that check out (ACID signature, program ID, the code data verifies under
-//    the NPDM's own key) in SD:/seedswap/hosts/<id>/.
+//    the NPDM's own key) in SD:/switch/seedswap/hosts/<id>/ (or SD:/seedswap/hosts/<id>/ when that folder already exists).
 //  * Moving a game to another host rewrites only its exefs.nsp's main.npdm: the new host's NPDM with
 //    the game's process fields (pc/rehost.py does the same on the PC).
 //  * The system patches a Switch 1 program by the ID it runs as (cmptldr), so a host that has
@@ -25,9 +25,7 @@
 #define HOST_SPARES_MAX 15
 #define INSTALL_DIR "/kaihen/ml/install"
 #define HOSTS_INI INSTALL_DIR "/hosts.ini"
-#define HOSTS_DIR SS_ROOT "/hosts"
 #define LOADER_LOGS "/ns2jb-modloader/logs"
-#define LEGACY_HOST_NPDM SS_ROOT "/system/seedsow-main.npdm"
 // A host's data from the loader in the same boot: SeedSwap leaves an empty file here; the loader
 // (runtime with lfs_host_file, 2026-11-23) fills it the next time that title starts and closes it.
 // "HPRB", u32 1, u64 program, u32 npdm size, u32 info size, 8 zero bytes, npdm, info.
@@ -57,7 +55,7 @@ typedef struct {
     char note[160];        // what hosts_load or hosts_import had to say ("" = nothing)
 } HostSet;
 
-// Reads hosts.ini (else Seedsow alone), the hosts' names (SD:/seedswap/hosts/<id>/host.ini, else
+// Reads hosts.ini (else Seedsow alone), the hosts' names (SD:/switch/seedswap/hosts/<id>/host.ini, else
 // the console's list of installed games) and whether their NPDM is known.
 void hosts_load(HostSet *s);
 int hosts_find(const HostSet *s, uint64_t id);

@@ -66,7 +66,7 @@ bool compat_ensure_patcher(bool at_start, char *err, size_t errn) {
         return false;
     }
     vfs_delete(VFS_SD, COMPAT_PATCHER_TRY);   // a stale one, when asked for
-    if (!mkdirs(VFS_SD, SS_ROOT "/system") || vfs_create(VFS_SD, COMPAT_PATCHER_TRY, 0) != 0) {
+    if (!mkdirs(VFS_SD, SYSTEM_DIR) || vfs_create(VFS_SD, COMPAT_PATCHER_TRY, 0) != 0) {
         snprintf(err, errn, "SD:%s/system can't be written (%s).", SS_ROOT, vfs_last_error());
         return false;
     }
@@ -90,7 +90,7 @@ bool compat_ensure_patcher(bool at_start, char *err, size_t errn) {
         return false;
     }
     // write beside, read back, then rename into place
-    const char *part = SS_ROOT "/system/cmptldr.nso.part";
+    const char *part = COMPAT_PATCHER_PART;
     vfs_delete(VFS_SD, part);
     bool ok = false;
     VfsFile *f = vfs_create(VFS_SD, part, (int64_t)n) == 0 ? vfs_open(VFS_SD, part, true) : NULL;

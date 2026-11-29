@@ -8,7 +8,6 @@
 
 #include "stb_cfg.h"
 
-#define CONFIG SS_ROOT "/config.ini"
 #define LOADER_LUA "/kaihen/s2_ml.lua"   // the loader; its PROTECTED_USERS are users it never lets games near
 
 // The system cannot say which user has the exploit save: under kaiHEN the account service's "preselected"
@@ -234,7 +233,7 @@ static bool user_label(const Uid *u, const char *hex, char *out, size_t n) {
 }
 
 void users_load(Library *L) {
-    char *cfg = read_text(VFS_SD, CONFIG, 4096);
+    char *cfg = read_text(VFS_SD, CONFIG_INI, 4096);
     char user[48] = {0};
     g_kept[0] = g_exploit[0] = 0;   // g_ns2jb stays: find_exploit looks once per run
     if (cfg) {
@@ -321,9 +320,12 @@ const char *users_change_blocker(const Library *L, const UserRow *row) {
     if (row->loader) return "The loader protects this user, so its save can't be used.";
     if (row->kept_out) return "This user is kept out. Press Y to allow it.";
     if (row->not_guard) {
-        if (guard_nobody())
-            return "SeedSwap couldn't find the user with the exploit save, so it can't set up the loader. Add "
-                   "exploit_user=<that user's ID> to SD:/seedswap/config.ini.";
+        if (guard_nobody()) {
+            snprintf(why, sizeof(why),
+                     "SeedSwap couldn't find the user with the exploit save, so it can't set up the loader. Add "
+                     "exploit_user=<that user's ID> to SD:%s.", CONFIG_INI);
+            return why;
+        }
         snprintf(why, sizeof(why), "Only %s can play games with this loader.", g_guard_name);
         return why;
     }
@@ -343,7 +345,7 @@ const char *users_change_blocker(const Library *L, const UserRow *row) {
 
 // config.ini: set a key (value NULL removes it), keeping the other lines
 static bool config_set(const char *key, const char *value) {
-    char *t = read_text(VFS_SD, CONFIG, 4096);
+    char *t = read_text(VFS_SD, CONFIG_INI, 4096);
     const char *src = t ? t : "";
     size_t kl = strlen(key), cap = strlen(src) + (value ? strlen(value) : 0) + kl + 8;
     char *out = malloc(cap), *o = out;
@@ -367,8 +369,8 @@ static bool config_set(const char *key, const char *value) {
     }
     if (value && !done) o += sprintf(o, "%s=%s\n", key, value);
     *o = 0;
-    mkdirs(VFS_SD, SS_ROOT);
-    bool ok = write_text(VFS_SD, CONFIG, out);
+    mkdirs(VFS_SD, SS_CONFIG);
+    bool ok = write_text(VFS_SD, CONFIG_INI, out);
     free(out);
     free(t);
     return ok;
@@ -383,14 +385,14 @@ bool users_set_play(Library *L, const UserRow *row, char *err, size_t errn) {
     if (users_guard_differs(row->hex)) {   // the save guard follows: the loader lets this user play after a restart
         char stamp[24], backup[96];
         plat_now(stamp, sizeof(stamp), true);
-        snprintf(backup, sizeof(backup), SS_ROOT "/install-backups/%s", stamp);
+        snprintf(backup, sizeof(backup), "%s/%s", INSTALL_BACKUPS_DIR, stamp);
         if (!hostimg_set_guard(INSTALL_DIR, row->hex, backup, err, errn)) {
             app_log("ERROR save guard for %s: %s", row->hex, err);
             return false;
         }
     }
     if (!config_set("play_user", row->hex)) {
-        snprintf(err, errn, "SD:/seedswap/config.ini could not be written: %s", vfs_last_error());
+        snprintf(err, errn, "SD:%s could not be written: %s", CONFIG_INI, vfs_last_error());
         return false;
     }
     app_log("play user: %s (%s), was %s", row->hex, row->name, L->play_user_set ? L->play_user_hex : "none");
@@ -422,7 +424,7 @@ bool users_toggle_kept_out(Library *L, const UserRow *row, char *err, size_t err
         snprintf(list, sizeof(list), "%s%s%s", g_kept, g_kept[0] ? "," : "", row->hex);
     }
     if (!config_set("protected_users", list[0] ? list : NULL)) {
-        snprintf(err, errn, "SD:/seedswap/config.ini could not be written: %s", vfs_last_error());
+        snprintf(err, errn, "SD:%s could not be written: %s", CONFIG_INI, vfs_last_error());
         return false;
     }
     app_log("%s %s (%s)", row->kept_out ? "let in again:" : "kept out:", row->hex, row->name);

@@ -11,7 +11,7 @@ It sends every file in out/save/ except:
   - the launcher's protected files (core.lua, http.lua, inject.lua, inject.iet, proggy.ttf,
     save9999.dat, saveg.dat, system.dat): the server refuses them, and the save already has them;
   - seedswap.nro: too big for the server. Copy out/sd/ to the SD card instead; it has
-    switch/seedswap.nro.
+    switch/seedswap/seedswap.nro.
 inject2.lua (the launcher menu) goes last, so the new menu only appears once everything else is in.
 Each file is one PUT /save?path=<name>; the server writes it and commits the save.
 

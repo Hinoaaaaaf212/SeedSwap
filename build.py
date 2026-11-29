@@ -195,7 +195,7 @@ def main(argv=None) -> int:
     sd = {p.relative_to(HERE / "sd").as_posix(): p.read_bytes()
           for p in sorted((HERE / "sd").rglob("*")) if p.is_file()}
     sd[rel] = helper
-    sd["switch/seedswap.nro"] = nro
+    sd["switch/seedswap/seedswap.nro"] = nro
 
     shown = re.search(rb'print\(" SeedSwap ([0-9][0-9.]*)"\)', save["inject2.lua"])
     if not shown or shown.group(1).decode() != nro_version(nro):

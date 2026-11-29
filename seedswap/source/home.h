@@ -5,14 +5,13 @@
 // and the record to ns. FS's header signature check has to be off (loader --sig-patch), and Loader
 // gets the original header's signature from /ns2jb-modloader/codeinfo/<program>.bin.
 // SeedSwap never installs over a title it did not install; its own installs are listed in
-// SD:/seedswap/home/<app>.ini, which is what home_remove undoes.
+// SD:/switch/seedswap/home/<app>.ini, which is what home_remove undoes.
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
 
 #include "util.h"
 
-#define HOME_DIR SS_ROOT "/home"
 #define HOME_CODEINFO_DIR "/ns2jb-modloader/codeinfo"
 #define HOME_MAX_INSTALLS 64
 
@@ -36,7 +35,7 @@ bool home_check(const char *base_path, const char *update_path, const char *keys
 // false; everything written so far is then removed again.
 bool home_install(const char *base_path, const char *update_path, const char *keys_path, ProgressFn cb,
                   HomeInstall *out, char *err, size_t errn);
-// SeedSwap's own installs (from SD:/seedswap/home), at most max.
+// SeedSwap's own installs (from SD:/switch/seedswap/home), at most max.
 int home_list(HomeInstall *out, int max);
 bool home_is_ours(uint64_t app);
 // Removes one of SeedSwap's installs: record, content lists, NCAs, code info files.

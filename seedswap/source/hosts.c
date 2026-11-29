@@ -210,7 +210,7 @@ static bool g_loader_running;
 
 static void host_name(Host *h, AppEntry *apps, int *napps) {
     char p[96];
-    snprintf(p, sizeof(p), HOSTS_DIR "/%s/host.ini", h->hex);
+    snprintf(p, sizeof(p), "%s/%s/host.ini", HOSTS_DIR, h->hex);
     char *ini = read_text(VFS_SD, p, 4096);
     if (ini) ini_get(ini, "name", h->name, sizeof(h->name));
     free(ini);
@@ -222,9 +222,9 @@ static void host_name(Host *h, AppEntry *apps, int *napps) {
             snprintf(h->name, sizeof(h->name), "%s", apps[i].name);
             char text[160];
             snprintf(text, sizeof(text), "name=%s\n", h->name);
-            snprintf(p, sizeof(p), HOSTS_DIR "/%s", h->hex);
+            snprintf(p, sizeof(p), "%s/%s", HOSTS_DIR, h->hex);
             mkdirs(VFS_SD, p);
-            snprintf(p, sizeof(p), HOSTS_DIR "/%s/host.ini", h->hex);
+            snprintf(p, sizeof(p), "%s/%s/host.ini", HOSTS_DIR, h->hex);
             write_text(VFS_SD, p, text);
             return;
         }
@@ -263,8 +263,8 @@ void hosts_load(HostSet *s) {
         if (apps) host_name(h, apps, &napps);
         else snprintf(h->name, sizeof(h->name), "%s", h->id == SEEDSOW_TITLE ? "Seedsow Lullaby" : h->hex);
         char q[96];
-        snprintf(p, sizeof(p), HOSTS_DIR "/%s/main.npdm", h->hex);
-        snprintf(q, sizeof(q), HOSTS_DIR "/%s/codeinfo.bin", h->hex);
+        snprintf(p, sizeof(p), "%s/%s/main.npdm", HOSTS_DIR, h->hex);
+        snprintf(q, sizeof(q), "%s/%s/codeinfo.bin", HOSTS_DIR, h->hex);
         h->npdm = (exists(p) && exists(q)) || (h->id == SEEDSOW_TITLE && (exists(p) || seedsow_npdm(NULL, NULL)));
     }
     free(apps);
@@ -289,9 +289,9 @@ bool hosts_npdm(const Host *h, uint8_t **out, size_t *n, char *err, size_t errn)
     char p[128], why[120], text[320];
     void *npdm = NULL, *info = NULL;
     size_t nn = 0, in = 0;
-    snprintf(p, sizeof(p), HOSTS_DIR "/%s/main.npdm", h->hex);
+    snprintf(p, sizeof(p), "%s/%s/main.npdm", HOSTS_DIR, h->hex);
     if (read_blob(VFS_SD, p, 0x10000, &npdm, &nn)) {
-        snprintf(p, sizeof(p), HOSTS_DIR "/%s/codeinfo.bin", h->hex);
+        snprintf(p, sizeof(p), "%s/%s/codeinfo.bin", HOSTS_DIR, h->hex);
         bool have_info = read_blob(VFS_SD, p, 0x1000, &info, &in);
         bool ok = npdm_host_ok(npdm, nn, h->id, have_info ? info : NULL, in, why, sizeof(why)) &&
                   (have_info || (h->id == SEEDSOW_TITLE && host_npdm_valid(npdm, nn)));
@@ -302,7 +302,7 @@ bool hosts_npdm(const Host *h, uint8_t **out, size_t *n, char *err, size_t errn)
             return true;
         }
         free(npdm);
-        app_log("host %s: the NPDM in " HOSTS_DIR " is not used: %s", h->hex, have_info ? why : "no code data with it");
+        app_log("host %s: the NPDM in %s is not used: %s", h->hex, HOSTS_DIR, have_info ? why : "no code data with it");
     }
     if (h->id == SEEDSOW_TITLE && seedsow_npdm(out, n)) return true;
     // Seedsow too: a card without the PC's files learns it from the loader like any other host
@@ -348,16 +348,16 @@ static bool seedsow_npdm(uint8_t **out, size_t *n) {
         int count = 0;
         static const char *NAMES[] = {"exefs.nsp", "exefs-nocompat.nsp", "exefs-nodlc.nsp"};
         char p[320];
-        if (!found && vfs_list(VFS_SD, SS_ROOT "/games", &e, &count) == 0) {
+        if (!found && vfs_list(VFS_SD, GAMES_DIR, &e, &count) == 0) {
             for (int i = 0; !found && i < count; i++)
                 for (int k = 0; !found && e[i].is_dir && k < 3; k++) {
-                    snprintf(p, sizeof(p), SS_ROOT "/games/%s/%s", e[i].name, NAMES[k]);
+                    snprintf(p, sizeof(p), "%s/%s/%s", GAMES_DIR, e[i].name, NAMES[k]);
                     found = npdm_in_image(p, &npdm, &nn);
                 }
             free(e);
         }
         if (!found) return false;
-        mkdirs(VFS_SD, SS_ROOT "/system");
+        mkdirs(VFS_SD, SYSTEM_DIR);
         write_file(LEGACY_HOST_NPDM, npdm, nn);
     }
     if (out) {
@@ -492,7 +492,7 @@ static int cmp_names_desc(const void *a, const void *b) {
 
 static bool store_host(Host *host, const uint8_t *npdm, size_t nn, const uint8_t *info, size_t in, const char *from) {
     char dir[96], p[128], ini[200];
-    snprintf(dir, sizeof(dir), HOSTS_DIR "/%s", host->hex);
+    snprintf(dir, sizeof(dir), "%s/%s", HOSTS_DIR, host->hex);
     mkdirs(VFS_SD, dir);
     snprintf(p, sizeof(p), "%s/codeinfo.bin", dir);
     bool ok = write_file(p, info, in);

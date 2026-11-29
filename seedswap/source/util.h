@@ -6,8 +6,32 @@
 
 #include "platform.h"
 
-#define SS_ROOT "/seedswap"
+#define SS_ROOT_LEGACY "/seedswap"
+#define SS_ROOT_NEW    "/switch/seedswap"
+#define SS_CONFIG_NEW  "/config/seedswap"
 #define OVERLAY_DIR "/ns2jb-modloader/contents/0100ee5021c9e000"
+
+// Data lives at SS_ROOT, logs and config.ini at SS_CONFIG. If /seedswap already exists, both stay there.
+extern const char *SS_ROOT;
+extern const char *SS_CONFIG;
+extern char HOSTS_DIR[];
+extern char HOME_DIR[];
+extern char NSP_DIR[];
+extern char GAMES_DIR[];
+extern char BACKUPS_DIR[];
+extern char SAVES_DIR[];
+extern char SYSTEM_DIR[];
+extern char INSTALL_BACKUPS_DIR[];
+extern char STATE_INI[];
+extern char JOURNAL_INI[];
+extern char CONFIG_INI[];
+extern char LOG_PATH[];
+extern char PROD_KEYS_SS[];
+extern char COMPAT_PATCHER[];
+extern char COMPAT_PATCHER_TRY[];
+extern char COMPAT_PATCHER_PART[];
+extern char LEGACY_HOST_NPDM[];
+void ss_paths_init(void);
 
 // progress callback: frac 0..1 (negative = indeterminate), short status text; return false to abort
 typedef bool (*ProgressFn)(float frac, const char *text);

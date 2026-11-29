@@ -52,6 +52,8 @@ If it stops with "429", wait ten minutes and run it again.
 
 Copy everything inside `out/sd/` to the root of the SD card. Leave kaiHEN's own files as they are.
 
+SeedSwap keeps its data in `SD:/switch/seedswap/` and its logs and `config.ini` in `SD:/config/seedswap/`. If you already have `SD:/seedswap/` from an earlier build, that folder is still used as it is.
+
 ## 3. Write the Seedsow save
 
 1. On the Switch 2, switch to the spare user and start Seedsow. Wait for the title screen, then close
@@ -105,7 +107,7 @@ Run the launcher (Seedsow → A) every time you turn the console on.
 ## 5. Add games
 
 1. Copy your `prod.keys` to `SD:/switch/prod.keys`.
-2. Copy your dumps to `SD:/seedswap/nsp/`, with their updates and DLC. SeedSwap reads `.nsp`, `.nsz`,
+2. Copy your dumps to `SD:/switch/seedswap/nsp/`, with their updates and DLC. SeedSwap reads `.nsp`, `.nsz`,
    `.xci` and `.xcz`. On a FAT32 card, a dump over 4 GB can be a split folder (`game.nsp/00`, `01`, ...).
 3. In SeedSwap, open **Convert** and press **Y**. Pick the game and press **A**. Its update goes in too.
    - To add a DLC, pick it and press **A**. A game can have up to 100. Press A again to remove one.
@@ -160,7 +162,7 @@ the host too.
 
 ## Updating
 
-- **New SeedSwap:** copy the new `seedswap.nro` to `SD:/switch/seedswap.nro`.
+- **New SeedSwap:** copy the new `seedswap.nro` to `SD:/switch/seedswap/seedswap.nro`. If you still have `SD:/switch/seedswap.nro`, you can delete that file.
 - **New SD files or save:** do step 1 again with the new release, then repeat steps 2 and 3.
 - **New kaiHEN:** copy all of its zip to the root of the SD card. Restart the console, then run A:
   it moves the new kaiHEN into place, if this save supports it.

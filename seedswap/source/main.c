@@ -3,7 +3,7 @@
 // modloader runs in place of Seedsow Lullaby, one save per game.
 //
 // The Seedsow launcher's B button installs this file from the exploit save
-// to SD:/switch/seedswap.nro. Saves are only ever written for the play user;
+// to SD:/switch/seedswap/seedswap.nro. Saves are only ever written for the play user;
 // the users the loader protects (and the others in users.h) are refused in
 // users.c and again in the platform layer.
 #include "compat_game.h"
@@ -14,6 +14,7 @@
 
 int main(void) {
     if (!plat_init()) return 1;
+    ss_paths_init();
     app_log("SeedSwap %s started", SEEDSWAP_VERSION);
     // Nintendo's patcher: copied from the system once, so the patch features work without a PC
     char err[200];

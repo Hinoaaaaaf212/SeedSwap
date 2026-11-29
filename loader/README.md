@@ -28,6 +28,6 @@ They are copies from the tree they were written in, so their default paths assum
 
 The copies differ from the originals in two ways:
 - the default guard user is "nobody";
-- there are no built-in protected users. Each console gets those from `SD:/seedswap/config.ini`.
+- there are no built-in protected users. Each console gets those from `SD:/config/seedswap/config.ini`, or from `SD:/seedswap/config.ini` when that folder already exists.
 
 GPL-2.0, like ns2jb-modloader.

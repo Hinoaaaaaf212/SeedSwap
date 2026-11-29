@@ -252,7 +252,7 @@ static void reload(void) {
     int i = keep[0] ? find_game(keep) : -1;
     U.sel[TAB_LIBRARY] = i >= 0 ? i : (lib_active(&U.lib) >= 0 ? lib_active(&U.lib) : 0);
     U.nsp_count = nsp_scan(U.nsps, MAX_NSPS);
-    static const char *KEYS[] = {"/switch/prod.keys", SS_ROOT "/prod.keys"};
+    static const char *KEYS[] = {"/switch/prod.keys", PROD_KEYS_SS};
     U.keys_path[0] = 0;
     for (size_t k = 0; k < sizeof(KEYS) / sizeof(*KEYS); k++) {
         bool d;
@@ -263,7 +263,7 @@ static void reload(void) {
 static void load_log(void) {
     free(U.log);
     U.log = NULL;
-    VfsFile *f = vfs_open(VFS_SD, SS_ROOT "/log.txt", false);
+    VfsFile *f = vfs_open(VFS_SD, LOG_PATH, false);
     int64_t size = f ? vfs_size(f) : -1;
     if (f && size > 0) {
         int64_t want = size > 24576 ? 24576 : size;
@@ -555,7 +555,7 @@ static void run_action(void) {
         begin_progress("Backing up the save");
         bool ok = saves_backup_now(L, "by hand", progress_cb, err, sizeof(err));
         reload();
-        if (ok) message(C_ACCENT, "Backed up", "Saved to SD:/seedswap/backups.");
+        if (ok) message(C_ACCENT, "Backed up", "Saved to SD:%s.", BACKUPS_DIR);
         else message(C_BAD, "Backup failed", "%s", err);
         break;
     }
@@ -1271,9 +1271,11 @@ static void draw_convert(void) {
     if (!U.nsp_count) {
         panel((Rect){area.x, area.y, area.w, LIST_H - 8});
         gfx_text(FONT_BODY_BOLD, area.x + 28, area.y + 28, C_TEXT, "No game dumps found");
-        gfx_text_wrap(FONT_SMALL, area.x + 28, area.y + 64, area.w - 56, 6, C_DIM,
-                      "Put your dumps (.nsp, .nsz, .xci or .xcz) in SD:/seedswap/nsp or the root of the SD card, then "
-                      "press Y.");
+        char dumps[240];
+        snprintf(dumps, sizeof(dumps),
+                 "Put your dumps (.nsp, .nsz, .xci or .xcz) in SD:%s or the root of the SD card, then press Y.",
+                 NSP_DIR);
+        gfx_text_wrap(FONT_SMALL, area.x + 28, area.y + 64, area.w - 56, 6, C_DIM, dumps);
     }
     for (int k = 0; k < per && U.scroll[TAB_CONVERT] + k < U.nsp_count; k++) {
         int i = U.scroll[TAB_CONVERT] + k;
@@ -1751,7 +1753,7 @@ void ui_draw(void) {
     case TAB_LOG: {
         draw_log();
         Hint h[] = {{"Y", "Reload"}, {"+", "Exit"}};
-        draw_footer(h, 2, SS_ROOT "/log.txt", C_FAINT);
+        draw_footer(h, 2, LOG_PATH, C_FAINT);
         break;
     }
     }

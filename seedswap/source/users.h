@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // The play user (DESIGN.md "Users"): the one console user whose Seedsow save SeedSwap swaps game saves
-// in and out of. Chosen on the console (Saves tab, Y) and kept in SD:/seedswap/config.ini as
+// in and out of. Chosen on the console (Saves tab, Y) and kept in SD:/config/seedswap/config.ini as
 // play_user=<uid>; without that line the loader's save-guard user is taken, as the loader lets only that
 // user open Seedsow's save anyway. Users that can never be the play user, and whose saves are never opened:
 //  * config.ini exploit_user=<uid>[,<uid>], the users whose save has the exploit; while it names none,

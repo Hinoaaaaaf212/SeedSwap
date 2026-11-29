@@ -6,6 +6,57 @@
 #include <stdlib.h>
 #include <string.h>
 
+const char *SS_ROOT = SS_ROOT_NEW;
+const char *SS_CONFIG = SS_CONFIG_NEW;
+char HOSTS_DIR[64] = "/switch/seedswap/hosts";
+char HOME_DIR[64] = "/switch/seedswap/home";
+char NSP_DIR[64] = "/switch/seedswap/nsp";
+char GAMES_DIR[64] = "/switch/seedswap/games";
+char BACKUPS_DIR[64] = "/switch/seedswap/backups";
+char SAVES_DIR[64] = "/switch/seedswap/saves";
+char SYSTEM_DIR[64] = "/switch/seedswap/system";
+char INSTALL_BACKUPS_DIR[80] = "/switch/seedswap/install-backups";
+char STATE_INI[64] = "/switch/seedswap/state.ini";
+char JOURNAL_INI[64] = "/switch/seedswap/journal.ini";
+char CONFIG_INI[64] = "/config/seedswap/config.ini";
+char LOG_PATH[64] = "/config/seedswap/log.txt";
+char PROD_KEYS_SS[64] = "/switch/seedswap/prod.keys";
+char COMPAT_PATCHER[80] = "/switch/seedswap/system/cmptldr.nso";
+char COMPAT_PATCHER_TRY[80] = "/switch/seedswap/system/cmptldr.try";
+char COMPAT_PATCHER_PART[80] = "/switch/seedswap/system/cmptldr.nso.part";
+char LEGACY_HOST_NPDM[80] = "/switch/seedswap/system/seedsow-main.npdm";
+
+static void fill(char *buf, size_t n, const char *root, const char *rel) {
+    snprintf(buf, n, "%s%s", root, rel);
+}
+
+void ss_paths_init(void) {
+    bool dir = false;
+    if (vfs_stat(VFS_SD, SS_ROOT_LEGACY, &dir, NULL) == 0 && dir) {
+        SS_ROOT = SS_CONFIG = SS_ROOT_LEGACY;
+    } else {
+        SS_ROOT = SS_ROOT_NEW;
+        SS_CONFIG = SS_CONFIG_NEW;
+    }
+    fill(HOSTS_DIR, sizeof(HOSTS_DIR), SS_ROOT, "/hosts");
+    fill(HOME_DIR, sizeof(HOME_DIR), SS_ROOT, "/home");
+    fill(NSP_DIR, sizeof(NSP_DIR), SS_ROOT, "/nsp");
+    fill(GAMES_DIR, sizeof(GAMES_DIR), SS_ROOT, "/games");
+    fill(BACKUPS_DIR, sizeof(BACKUPS_DIR), SS_ROOT, "/backups");
+    fill(SAVES_DIR, sizeof(SAVES_DIR), SS_ROOT, "/saves");
+    fill(SYSTEM_DIR, sizeof(SYSTEM_DIR), SS_ROOT, "/system");
+    fill(INSTALL_BACKUPS_DIR, sizeof(INSTALL_BACKUPS_DIR), SS_ROOT, "/install-backups");
+    fill(STATE_INI, sizeof(STATE_INI), SS_ROOT, "/state.ini");
+    fill(JOURNAL_INI, sizeof(JOURNAL_INI), SS_ROOT, "/journal.ini");
+    fill(CONFIG_INI, sizeof(CONFIG_INI), SS_CONFIG, "/config.ini");
+    fill(LOG_PATH, sizeof(LOG_PATH), SS_CONFIG, "/log.txt");
+    fill(PROD_KEYS_SS, sizeof(PROD_KEYS_SS), SS_ROOT, "/prod.keys");
+    fill(COMPAT_PATCHER, sizeof(COMPAT_PATCHER), SS_ROOT, "/system/cmptldr.nso");
+    fill(COMPAT_PATCHER_TRY, sizeof(COMPAT_PATCHER_TRY), SS_ROOT, "/system/cmptldr.try");
+    fill(COMPAT_PATCHER_PART, sizeof(COMPAT_PATCHER_PART), SS_ROOT, "/system/cmptldr.nso.part");
+    fill(LEGACY_HOST_NPDM, sizeof(LEGACY_HOST_NPDM), SS_ROOT, "/system/seedsow-main.npdm");
+}
+
 bool ini_get(const char *text, const char *key, char *out, size_t n) {
     size_t kl = strlen(key);
     for (const char *p = text; p && *p;) {
@@ -84,12 +135,11 @@ void app_log(const char *fmt, ...) {
     }
     memcpy(g_log + g_log_len, line, n + 1);
     g_log_len += n;
-    // append to SD:/seedswap/log.txt
-    const char *path = SS_ROOT "/log.txt";
+    const char *path = LOG_PATH;
     bool dir = false;
     int64_t size = 0;
     if (vfs_stat(VFS_SD, path, &dir, &size) != 0) {
-        vfs_mkdir(VFS_SD, SS_ROOT);
+        mkdirs(VFS_SD, SS_CONFIG);
         if (vfs_create(VFS_SD, path, 0) != 0) return;
         size = 0;
     } else if (size > 512 * 1024) {

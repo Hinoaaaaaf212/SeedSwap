@@ -153,8 +153,8 @@ async function boot(o, deps = {}) {
   const release = kaihen.readRelease(o.kaihen);
   const ours = seedswapFiles(o.seedswap);
   if (!ours) throw Error(`No sd folder in ${o.seedswap}: --seedswap must be the SeedSwap release folder`);
-  if (!ours.some(f => f.target === '/switch/seedswap.nro'))
-    throw Error(`No sd/switch/seedswap.nro in ${o.seedswap}. In a copy of the GitHub repo, run build.py first.`);
+  if (!ours.some(f => f.target === '/switch/seedswap/seedswap.nro'))
+    throw Error(`No sd/switch/seedswap/seedswap.nro in ${o.seedswap}. In a copy of the GitHub repo, run build.py first.`);
   if (!deps.skipModloader) require(path.join(o.modloader, 'lib', 'native', 'artifacts.cjs')).artifacts();
   o = {...o, host: await (deps.chooseHost || chooseHost)(o.host)};
   log(`kaiHEN ${release.release.name}, SeedSwap files from ${o.seedswap}, computer address ${o.host}`);
