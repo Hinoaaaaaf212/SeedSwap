@@ -114,6 +114,12 @@ bool user_name(const Uid *uid, char *out, size_t n);  // profile nickname, false
 typedef struct { uint64_t id; char name[64]; int platform; } AppEntry;
 int apps_list(AppEntry *out, int max);
 
+// The console's newest error reports (erpt), newest first, read only: what a game that closed left behind. time:
+// seconds since 1970; code "2002-6400"; program its ID in hex. -1 when they can't be read (the PC preview:
+// SEEDSWAP_ERPT "time,code,program;...").
+typedef struct { int64_t time; char code[32]; char program[24]; } ErrorReport;
+int plat_error_reports(ErrorReport *out, int max);
+
 // An HTTPS GET following redirects, at most max bytes; *out is malloc'd. False with a sentence in err. progress
 // (optional) gets the bytes read and the total once known (else 0); false from it stops the download.
 typedef bool (*HttpsProgressFn)(size_t bytes, size_t total, void *user);
@@ -166,13 +172,17 @@ int plat_read_program_policy(uint64_t program, uint8_t **npdm, size_t *n, uint8_
 // 0 = *out holds *size bytes (caller frees); -1 = err says why.
 int plat_read_system_patcher(uint8_t **out, size_t *size, char *err, size_t errn);
 
-// ---- HOME installs (home.c): a game's own content on the SD card through ncm (storage 5), its content
-// lists in ncm's SD database and its application record in ns, as a normal install has them. IDs are the
-// raw 16-byte ncm forms: content and placeholder IDs, and NcmContentMetaKey {u64 id, u32 version, u8 type,
-// u8 install type, 2 padding}. 0 = done; otherwise a nonzero code (the result) and home_last_error() says why.
-// The PC preview keeps them as files under SEEDSWAP_HOME (no such folder: every call fails).
-int home_sd_open(void);                    // opens the SD storage and its database; before the others
-void home_sd_close(void);
+// ---- HOME installs (home.c): a game's own content in one of ncm's storages, the SD card (5; on Switch 2 only a
+// microSD Express card) or system memory (4), its content lists in that storage's database and its application
+// record in ns, as a normal install has them. IDs are the raw 16-byte ncm forms: content and placeholder IDs, and
+// NcmContentMetaKey {u64 id, u32 version, u8 type, u8 install type, 2 padding}. 0 = done; otherwise a nonzero
+// code (the result) and home_last_error() says why.
+// The PC preview keeps them as files under SEEDSWAP_HOME (system memory: SEEDSWAP_HOME/nand; no such folder:
+// every call fails).
+typedef enum { HOME_SD, HOME_NAND } HomeWhere;
+int home_open(HomeWhere where);            // opens that storage and its database; before the others
+void home_close(void);
+int64_t home_free_space(void);             // bytes free in the open storage; -1 unknown
 // 1 = ns has an application record for the ID (an installed game, SeedSwap's or not), 0 = none, <0 = error
 int home_record_exists(uint64_t app);
 int home_placeholder_create(const uint8_t content[16], uint8_t placeholder_out[16], int64_t size);
@@ -181,9 +191,12 @@ int home_placeholder_delete(const uint8_t placeholder[16]);
 int home_content_register(const uint8_t content[16], const uint8_t placeholder[16]);
 int home_content_delete(const uint8_t content[16]);        // 0 also when it isn't there
 bool home_content_has(const uint8_t content[16]);
+int home_content_size(const uint8_t content[16], int64_t *size);
+int home_content_read(const uint8_t content[16], int64_t off, void *buf, size_t n);   // as stored
 int home_meta_set(const uint8_t key[16], const void *meta, size_t n);   // and commit
 int home_meta_remove(const uint8_t key[16]);                            // and commit; 0 if it isn't there
-// keys: the meta keys in the database; records: {key, u8 storage, 7 padding} as ns takes them
+int home_meta_get(const uint8_t key[16], void *out, size_t max, size_t *n);   // *n: its size
+// keys: the meta keys in the open storage's database; records: {key, u8 storage, 7 padding} as ns takes them
 int home_record_push(uint64_t app, const uint8_t (*keys)[16], int n);
 int home_record_delete(uint64_t app);
 int home_launch_version(uint64_t app, uint32_t version);   // avm: the version the game may start at

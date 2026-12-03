@@ -12,7 +12,7 @@
 //     add-on content (a Switch 2 Edition upgrade pack, DLC) has no code: exefs folder 0xFFFFFFFF
 //     folders, 0x18 each: u32 name offset and length, u32 first child and child count, u64 0
 //     files, 0x50 each: u32 name offset and length, u64 size, u64 offset in the dump, u64 stored size, SHA-256 (of
-//       the file itself), u8 codec (0 stored as it is, 1 one zstd frame), 15 zero bytes
+//       the file itself), u8 codec (0 stored as it is, 1 zstd, 2 LZ4 blocks: nx2-flow's LZ4B), 15 zero bytes
 //     children, u32 each: < folders = a folder, else a file (minus the folder count); a folder's children are
 //       [first, first + count)
 //     names (not terminated)

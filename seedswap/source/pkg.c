@@ -453,7 +453,8 @@ static bool read_meta_nca(Pkg *p, int entry, char *err, size_t errn) {
     return ok;
 }
 
-Pkg *pkg_open(PkgReadFn read, void *user, uint64_t size, const char *keys_text, char *err, size_t errn) {
+static Pkg *open_pkg(PkgReadFn read, void *user, uint64_t size, const char *keys_text, bool need_meta, char *err,
+                     size_t errn) {
     Pkg *p = calloc(1, sizeof(Pkg));
     if (!p) { snprintf(err, errn, "Not enough memory."); return NULL; }
     p->read = read;
@@ -537,7 +538,7 @@ Pkg *pkg_open(PkgReadFn read, void *user, uint64_t size, const char *keys_text, 
     }
     for (int i = 0; i < p->count; i++)
         if (p->entries[i].nca && p->entries[i].content_type == NCA_META && !read_meta_nca(p, i, err, errn)) goto fail;
-    if (!p->meta_count) {
+    if (!p->meta_count && need_meta) {
         snprintf(err, errn, "The dump has no content list (Meta NCA); it is incomplete.");
         goto fail;
     }
@@ -545,6 +546,14 @@ Pkg *pkg_open(PkgReadFn read, void *user, uint64_t size, const char *keys_text, 
 fail:
     pkg_close(p);
     return NULL;
+}
+
+Pkg *pkg_open(PkgReadFn read, void *user, uint64_t size, const char *keys_text, char *err, size_t errn) {
+    return open_pkg(read, user, size, keys_text, true, err, errn);
+}
+
+Pkg *pkg_open_loose(PkgReadFn read, void *user, uint64_t size, const char *keys_text, char *err, size_t errn) {
+    return open_pkg(read, user, size, keys_text, false, err, errn);
 }
 
 void pkg_close(Pkg *p) {

@@ -18,6 +18,7 @@
 #define META_MAX (32u * 1024 * 1024)
 #define CODEC_RAW 0
 #define CODEC_ZSTD 1
+#define CODEC_LZ4B 2   // nx2-flow's: fixed-size blocks, each stored or one LZ4 block, behind a table of offsets
 #define TABLE_MAX (512ull * 1024 * 1024)
 #define MAX_TITLES 8
 #define MAX_ENTRIES (1u << 26)
@@ -183,7 +184,7 @@ Nup *nup_open(NupReadFn read, void *user, uint64_t size, char *err, size_t errn)
         const uint8_t *e = file_at(n, i);
         uint64_t fsize = rd64(e + 8), off = rd64(e + 16), stored = rd64(e + 24);
         uint8_t codec = e[0x40];
-        if (codec > CODEC_ZSTD) {
+        if (codec > CODEC_LZ4B) {
             snprintf(err, errn, "The .nup packs files in a way SeedSwap does not read (codec %u).", codec);
             goto bad;
         }
@@ -422,19 +423,71 @@ static bool zstd_memory(size_t r) {
 
 enum { GOT_OK, GOT_READ, GOT_DAMAGED, GOT_NOMEM };
 
-// A whole file into out (its size), a zstd frame unpacked; not checked against its SHA-256 here.
+// ---- codec 2 (LZ4B): "LZ4B", u32 log2 of the block size (12 to 16), u32 blocks, u32 0, then blocks + 1 u64
+// offsets from the start of the stored bytes; a block as long as its share of the file is stored as it is,
+// a shorter one is an LZ4 block.
+#define LZ4B_HEAD 16u
+
+// The block count and size from the head; false when it doesn't fit the file.
+static bool lz4b_head(const uint8_t *h, uint64_t size, uint64_t stored, uint64_t *blocks, uint32_t *shift) {
+    uint32_t s = rd32(h + 4);
+    if (memcmp(h, "LZ4B", 4) || rd32(h + 12) || s < 12 || s > 16) return false;
+    uint64_t nb = rd32(h + 8);
+    if (nb != (size + ((1ull << s) - 1)) >> s || LZ4B_HEAD + (nb + 1) * 8 > stored) return false;
+    *blocks = nb;
+    *shift = s;
+    return true;
+}
+
+// Block i's bytes in the stored data, checked against the table's other rules.
+static bool lz4b_block(const uint8_t *offs, uint64_t i, uint64_t blocks, uint64_t size, uint64_t stored, uint32_t shift,
+                       uint64_t *at, uint64_t *len, uint64_t *raw) {
+    uint64_t a = rd64(offs + 8 * i), b = rd64(offs + 8 * (i + 1)), table_end = LZ4B_HEAD + (blocks + 1) * 8;
+    *raw = size - (i << shift) < (1ull << shift) ? size - (i << shift) : 1ull << shift;
+    if ((i == 0 && a != table_end) || (i + 1 == blocks && b != stored) || a < table_end || b <= a || b > stored ||
+        b - a > *raw)
+        return false;
+    *at = a;
+    *len = b - a;
+    return true;
+}
+
+static bool lz4b_unpack_block(const uint8_t *src, uint64_t len, uint8_t *dst, uint64_t raw) {
+    if (len == raw) {
+        memcpy(dst, src, (size_t)raw);
+        return true;
+    }
+    return stage_lz4_block(src, (size_t)len, dst, (size_t)raw);
+}
+
+// A whole LZ4B file from its stored bytes z into out (size bytes).
+static bool lz4b_unpack(const uint8_t *z, uint64_t stored, uint8_t *out, uint64_t size) {
+    uint64_t blocks, at, len, raw;
+    uint32_t shift;
+    if (stored < LZ4B_HEAD || !lz4b_head(z, size, stored, &blocks, &shift)) return false;
+    for (uint64_t i = 0; i < blocks; i++)
+        if (!lz4b_block(z + LZ4B_HEAD, i, blocks, size, stored, shift, &at, &len, &raw) ||
+            !lz4b_unpack_block(z + at, len, out + (i << shift), raw))
+            return false;
+    return true;
+}
+
+// A whole file into out (its size), unpacked; not checked against its SHA-256 here.
 static int file_read(Nup *n, const uint8_t *e, uint8_t *out) {
     uint64_t size = rd64(e + 8), stored = rd64(e + 24);
     if (e[0x40] == CODEC_RAW) return n->read(n->user, rd64(e + 16), out, (size_t)size) ? GOT_READ : GOT_OK;
     uint8_t *z = malloc((size_t)stored);
-    if (!z || !dctx_ready(n)) {
+    if (!z || (e[0x40] == CODEC_ZSTD && !dctx_ready(n))) {
         free(z);
         return GOT_NOMEM;
     }
     int r = GOT_READ;
     if (!n->read(n->user, rd64(e + 16), z, (size_t)stored)) {
-        size_t got = ZSTD_decompressDCtx(n->dctx, out, (size_t)size, z, (size_t)stored);
-        r = ZSTD_isError(got) ? (zstd_memory(got) ? GOT_NOMEM : GOT_DAMAGED) : got == size ? GOT_OK : GOT_DAMAGED;
+        if (e[0x40] == CODEC_LZ4B) r = lz4b_unpack(z, stored, out, size) ? GOT_OK : GOT_DAMAGED;
+        else {
+            size_t got = ZSTD_decompressDCtx(n->dctx, out, (size_t)size, z, (size_t)stored);
+            r = ZSTD_isError(got) ? (zstd_memory(got) ? GOT_NOMEM : GOT_DAMAGED) : got == size ? GOT_OK : GOT_DAMAGED;
+        }
     }
     free(z);
     return r;
@@ -774,7 +827,7 @@ static int put_packed(Nup *n, const uint8_t *e, Writer *w, uint64_t dst, uint8_t
             in.pos = 0;
         }
         ZSTD_outBuffer out = {obuf, size - out_at < CHUNK ? (size_t)(size - out_at) : CHUNK, 0};
-        size_t r = ZSTD_decompressStream(n->dctx, &out, &in);
+        size_t r = ZSTD_decompressStream(n->dctx, &out, &in);   // a frame that ends early: the next one goes on
         if (ZSTD_isError(r)) return unpack_error(r);
         if (out.pos) {
             fsha256_update(h, obuf, out.pos);
@@ -782,9 +835,39 @@ static int put_packed(Nup *n, const uint8_t *e, Writer *w, uint64_t dst, uint8_t
             out_at += out.pos;
             if (!tick(pr, out.pos, "Copying the game data", copied + out_at, total)) return PUT_STOPPED;
         }
-        if (!r && out_at < size) return PUT_DAMAGED;
     }
     return PUT_OK;
+}
+
+// A big LZ4B file, block by block through obuf (CHUNK bytes) into the image at dst.
+static int put_lz4b(Nup *n, const uint8_t *e, Writer *w, uint64_t dst, uint8_t *obuf, FastSha256 *h, Progress *pr,
+                    uint64_t copied, uint64_t total) {
+    uint64_t size = rd64(e + 8), src = rd64(e + 16), stored = rd64(e + 24), blocks, out_at = 0, fill = 0;
+    uint32_t shift;
+    uint8_t head[LZ4B_HEAD];
+    if (stored < LZ4B_HEAD || !rd(n, src, head, sizeof(head))) return PUT_READ;
+    if (!lz4b_head(head, size, stored, &blocks, &shift) || (1u << shift) > CHUNK) return PUT_DAMAGED;
+    if (!n->zin && !(n->zin = malloc(ZIN))) return PUT_NOMEM;
+    uint8_t *offs = malloc((size_t)(blocks + 1) * 8);
+    if (!offs) return PUT_NOMEM;
+    int r = rd(n, src + LZ4B_HEAD, offs, (size_t)(blocks + 1) * 8) ? PUT_OK : PUT_READ;
+    for (uint64_t i = 0; r == PUT_OK && i < blocks; i++) {
+        uint64_t at, len, raw;
+        if (!lz4b_block(offs, i, blocks, size, stored, shift, &at, &len, &raw)) r = PUT_DAMAGED;
+        else if (!rd(n, src + at, n->zin, (size_t)len)) r = PUT_READ;
+        else if (!lz4b_unpack_block(n->zin, len, obuf + fill, raw)) r = PUT_DAMAGED;
+        else {
+            fill += raw;
+            if (fill + (1u << shift) <= CHUNK && i + 1 < blocks) continue;   // room for the next block
+            fsha256_update(h, obuf, (size_t)fill);
+            if (!put(w, dst + out_at, obuf, (size_t)fill)) r = PUT_WRITE;
+            out_at += fill;
+            if (r == PUT_OK && !tick(pr, fill, "Copying the game data", copied + out_at, total)) r = PUT_STOPPED;
+            fill = 0;
+        }
+    }
+    free(offs);
+    return r;
 }
 
 // The image through w, front to back: the header, the data (in the order it lies in the .nup; alignment gaps
@@ -800,9 +883,10 @@ static bool write_image(Nup *n, const Build *b, uint8_t *wbuf, uint8_t *rbuf, Wr
         e = file_at(n, b->file[i]);
         uint64_t size = rd64(e + 8), src = rd64(e + 16), stored = rd64(e + 24), dst = DATA_START + b->file_off[i];
         uint64_t gap = dst - (wat + wlen);
-        bool packed = e[0x40] == CODEC_ZSTD;
+        uint8_t codec = e[0x40];
+        bool packed = codec != CODEC_RAW;
         bool big = size > CHUNK / 2 || (packed && stored > CHUNK);
-        if (packed && !dctx_ready(n)) goto nomem;
+        if (codec == CODEC_ZSTD && !dctx_ready(n)) goto nomem;
         if (wlen + gap + (big ? 0 : size) > CHUNK) {
             if (!put(w, wat, wbuf, (size_t)wlen)) goto write_failed;
             wat += wlen;
@@ -814,7 +898,8 @@ static bool write_image(Nup *n, const Build *b, uint8_t *wbuf, uint8_t *rbuf, Wr
         fsha256_init(&h);
         if (!big) {
             if (!rd(n, src, packed ? rbuf : wbuf + wlen, (size_t)(packed ? stored : size))) goto read_failed;
-            if (packed) {
+            if (codec == CODEC_LZ4B && !lz4b_unpack(rbuf, stored, wbuf + wlen, size)) goto unpack_failed;
+            if (codec == CODEC_ZSTD) {
                 size_t got = ZSTD_decompressDCtx(n->dctx, wbuf + wlen, (size_t)size, rbuf, (size_t)stored);
                 if (ZSTD_isError(got) && unpack_error(got) == PUT_NOMEM) goto nomem;
                 if (ZSTD_isError(got) || got != size) goto unpack_failed;
@@ -831,7 +916,9 @@ static bool write_image(Nup *n, const Build *b, uint8_t *wbuf, uint8_t *rbuf, Wr
                 at += len;
                 if (!tick(pr, len, "Copying the game data", copied + at, b->data_size)) goto stopped;
             }
-            switch (packed ? put_packed(n, e, w, dst, rbuf, &h, pr, copied, b->data_size) : PUT_OK) {
+            switch (codec == CODEC_ZSTD   ? put_packed(n, e, w, dst, rbuf, &h, pr, copied, b->data_size)
+                    : codec == CODEC_LZ4B ? put_lz4b(n, e, w, dst, rbuf, &h, pr, copied, b->data_size)
+                                          : PUT_OK) {
             case PUT_OK: break;
             case PUT_READ: goto read_failed;
             case PUT_WRITE: goto write_failed;

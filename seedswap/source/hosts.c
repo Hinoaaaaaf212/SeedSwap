@@ -148,12 +148,19 @@ bool npdm_host_ok(const uint8_t *npdm, size_t n, uint64_t id, const uint8_t *inf
     return true;
 }
 
-bool npdm_for_game(const uint8_t *host, size_t hn, const uint8_t *game, size_t gn, uint8_t **out) {
+bool npdm_for_game(const uint8_t *host, size_t hn, const uint8_t *game, size_t gn, bool game_aci, uint8_t **out) {
     if (hn < 0x80 || gn < 0x20 || memcmp(game, "META", 4)) return false;
     uint8_t *d = malloc(hn);
     if (!d) return false;
     memcpy(d, host, hn);
-    for (int i = 0; i < 4; i++) memcpy(d + META_FIELDS[i][0], game + META_FIELDS[i][0], META_FIELDS[i][1] - META_FIELDS[i][0]);
+    bool s2 = (npdm_program(game, gn) >> 56) == 0x04;
+    for (int i = 0; i < 4; i++)
+        if (!s2 || game_aci || META_FIELDS[i][0] >= 0x14)
+            memcpy(d + META_FIELDS[i][0], game + META_FIELDS[i][0], META_FIELDS[i][1] - META_FIELDS[i][0]);
+    // a game with less system resource than the title it runs as is set up for closes at start (nx2-flow)
+    for (int at = 0x14; s2 && !game_aci && at <= 0x1C; at += 8)
+        if (rd32(host + at) > rd32(d + at)) memcpy(d + at, host + at, 4);
+    if (s2 && game_aci) memcpy(d + 0x10, game + 0x10, 4);
     *out = d;
     return true;
 }

@@ -145,7 +145,10 @@ bool stage_npdm(const uint8_t *host, size_t host_size, const uint8_t *game, size
     // Switch 1 host's ACID signature, a Switch 2 host's code data under the key its own ACID carries).
     // Nintendo's RSA-3072 ACID key is not known here, so a Switch 2 NPDM's signature cannot be checked
     // at all and its shape is as far as this gets; the console's Loader checks the ACID at launch.
-    if (!host_npdm_valid(host, host_size) && !npdm_acid_signed(host, host_size) &&
+    // The game's own NPDM (what convert keeps since 1.3.0; the host's goes in when the game is switched in) is
+    // taken as it is: a rebuilt dump's isn't signed, and needn't be (issue 22).
+    bool own = host_size == game_size && !memcmp(host, game, host_size);
+    if (!own && !host_npdm_valid(host, host_size) && !npdm_acid_signed(host, host_size) &&
         npdm_acid_key_bits(host, host_size) != 3072)
         return fail(err, errn, "The host's NPDM SeedSwap found is not signed by Nintendo.");
     if (game_size < 0x20 || memcmp(game, "META", 4)) return fail(err, errn, "The game's main.npdm is damaged.");
@@ -508,6 +511,14 @@ int stage_policy(const uint8_t *game, size_t game_size, const uint8_t *host, siz
         snprintf(text, sizeof(text), "The game was built for kernel %s and runs with %s's declared %s (harmless).",
                  gk.kernel_version, H, hk.kernel_version);
         n = add_line(out, n, max, POLICY_NOTE, text);
+    }
+    // memory for graphics (META 0x10): a Switch 2 game in a host has the host's, and ends when a mapping of its
+    // graphics is refused for lack of it (nx2-flow); a limit, so a game that uses less runs
+    uint32_t ggfx = rd32(game + 0x10), hgfx = rd32(host + 0x10);
+    if (rd64(g.aci + 0x10) >> 56 == 0x04 && ggfx > hgfx) {
+        snprintf(text, sizeof(text), "%s has less memory for graphics (%u MiB) than the game was made for (%u MiB). In "
+                 "it the game may close when it draws a lot.", H, hgfx >> 20, ggfx >> 20);
+        n = add_line(out, n, max, POLICY_WARNING, text);
     }
     return n;
 }

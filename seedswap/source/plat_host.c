@@ -14,8 +14,10 @@
 //   SEEDSWAP_HOME   directory that stands in for ncm's SD storage and ns's records (home_* calls):
 //                   placeholders/, contents/<id>.nca, meta/<key>.bin, records/<app>.txt (one key per line),
 //                   launch/<app>.txt, avm/version-list.bin (the version list's 16-byte entries); a record also
-//                   counts for an ID in SEEDSWAP_APPS.
-//                   SEEDSWAP_HOME_FAIL=<call name> makes that call fail (home_placeholder_write, ...)
+//                   counts for an ID in SEEDSWAP_APPS. System memory: the first four in SEEDSWAP_HOME/nand.
+//                   SEEDSWAP_HOME_FAIL=<call name> makes that call fail (home_placeholder_write, ...;
+//                   home_open_sd / home_open_nand: that storage can't be opened)
+//   SEEDSWAP_NAND_FREE bytes free in system memory (home_free_space); unset: unknown
 //   SEEDSWAP_NET    set: plat_https_get downloads with curl; else it fails
 //   SEEDSWAP_KEYBOARD the text plat_keyboard "types"; unset: cancelled
 #define _GNU_SOURCE
@@ -646,6 +648,28 @@ int plat_read_program_policy(uint64_t program, uint8_t **npdm, size_t *n, uint8_
     return 0;
 }
 
+int plat_error_reports(ErrorReport *out, int max) {
+    const char *s = getenv("SEEDSWAP_ERPT");
+    if (!s) return -1;
+    int n = 0;
+    while (*s && n < max) {   // "time,code,program;...", newest first
+        ErrorReport *e = &out[n];
+        memset(e, 0, sizeof(*e));
+        char *end = NULL;
+        e->time = strtoll(s, &end, 10);
+        if (!end || *end != ',') break;
+        s = end + 1;
+        size_t k = strcspn(s, ",");
+        snprintf(e->code, sizeof(e->code), "%.*s", (int)(k < sizeof(e->code) ? k : sizeof(e->code) - 1), s);
+        s += k + (s[k] == ',');
+        k = strcspn(s, ";");
+        snprintf(e->program, sizeof(e->program), "%.*s", (int)(k < sizeof(e->program) ? k : sizeof(e->program) - 1), s);
+        s += k + (s[k] == ';');
+        n++;
+    }
+    return n;
+}
+
 int apps_list(AppEntry *out, int max) {
     const char *a = getenv("SEEDSWAP_APPS");
     if (!a) return -1;
@@ -701,38 +725,56 @@ int plat_read_system_patcher(uint8_t **out, size_t *size, char *err, size_t errn
 // ---- HOME installs (preview): files under SEEDSWAP_HOME
 static char g_home_err[200];
 static bool g_home_is_open;
+static HomeWhere g_home_where;
 static void hexs(const uint8_t *b, int n, char *out) { for (int i = 0; i < n; i++) sprintf(out + 2 * i, "%02x", b[i]); }
 static int home_failed(const char *call) {
     const char *f = getenv("SEEDSWAP_HOME_FAIL");
     if (f && !strcmp(f, call)) { snprintf(g_home_err, sizeof(g_home_err), "%s failed (preview: SEEDSWAP_HOME_FAIL)", call); return 1; }
     return 0;
 }
-static int home_path(char *out, size_t n, const char *dir, const char *name, const char *ext) {
+// in the open storage's folder (system memory: nand/), except launch/ and avm/, which are the console's
+static int home_path_in(char *out, size_t n, HomeWhere where, const char *dir, const char *name, const char *ext) {
     const char *h = getenv("SEEDSWAP_HOME");
     if (!h) { snprintf(g_home_err, sizeof(g_home_err), "no SEEDSWAP_HOME (preview)"); return -1; }
-    snprintf(out, n, "%s/%s", h, dir);
+    const char *in = where == HOME_NAND && strcmp(dir, "launch") && strcmp(dir, "avm") ? "/nand" : "";
+    snprintf(out, n, "%s%s", h, in);
     mkdir(out, 0755);
-    snprintf(out, n, "%s/%s/%s%s", h, dir, name, ext);
+    snprintf(out, n, "%s%s/%s", h, in, dir);
+    mkdir(out, 0755);
+    snprintf(out, n, "%s%s/%s/%s%s", h, in, dir, name, ext);
     return 0;
 }
+static int home_path(char *out, size_t n, const char *dir, const char *name, const char *ext) {
+    return home_path_in(out, n, g_home_where, dir, name, ext);
+}
 const char *home_last_error(void) { return g_home_err; }
-int home_sd_open(void) {
-    if (home_failed("home_sd_open")) return -1;
+int home_open(HomeWhere where) {
+    if (home_failed("home_open") || home_failed(where == HOME_NAND ? "home_open_nand" : "home_open_sd")) return -1;
     const char *h = getenv("SEEDSWAP_HOME");
     struct stat st;
     if (!h || stat(h, &st) || !S_ISDIR(st.st_mode)) { snprintf(g_home_err, sizeof(g_home_err), "no SEEDSWAP_HOME folder (preview)"); return -1; }
+    g_home_where = where;
     g_home_is_open = true;
     return 0;
 }
-void home_sd_close(void) { g_home_is_open = false; }
+void home_close(void) { g_home_is_open = false; }
+int64_t home_free_space(void) {
+    if (!g_home_is_open) return -1;
+    if (g_home_where == HOME_SD) return vfs_free_space(VFS_SD);
+    const char *f = getenv("SEEDSWAP_NAND_FREE");
+    return f ? strtoll(f, NULL, 10) : -1;
+}
 int home_record_exists(uint64_t app) {
     if (!g_home_is_open || home_failed("home_record_exists")) return -1;
     char id[17], path[600];
     snprintf(id, sizeof(id), "%016llx", (unsigned long long)app);
     const char *a = getenv("SEEDSWAP_APPS");
     if (a && strstr(a, id)) return 1;
-    if (home_path(path, sizeof(path), "records", id, ".txt")) return -1;
-    return access(path, F_OK) == 0;
+    for (int w = HOME_SD; w <= HOME_NAND; w++) {   // ns's records are the console's, whichever storage they name
+        if (home_path_in(path, sizeof(path), (HomeWhere)w, "records", id, ".txt")) return -1;
+        if (access(path, F_OK) == 0) return 1;
+    }
+    return 0;
 }
 int home_placeholder_create(const uint8_t content[16], uint8_t placeholder_out[16], int64_t size) {
     static uint64_t counter;
@@ -787,6 +829,27 @@ bool home_content_has(const uint8_t content[16]) {
     hexs(content, 16, name);
     return !home_path(path, sizeof(path), "contents", name, ".nca") && access(path, F_OK) == 0;
 }
+int home_content_size(const uint8_t content[16], int64_t *size) {
+    if (!g_home_is_open || home_failed("home_content_size")) return -1;
+    char name[33], path[600];
+    struct stat st;
+    hexs(content, 16, name);
+    if (home_path(path, sizeof(path), "contents", name, ".nca")) return -1;
+    if (stat(path, &st)) { snprintf(g_home_err, sizeof(g_home_err), "no content %s", name); return -1; }
+    *size = st.st_size;
+    return 0;
+}
+int home_content_read(const uint8_t content[16], int64_t off, void *buf, size_t n) {
+    if (!g_home_is_open || home_failed("home_content_read")) return -1;
+    char name[33], path[600];
+    hexs(content, 16, name);
+    if (home_path(path, sizeof(path), "contents", name, ".nca")) return -1;
+    FILE *f = fopen(path, "rb");
+    bool ok = f && !fseeko(f, off, SEEK_SET) && fread(buf, 1, n, f) == n;
+    if (f) fclose(f);
+    if (!ok) snprintf(g_home_err, sizeof(g_home_err), "read content %s at %lld", name, (long long)off);
+    return ok ? 0 : -1;
+}
 int home_content_delete(const uint8_t content[16]) {
     if (home_failed("home_content_delete")) return -1;
     char name[33], path[600];
@@ -808,6 +871,20 @@ int home_meta_set(const uint8_t key[16], const void *meta, size_t n) {
     char name[33];
     hexs(key, 16, name);
     return home_write_file("meta", name, ".bin", meta, n);
+}
+int home_meta_get(const uint8_t key[16], void *out, size_t max, size_t *n) {
+    if (!g_home_is_open || home_failed("home_meta_get")) return -1;
+    char name[33], path[600];
+    hexs(key, 16, name);
+    if (home_path(path, sizeof(path), "meta", name, ".bin")) return -1;
+    FILE *f = fopen(path, "rb");
+    if (!f) { snprintf(g_home_err, sizeof(g_home_err), "no content list %s", name); return -1; }
+    size_t got = fread(out, 1, max, f);
+    bool more = fgetc(f) != EOF;
+    fclose(f);
+    if (more) { snprintf(g_home_err, sizeof(g_home_err), "content list %s too long", name); return -1; }
+    *n = got;
+    return 0;
 }
 int home_meta_remove(const uint8_t key[16]) {
     if (home_failed("home_meta_remove")) return -1;
@@ -832,8 +909,10 @@ int home_record_delete(uint64_t app) {
     if (home_failed("home_record_delete")) return -1;
     char id[17], path[600];
     snprintf(id, sizeof(id), "%016llx", (unsigned long long)app);
-    if (home_path(path, sizeof(path), "records", id, ".txt")) return -1;
-    unlink(path);
+    for (int w = HOME_SD; w <= HOME_NAND; w++) {
+        if (home_path_in(path, sizeof(path), (HomeWhere)w, "records", id, ".txt")) return -1;
+        unlink(path);
+    }
     return 0;
 }
 int home_launch_version(uint64_t app, uint32_t version) {

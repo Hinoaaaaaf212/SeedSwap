@@ -72,7 +72,11 @@ bool npdm_code_info_ok(const uint8_t *npdm, size_t n, const uint8_t *info, size_
 // Loader checks the ACID itself when the game starts either way.
 bool npdm_host_ok(const uint8_t *npdm, size_t n, uint64_t id, const uint8_t *info, size_t in, char *why, size_t whyn);
 // The host's NPDM with the game's process fields (META 0x0C-0x20) from `game`. *out: malloc'd, hn bytes.
-bool npdm_for_game(const uint8_t *host, size_t hn, const uint8_t *game, size_t gn, uint8_t **out);
+// A Switch 2 game run in place of the host (game_aci false), as nx2-flow does: the larger system resource size and
+// main thread stack of the two, and the host's flags, priority, core and memory for graphics (0x10). On HOME
+// (game_aci true) it runs as itself and gets all of its own: Ocarina of Time closes at start when its heap
+// isn't the size it expects (nx2-flow issue 62).
+bool npdm_for_game(const uint8_t *host, size_t hn, const uint8_t *game, size_t gn, bool game_aci, uint8_t **out);
 
 // The host's signed main.npdm (malloc'd). Seedsow: also the file older SeedSwap versions kept
 // (LEGACY_HOST_NPDM) or one found in a game image built for it (hosts_load counts those as known).

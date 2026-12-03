@@ -483,9 +483,9 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
     bool have_patch = nt && nt->update, patch_open = false;
     StageExefs x = {0};
     FixModule mods[STAGE_MAX_FILES];
-    NsoImage nsos[STAGE_MAX_FILES];
+    NsoImage nsos[STAGE_MAX_FILES], main_look = {0};
     int nmods = 0;
-    uint8_t *host = NULL, *npdm = NULL, *image = NULL;
+    uint8_t *host = NULL, *npdm = NULL, *image = NULL, *main_copy = NULL;
     size_t host_n = 0, unpadded = 0;
     PkgControl ctl = {0};
     bool have_ctl = false;
@@ -518,6 +518,14 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
             if (!strcmp(x.files[i].name, "main")) {
                 snprintf(main_why, sizeof(main_why), "%s", e2);
                 main_bytes = x.files[i].size;
+                // A main whose memory is over 2 GiB with its .bss (Super Mario Galaxy, issue 7): read without the
+                // .bss for a look only. It stays as dumped; no fix goes into it.
+                if (strstr(e2, "too large") && x.files[i].size >= 0x100 && (main_copy = malloc(x.files[i].size))) {
+                    memcpy(main_copy, x.files[i].data, x.files[i].size);
+                    memset(main_copy + 0x3c, 0, 4);
+                    if (nso_load(main_copy, x.files[i].size, &main_look, e2, sizeof(e2)) == 0)
+                        app_log("convert %s: main's memory is over 2 GiB; it is kept as dumped, with no fixes", id);
+                }
             }
             continue;
         }
@@ -525,7 +533,7 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
         mods[nmods].nso = &nsos[nmods];
         nmods++;
     }
-    const NsoImage *main_nso = NULL;
+    const NsoImage *main_nso = main_look.image ? &main_look : NULL;
     for (int i = 0; i < nmods; i++)
         if (!strcmp(mods[i].name, "main")) main_nso = mods[i].nso;
     if (!main_nso) {
@@ -620,6 +628,9 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
             goto done;
         }
         memcpy(host, x.game_npdm, host_n);
+        if (npdm_acid_key_bits(host, host_n) == 2048 && !npdm_acid_signed(host, host_n))
+            app_log("convert %s: the game's main.npdm isn't signed by Nintendo (a rebuilt dump); only its process fields "
+                    "are used", id);
     }
     if (!stage_npdm(host, host_n, x.game_npdm, x.game_npdm_size, &npdm, err, errn)) goto done;
     if (!stage_image(&x, npdm, host_n, 0, &image, &unpadded, err, errn)) goto done;
@@ -665,6 +676,12 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
                 append(res->warnings, sizeof(res->warnings), " ", line);
             }
         }
+    }
+    // temporary storage comes from the running title's control data too, and hosts declare none (nx2-flow issue 52)
+    if (fixes_mounts_temp_storage(main_nso)) {
+        app_log("convert %s: it mounts temporary storage (nn::fs::MountTemporaryStorage)", id);
+        append(res->warnings, sizeof(res->warnings), " ", "The game uses temporary storage, which a host doesn't have, "
+               "so in a host it closes at start. On HOME it has its own.");
     }
 
     // 2. the game data, then the code image, both as .part beside what is there
@@ -857,6 +874,8 @@ done:
     free(npdm);
     free(host);
     for (int i = 0; i < nmods; i++) nso_free(&nsos[i]);
+    if (main_look.image) nso_free(&main_look);
+    free(main_copy);
     stage_exefs_free(&x);
     if (patch_open) nca_close(&patch);
     if (base.pkg) nca_close(&base);

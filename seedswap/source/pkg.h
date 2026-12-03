@@ -78,6 +78,8 @@ typedef struct Pkg {
 
 // Opens a dump: container, tickets, every NCA header and the content lists. NULL with a sentence in err.
 Pkg *pkg_open(PkgReadFn read, void *user, uint64_t size, const char *keys_text, char *err, size_t errn);
+// The same for NCAs without a content list (one read back from the console's title storage)
+Pkg *pkg_open_loose(PkgReadFn read, void *user, uint64_t size, const char *keys_text, char *err, size_t errn);
 void pkg_close(Pkg *p);
 const char *pkg_kind_name(int kind);   // ".nsp", ...
 // "game 0100152000022000 v0; update v1507328 for game 0100152000022000"

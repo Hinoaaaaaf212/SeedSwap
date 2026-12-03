@@ -608,6 +608,85 @@ static Result apps_control(u64 id, void *buf, u64 *size) {
     return first;
 }
 
+// ---- the console's error reports, through erpt:r as tools/erptdump reads them (never made, flagged or deleted)
+#define ERPT_LIST_BYTES 0x15e8u
+#define ERPT_INFO_BYTES 0x70u
+#define ERPT_BODY_BYTES 0x100000u
+#define ERPT_ROWS 50u
+
+typedef struct { uint8_t b[0x14]; } ErptReportId;
+
+static uint32_t erpt_rd32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+
+// The string after msgpack key `key` (fixstr or str8) in a report's body.
+static bool erpt_field(const uint8_t *b, size_t n, const char *key, char *out, size_t cap) {
+    size_t k = strlen(key);
+    for (size_t i = 0; i + 1 + k + 2 < n; i++) {
+        if (b[i] != (0xa0 | k) || memcmp(b + i + 1, key, k)) continue;
+        size_t at = i + 1 + k, len;
+        if ((b[at] & 0xe0) == 0xa0) len = b[at++] & 0x1f;
+        else if (b[at] == 0xd9 && at + 1 < n) { len = b[at + 1]; at += 2; }
+        else continue;
+        if (at + len > n) return false;
+        if (len >= cap) len = cap - 1;
+        memcpy(out, b + at, len);
+        out[len] = 0;
+        return true;
+    }
+    return false;
+}
+
+int plat_error_reports(ErrorReport *out, int max) {
+    Service reader, mgr;
+    if (R_FAILED(smGetService(&reader, "erpt:r"))) return -1;
+    uint8_t *list = calloc(1, ERPT_LIST_BYTES), *body = malloc(ERPT_BODY_BYTES);
+    int n = -1;
+    if (list && body && R_SUCCEEDED(serviceDispatch(&reader, 1, .out_num_objects = 1, .out_objects = &mgr))) {
+        u32 any = 2;
+        Result rc = serviceDispatchIn(&mgr, 0, any, .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_Out},
+                                      .buffers = {{list, ERPT_LIST_BYTES}});
+        serviceClose(&mgr);
+        u32 count = R_SUCCEEDED(rc) ? erpt_rd32(list) : 0;
+        if (count > ERPT_ROWS) count = ERPT_ROWS;
+        if (R_SUCCEEDED(rc)) n = 0;
+        bool used[ERPT_ROWS] = {0};
+        while (R_SUCCEEDED(rc) && n < max) {
+            int pick = -1;   // the newest row not taken yet
+            int64_t best = 0;
+            for (u32 i = 0; i < count; i++) {
+                int64_t t = (int64_t)((uint64_t)erpt_rd32(list + 8 + i * ERPT_INFO_BYTES + 0x40) |
+                                      (uint64_t)erpt_rd32(list + 8 + i * ERPT_INFO_BYTES + 0x44) << 32);
+                if (!used[i] && (pick < 0 || t > best)) { pick = (int)i; best = t; }
+            }
+            if (pick < 0) break;
+            used[pick] = true;
+            ErptReportId id;
+            memcpy(id.b, list + 8 + (u32)pick * ERPT_INFO_BYTES + 4, sizeof(id.b));
+            Service rep;
+            if (R_FAILED(serviceDispatch(&reader, 0, .out_num_objects = 1, .out_objects = &rep))) continue;
+            u32 got = 0;
+            Result r2 = serviceDispatchIn(&rep, 0, id);
+            if (R_SUCCEEDED(r2))
+                r2 = serviceDispatchOut(&rep, 1, got, .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_Out},
+                                        .buffers = {{body, ERPT_BODY_BYTES}});
+            serviceDispatch(&rep, 4);
+            serviceClose(&rep);
+            if (R_FAILED(r2) || got > ERPT_BODY_BYTES) continue;
+            ErrorReport *e = &out[n];
+            memset(e, 0, sizeof(*e));
+            e->time = best;
+            if (!erpt_field(body, got, "ErrorCode", e->code, sizeof(e->code))) snprintf(e->code, sizeof(e->code), "?");
+            if (!erpt_field(body, got, "ApplicationID", e->program, sizeof(e->program)))
+                erpt_field(body, got, "ProgramId", e->program, sizeof(e->program));
+            n++;
+        }
+    }
+    free(list);
+    free(body);
+    serviceClose(&reader);
+    return n;
+}
+
 int apps_list(AppEntry *out, int max) {
     if (R_FAILED(nsInitialize())) return -1;
     NsApplicationControlData *cd = malloc(APPS_CONTROL_SIZE);
@@ -961,7 +1040,7 @@ int plat_read_system_patcher(uint8_t **out, size_t *size, char *err, size_t errn
     return 0;
 }
 
-// ---- HOME installs: ncm on the SD card (storage 5) and ns's application records. ns command IDs on 23.0.1
+// ---- HOME installs: ncm on the SD card (storage 5) or in system memory (4) and ns's application records. ns command IDs on 23.0.1
 // (IApplicationManagerInterface): 16 PushApplicationRecord {u8 event, 7 pad, u64 id} + in-buffer of
 // {NcmContentMetaKey, u8 storage, 7 pad}; 27 DeleteApplicationRecord {u64}; 404 InvalidateApplicationControlCache
 // {u64}. Game Vault pushes the same way.
@@ -976,14 +1055,30 @@ static int home_fail(const char *what, Result rc) {
 }
 const char *home_last_error(void) { return g_home_err; }
 
-int home_sd_open(void) {
-    if (g_home_open) return 0;
+static NcmStorageId g_home_storage;
+static const char *home_place(void) { return g_home_storage == NcmStorageId_BuiltInUser ? "system memory" : "the SD card"; }
+
+int home_open(HomeWhere where) {
+    NcmStorageId s = where == HOME_NAND ? NcmStorageId_BuiltInUser : NcmStorageId_SdCard;
+    if (g_home_open && g_home_storage == s) return 0;
+    home_close();
+    g_home_storage = s;
+    char what[80];
     Result rc = ncmInitialize();
     if (R_FAILED(rc)) return home_fail("ncm", rc);
-    rc = ncmOpenContentStorage(&g_home_cs, NcmStorageId_SdCard);
-    if (R_FAILED(rc)) { ncmExit(); return home_fail("open the SD card's content storage", rc); }
-    rc = ncmOpenContentMetaDatabase(&g_home_db, NcmStorageId_SdCard);
-    if (R_FAILED(rc)) { ncmContentStorageClose(&g_home_cs); ncmExit(); return home_fail("open the SD card's content database", rc); }
+    rc = ncmOpenContentStorage(&g_home_cs, s);
+    if (R_FAILED(rc)) {
+        ncmExit();
+        snprintf(what, sizeof(what), "open %s's content storage", home_place());
+        return home_fail(what, rc);
+    }
+    rc = ncmOpenContentMetaDatabase(&g_home_db, s);
+    if (R_FAILED(rc)) {
+        ncmContentStorageClose(&g_home_cs);
+        ncmExit();
+        snprintf(what, sizeof(what), "open %s's content database", home_place());
+        return home_fail(what, rc);
+    }
     rc = nsInitialize();
     if (R_SUCCEEDED(rc)) rc = nsGetApplicationManagerInterface(&g_home_am);
     if (R_FAILED(rc)) {
@@ -994,7 +1089,7 @@ int home_sd_open(void) {
     return 0;
 }
 
-void home_sd_close(void) {
+void home_close(void) {
     if (!g_home_open) return;
     serviceClose(&g_home_am);
     nsExit();
@@ -1002,6 +1097,12 @@ void home_sd_close(void) {
     ncmContentStorageClose(&g_home_cs);
     ncmExit();
     g_home_open = false;
+}
+
+int64_t home_free_space(void) {
+    s64 n = 0;
+    if (!g_home_open || R_FAILED(ncmContentStorageGetFreeSpaceSize(&g_home_cs, &n))) return -1;
+    return n;
 }
 
 int home_record_exists(uint64_t app) {
@@ -1033,7 +1134,10 @@ int home_placeholder_write(const uint8_t placeholder[16], int64_t off, const voi
     NcmPlaceHolderId ph;
     memcpy(&ph, placeholder, 16);
     Result rc = ncmContentStorageWritePlaceHolder(&g_home_cs, &ph, (u64)off, buf, n);
-    return R_FAILED(rc) ? home_fail("write to the SD card's content storage", rc) : 0;
+    if (R_SUCCEEDED(rc)) return 0;
+    char what[80];
+    snprintf(what, sizeof(what), "write to %s's content storage", home_place());
+    return home_fail(what, rc);
 }
 
 int home_placeholder_delete(const uint8_t placeholder[16]) {
@@ -1061,6 +1165,23 @@ bool home_content_has(const uint8_t content[16]) {
     return R_SUCCEEDED(ncmContentStorageHas(&g_home_cs, &has, &id)) && has;
 }
 
+int home_content_size(const uint8_t content[16], int64_t *size) {
+    NcmContentId id;
+    memcpy(&id, content, 16);
+    s64 s = 0;
+    Result rc = ncmContentStorageGetSizeFromContentId(&g_home_cs, &s, &id);
+    if (R_FAILED(rc)) return home_fail("get the size of the content", rc);
+    *size = s;
+    return 0;
+}
+
+int home_content_read(const uint8_t content[16], int64_t off, void *buf, size_t n) {
+    NcmContentId id;
+    memcpy(&id, content, 16);
+    Result rc = ncmContentStorageReadContentIdFile(&g_home_cs, buf, n, &id, off);
+    return R_FAILED(rc) ? home_fail("read the content", rc) : 0;
+}
+
 int home_content_delete(const uint8_t content[16]) {
     if (!home_content_has(content)) return 0;
     NcmContentId id;
@@ -1077,6 +1198,16 @@ int home_meta_set(const uint8_t key[16], const void *meta, size_t n) {
     return R_FAILED(rc) ? home_fail("write the content list", rc) : 0;
 }
 
+int home_meta_get(const uint8_t key[16], void *out, size_t max, size_t *n) {
+    NcmContentMetaKey k;
+    memcpy(&k, key, 16);
+    u64 size = 0;
+    Result rc = ncmContentMetaDatabaseGet(&g_home_db, &k, &size, out, max);
+    if (R_FAILED(rc)) return home_fail("read the content list", rc);
+    *n = (size_t)size;
+    return 0;
+}
+
 int home_meta_remove(const uint8_t key[16]) {
     NcmContentMetaKey k;
     memcpy(&k, key, 16);
@@ -1088,14 +1219,15 @@ int home_meta_remove(const uint8_t key[16]) {
 }
 
 int home_record_push(uint64_t app, const uint8_t (*keys)[16], int n) {
-    if (n <= 0 || n > 16) return home_fail("push the HOME record (bad count)", 0);
-    struct { uint8_t key[16]; uint8_t storage; uint8_t pad[7]; } recs[16];
-    memset(recs, 0, sizeof(recs));
-    for (int i = 0; i < n; i++) { memcpy(recs[i].key, keys[i], 16); recs[i].storage = NcmStorageId_SdCard; }
+    if (n <= 0 || n > 4096) return home_fail("push the HOME record (bad count)", 0);
+    struct Rec { uint8_t key[16]; uint8_t storage; uint8_t pad[7]; } *recs = calloc((size_t)n, sizeof(struct Rec));
+    if (!recs) return home_fail("push the HOME record (no memory)", 0);
+    for (int i = 0; i < n; i++) { memcpy(recs[i].key, keys[i], 16); recs[i].storage = (uint8_t)g_home_storage; }
     const struct { u8 event; u8 pad[7]; u64 app; } in = {3, {0}, app};
     Result rc = serviceDispatchIn(&g_home_am, 16, in,
         .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_In},
-        .buffers = {{recs, sizeof(recs[0]) * (size_t)n}});
+        .buffers = {{recs, sizeof(struct Rec) * (size_t)n}});
+    free(recs);
     return R_FAILED(rc) ? home_fail("push the HOME record", rc) : 0;
 }
 

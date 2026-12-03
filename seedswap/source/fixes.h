@@ -48,6 +48,9 @@ int fixes_apply(uint64_t program_id, const uint64_t *other_saves, int nother, Fi
 #define FIX_SAVE_EXISTING "_ZN2nn2fs18IsSaveDataExistingE"
 // Whether main calls one of them (for the warning when the fix can't be placed).
 bool fixes_checks_other_saves(const NsoImage *main);
+// nn::fs::MountTemporaryStorage, and whether main still calls it: a host has no temporary storage
+#define FIX_TEMP_MOUNT "_ZN2nn2fs21MountTemporaryStorageEPKc"
+bool fixes_mounts_temp_storage(const NsoImage *main);
 // Where a module defines a symbol (its offset), -1 when it does not (compat_words.c).
 long long fixes_defined(const NsoImage *nso, const char *name);
 // Whether main imports a symbol (for the permission sentences).

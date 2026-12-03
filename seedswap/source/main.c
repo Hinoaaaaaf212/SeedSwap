@@ -7,6 +7,7 @@
 // refused in users.c and again in the platform layer.
 #include "compat_game.h"
 #include "gfx.h"
+#include "model.h"
 #include "platform.h"
 #include "ui.h"
 #include "util.h"
@@ -16,6 +17,7 @@ int main(void) {
     ss_paths_init();
     app_log("SeedSwap %s started", SEEDSWAP_VERSION);
     app_log("files in SD:%s, config.ini and log.txt in SD:%s", SS_ROOT, SS_CONFIG);
+    lib_log_error_reports();   // why a game closed since the last start
     // Nintendo's patcher: copied from the system once, so the patch features work without a PC
     char err[200];
     compat_ensure_patcher(true, err, sizeof(err));

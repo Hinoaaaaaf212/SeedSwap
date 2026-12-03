@@ -868,6 +868,62 @@ static bool fix_other_saves(NsoImage *main, const uint64_t *owners, int nowners,
     return true;
 }
 
+// ---- temporary storage (Ocarina of Time, issue 25)
+// The system makes temporary storage only for a title whose control data declares some. Hosts declare none
+// (Pokopia, Mario Kart World, Legends Z-A), so nn::fs::MountTemporaryStorage gives 2002-1002 and the sdk aborts.
+// Ocarina of Time mounts it once, as "savt", for TemporaryGame.sav: the call becomes mov w0, #0 (its caller doesn't
+// look at the result) and "savt" becomes "save", its account save, already mounted then. It starts on a console so
+// (nx2-flow issue 52); nx2-flow's game loader keeps that file in the game's save too.
+
+static long temp_stub(const NsoImage *main) {
+    Mod m;
+    long stub;
+    if (nso_is32(main) || !mod_open(main, &m)) return -1;
+    return stubs_of(&m, FIX_TEMP_MOUNT, false, &stub, 1) == 1 ? stub : -1;
+}
+
+bool fixes_mounts_temp_storage(const NsoImage *main) {
+    long stub = temp_stub(main);
+    Site s;
+    return stub >= 0 && branches_to(main, true, stub, &s, 1) > 0;
+}
+
+// The address an adrp x0 + add x0, x0, #imm in the 16 instructions before `at` puts in x0, 0 when there is none.
+static uint64_t x0_before(const NsoImage *nso, uint32_t at) {
+    for (uint32_t k = 1; k <= 16 && k * 4 <= at; k++) {
+        uint32_t add = rd32(nso->image + at - 4 * k);
+        if ((add & 0xFFC003FFu) != 0x91000000u) continue;
+        for (uint32_t j = k + 1; j <= k + 8 && j * 4 <= at; j++) {
+            uint32_t w = rd32(nso->image + at - 4 * j);
+            if ((w & 0x9F00001Fu) != 0x90000000u) continue;
+            int64_t page = (int64_t)((((w >> 5) & 0x7FFFF) << 2) | ((w >> 29) & 3));
+            if (page & (1 << 20)) page -= 1 << 21;
+            return (uint64_t)((int64_t)((at - 4 * j) & ~0xFFFu) + page * 4096) + ((add >> 10) & 0xFFF);
+        }
+        return 0;
+    }
+    return 0;
+}
+
+static bool temp_storage(NsoImage *main, FixRecord *r) {
+    if (nso_is32(main)) return not_placed(r, "this fix is for the 64-bit game");
+    long stub = temp_stub(main);
+    if (stub < 0) return not_placed(r, "main does not import nn::fs::MountTemporaryStorage");
+    Site s[2];
+    int n = branches_to(main, true, stub, s, 2);
+    if (n != 1 || !s[0].link)
+        return not_placed(r, n ? "main mounts temporary storage in more than one way" : "main does not mount temporary storage");
+    uint64_t name = x0_before(main, s[0].at);
+    if (!name || name < main->mem[1] || name + 5 > main->mem[2] || memcmp(main->image + name, "savt", 5))
+        return not_placed(r, "the storage main mounts is not named \"savt\"");
+    uint32_t word = (uint32_t)(name + 3) & ~3u, old = rd32(main->image + word), now = old;
+    now &= ~(0xFFu << 8 * ((name + 3) & 3));
+    now |= (uint32_t)'e' << 8 * ((name + 3) & 3);
+    change(r, "main", s[0].at, rd32(main->image + s[0].at), 0x52800000u, "bl nn::fs::MountTemporaryStorage -> mov w0, #0");
+    change(r, "main", word, old, now, "\"savt\" -> \"save\": TemporaryGame.sav in its account save");
+    return true;
+}
+
 // ---- Minecraft Dungeons II 1.1.3.0 (issue 17): the two changes it ran with on a console
 // Its control data asks for 63 MiB of cache storage; a host has none, so nn::fs::MountCacheStorage("cache") gives
 // 2002-1002 and the sdk aborts. At main+0x694c, in UE5's FSwitchPlatformFile::MountCacheStorage, cbz w19 becomes b:
@@ -915,6 +971,8 @@ static const FixDef FIXES[] = {
                                            "(2026-11-21)"}}},
     {"smo-heap-pretouch", "Super Mario Odyssey: heap sized from free memory and written once before the allocator starts",
      0x0100000000010000ull, {{"3ca12dfaaf9c82da064d1698df79cda1", "v0 (1.0.0): runs on the console with this fix (2026-11-21)"}}},
+    {"oot-temporary-storage", "Ocarina of Time: no temporary storage, its file kept in the save", 0x0400486024dec000ull,
+     {{"e0f3ccfaf50065ae4ea01eb5aeb13b1a", "v131072: starts on a console with these two changes (nx2-flow issue 52)"}}},
 };
 
 int fixes_apply(uint64_t program_id, const uint64_t *other_saves, int nother, FixModule *modules, int count,
@@ -958,6 +1016,7 @@ int fixes_apply(uint64_t program_id, const uint64_t *other_saves, int nother, Fi
         if (!strcmp(d->id, "other-game-saves")) ok = fix_other_saves(main, other_saves, nother, r);
         else if (!strcmp(d->id, "md2-cache-storage")) ok = md2(main, r->build, r);
         else if (!strcmp(d->id, "mk8dx-device-save")) ok = nso_is32(main) ? mk8_32(main, r) : mk8_64(main, r);
+        else if (!strcmp(d->id, "oot-temporary-storage")) ok = temp_storage(main, r);
         else ok = sdk ? smo_apply(modules, count, main, sdk, r) : not_placed(r, "the game has no sdk module");
         if (ok) {
             for (int c = 0; c < r->count; c++) wr32(main->image + r->changes[c].addr, r->changes[c].new_word);

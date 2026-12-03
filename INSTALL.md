@@ -55,14 +55,18 @@ To delete a game from the library, pick it in **Library** and press **Y**.
 
 ## 3. Put a game on the HOME menu
 
-This installs a game on the SD card with its own HOME icon, so you start it from HOME instead of
-through a host. Read the ban warning at the top first.
+This installs a game with its own HOME icon, so you start it from HOME instead of through a host. Read
+the ban warning at the top first.
 
 1. Copy the game's dump to `SD:/switch/seedswap/nsp/`, with its update if you have one, and your
    `prod.keys` to `SD:/switch/prod.keys`.
 2. In SeedSwap, open **HOME**, pick **Add a game to HOME** and choose the dump. Choose its icon: the
    dump's own, one downloaded from Nintendo's store, or a picture from `SD:/switch/seedswap/icons/`. For a
-   .nup you can also type a name or download it. Then check the name, version and size and press **A**.
+   .nup you can also type a name or download it. Then press **X** for the SD card or **A** for system
+   memory:
+   - **SD card**: with a microSD Express card the whole game goes on the card. With any other card the
+     game runs from its copy in the library on the card, and only a small part goes in system memory.
+   - **System memory**: the whole game goes there.
 3. The first time, SeedSwap puts its kaiHEN plugin on the SD card and asks you to restart. Restart,
    start kaiHEN, open SeedSwap and do step 2 again.
 4. Start the game from HOME.
@@ -70,7 +74,9 @@ through a host. Read the ban warning at the top first.
 - It starts only while kaiHEN runs. After every restart, start kaiHEN and open SeedSwap once, then start
   the game.
 - It has its own save, separate from the copy in SeedSwap's library.
-- If a new icon doesn't show on HOME, add the game again with the dump's own icon (**X** on the icon row).
+- To add DLC, put the DLC dumps in `SD:/switch/seedswap/nsp/`, pick the game in **HOME** and choose
+  **Add DLC**.
+- To change its icon, pick it in **HOME** and choose **Change the icon**.
 - To take it off HOME, pick it in **HOME**, choose **Remove from HOME**. Its save is kept.
 - If HOME keeps asking to update it, choose **Hide the update notice**. **Y** on the HOME page undoes
   that.

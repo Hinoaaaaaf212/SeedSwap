@@ -91,6 +91,9 @@ void lib_set_host(Library *L, int host);
 bool lib_host_served(const Library *L, const Host *h);
 // The host whose folder holds game g (NULL: none).
 const Host *lib_game_host(const Library *L, const Game *g);
+// Where game idx's exefs.nsp and romfs.bin are now: its host's folder, or its own in the library. False when it
+// has no files of its own.
+bool lib_game_files(const Library *L, int idx, char *exefs, size_t en, char *romfs, size_t rn);
 // Installed games that could become a host (apps_list minus the hosts). -1: the console can't tell.
 int lib_host_candidates(const Library *L, AppEntry *out, int max);
 // Makes the installed game `id` a host (klfs.h klfs_hosts_add) and shows it.
@@ -162,6 +165,12 @@ int lib_kaihen_titles(const Library *L, KaihenTitle *out, int max);
 // The console's own name for a game, an update or one of its programs (from the game's record), "" when it has
 // none. The console's list is read once a run.
 const char *lib_console_name(uint64_t id);
+// A Switch 2 Edition on the console: a 0x01 game whose 0x04 program is installed beside it (that one starts), or
+// that 0x04 program. Neither is offered as a host (lib_host_candidates).
+bool lib_is_edition(uint64_t id);
+// Logs the console's error reports that are new since SeedSwap last looked (SS_CONFIG/error-reports.txt keeps the
+// newest one's time), so a game that closed can be told by its error code.
+void lib_log_error_reports(void);
 // A name to show: valid UTF-8 text, not only a title ID.
 bool lib_name_ok(const char *name);
 const char *lib_kaihen_blocker(const Library *L, const KaihenTitle *t);

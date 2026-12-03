@@ -22,3 +22,22 @@ bool nupkg_build(const char *nup_path, const char *name, const char *publisher, 
 // A Control NCA in clear, made as nupkg_build makes its own, holding the files f (control.nacp, the icons) in its
 // RomFS root, for program id: *out (malloc'd) is the whole NCA, its header in clear. False: not enough memory.
 bool nupkg_control_nca(const StagePfsFile *f, int n, uint64_t id, uint8_t **out, size_t *size);
+
+// ---- the sections of an NCA in clear, as nupkg_build makes them (also for Program NCAs home.c makes again)
+#define NUPKG_IVFC_BLOCK 0x4000u
+#define NUPKG_IVFC_LEVELS 6
+// A RomFS image of a few files in its root folder (malloc'd, *size bytes), or NULL.
+uint8_t *nupkg_small_romfs(const StagePfsFile *f, int n, size_t *size);
+// A PFS0 section: its fs header and the SHA-256 block table that goes in front of the PFS0 (*head, malloc'd,
+// padded to 0x200); *section_size: table and PFS0 padded to 0x200. False: not enough memory.
+bool nupkg_pfs_head(const uint8_t *pfs, size_t size, uint8_t fs[0x200], uint8_t **head, size_t *head_size,
+                    uint64_t *section_size);
+// A RomFS section: a RomFS image of `size` bytes under its hash tree. Level i (0 = the top, 5 = the image) is at
+// off[i] in the section, size[i] bytes, each level padded with zeros to a block; a level's 32-byte entries are
+// the SHA-256 of the next level's blocks (the last one padded with zeros). total: the section's size.
+typedef struct {
+    uint64_t off[NUPKG_IVFC_LEVELS], size[NUPKG_IVFC_LEVELS], total;
+} NupkgTree;
+void nupkg_tree(uint64_t size, NupkgTree *t);
+// Its fs header; master: the SHA-256 of level 0's block.
+void nupkg_tree_fs(const NupkgTree *t, const uint8_t master[32], uint8_t fs[0x200]);
