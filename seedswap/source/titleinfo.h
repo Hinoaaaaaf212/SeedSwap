@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// A name and an icon for a game going on HOME from a .nup (which has neither): typed in, picked from the SD card,
+// A name and an icon for a game going on HOME from a .nup: typed in, picked from the SD card,
 // or downloaded: the name from switchbrew's title lists, the icon and publisher from Nintendo's US store page.
 // Of Nintendo's sites only that page and its image are asked for, looked up with a public DNS server (90DNS
 // blocks them).
@@ -34,6 +34,8 @@ int titleinfo_host_policy(const char *host, const char *path);
 #define TITLEINFO_USER_AGENT "SeedSwap/" SEEDSWAP_VERSION
 #define TITLEINFO_ACCEPT "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"
 #define TITLEINFO_ACCEPT_LANGUAGE "en-US,en;q=0.9"
+// Whether the JPEG header describes a baseline square of the given size.
+bool titleinfo_baseline_jpeg(const uint8_t *data, size_t n, int size);
 // Any JPEG or PNG made into a HOME icon: cropped to a square, scaled to 384 x 384 with Lanczos-3, a baseline JPEG.
 // *jpeg is malloc'd.
 bool titleinfo_icon_from_image(const uint8_t *data, size_t n, uint8_t **jpeg, size_t *jn);

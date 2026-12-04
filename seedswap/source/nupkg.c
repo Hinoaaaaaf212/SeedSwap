@@ -4,12 +4,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <zlib.h>
 
 #include "crypto.h"
+#include "home.h"
 #include "nsp.h"
 #include "nup.h"
 #include "pkg.h"
 #include "stage.h"
+#include "titleinfo.h"
 
 #define PFS_BLOCK 0x10000u    // hash block of a PFS0 section
 #define IVFC_BLOCK NUPKG_IVFC_BLOCK
@@ -366,24 +369,169 @@ bool nupkg_control_nca(const StagePfsFile *f, int n, uint64_t id, uint8_t **out,
     return ok;
 }
 
-// control.nacp as NSP Box makes one up, but with the game's name, a publisher (so the name is taken as it is),
-// American English as its one language (the one icon) and the dump's display version. Save sizes
-// and video capture stay 0: Add to HOME gives such control data its save and turns clips on.
-static void make_nacp(uint8_t *nacp, const char *name, const char *publisher, uint64_t id,
-                      const char *display_version) {
-    memset(nacp, 0, 0x4000);
-    for (int i = 0; i < 16; i++) {
-        snprintf((char *)nacp + 0x300 * i, 0x200, "%s", name);
-        snprintf((char *)nacp + 0x300 * i + 0x200, 0x100, "%s", publisher && publisher[0] ? publisher : "Unknown");
+#define NACP_LANGUAGES 0x302c
+#define NACP_TITLE_BYTES (NACP_PLAIN_TITLES * sizeof(PkgNacpTitle))
+
+static uint32_t language_flags(NupField nacp) {
+    if (nacp.size < NACP_SIZE) return 0;
+    const uint8_t *p = nacp.data + NACP_LANGUAGES;
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+static bool write_titles(uint8_t *nacp, PkgNacpTitle *titles, bool packed) {
+    if (!packed) {
+        memcpy(nacp, titles, NACP_TITLE_BYTES);
+        return true;
     }
+    // TitlesDataFormat 1 stores a u16 length followed by raw DEFLATE.
+    z_stream z = {0};
+    if (deflateInit2(&z, Z_BEST_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY) != Z_OK) return false;
+    z.next_in = (uint8_t *)titles;
+    z.avail_in = NACP_PACKED_TITLES * sizeof(*titles);
+    z.next_out = nacp + 2;
+    z.avail_out = NACP_TITLE_BYTES - 2;
+    bool ok = deflate(&z, Z_FINISH) == Z_STREAM_END;
+    if (ok) {
+        wr16(nacp, (uint16_t)z.total_out);
+        nacp[NACP_TITLES_FORMAT] = 1;
+    }
+    deflateEnd(&z);
+    return ok;
+}
+
+// Keep the synthetic control settings for HOME and take only language data from the dump.
+static void make_nacp(uint8_t *nacp, uint32_t languages, uint64_t id, const char *display_version) {
     nacp[0x3025] = 1;              // asks for a user at start
-    wr32(nacp + 0x302c, 1);        // languages: American English
+    wr32(nacp + NACP_LANGUAGES, languages);
     wr64(nacp + 0x3038, id);
     snprintf((char *)nacp + 0x3060, 0x10, "%s", display_version);
     wr64(nacp + 0x3070, id + 0x1000);
     wr64(nacp + 0x3078, id);
     nacp[0x3214] = 3;
     nacp[0x3217] = 1;
+}
+
+static NupField home_icon(NupField icon, uint8_t **owned) {
+    if (icon.size > 2 && icon.size <= HOME_ICON_MAX && icon.data[icon.size - 2] == 0xff &&
+        icon.data[icon.size - 1] == 0xd9 && (titleinfo_baseline_jpeg(icon.data, icon.size, 256) ||
+        titleinfo_baseline_jpeg(icon.data, icon.size, TITLEINFO_ICON_SIZE)))
+        return icon;
+    size_t size = 0;
+    if (titleinfo_icon_from_image(icon.data, icon.size, owned, &size) &&
+        titleinfo_icon_fit(owned, &size, HOME_ICON_MAX))
+        return (NupField){*owned, (uint32_t)size};
+    free(*owned);
+    *owned = NULL;
+    return (NupField){0};
+}
+
+// Fill fields missing for this locale. The shorter tag is tried after both records' exact matches.
+static void fill_localized(const NupControl *m, int i, bool primary, PkgNacpTitle *title,
+                           NupField *icon, uint8_t **owned) {
+    const PkgNacpLanguage *lang = &pkg_nacp_languages[i];
+    size_t len = primary ? strcspn(lang->tag, "-") : strlen(lang->tag);
+    if (primary && !lang->tag[len]) return;
+    const char *alias = primary ? NULL : lang->alias;
+    if (!title->name[0])
+        nup_field_text(nup_localized(m->names, lang->tag, len, alias), title->name, sizeof(title->name));
+    if (!icon->size)
+        *icon = home_icon(nup_localized(m->icons, lang->tag, len, alias), owned);
+}
+
+// name starts with the filename fallback. Return the chosen default and display version for the log.
+static uint8_t *make_control(const Nup *n, char name[0x200], const NupHomeStyle *style, uint64_t id,
+                             char version[32], size_t *size, char *err, size_t errn) {
+    NupField icon = {style->icon, style->icon && style->icon_size <= UINT32_MAX ? (uint32_t)style->icon_size : 0};
+    const NupTitle *newest = nup_newest(n), *game = nup_base(n);
+    const NupTitle *order[] = {newest, newest == game ? NULL : game};
+    NupControl meta[2] = {0};
+    PkgNacpTitle *titles = calloc(NACP_PACKED_TITLES, sizeof(*titles));
+    uint8_t *nacp = calloc(1, NACP_SIZE);
+    uint8_t *owned[NACP_LANGUAGE_COUNT] = {0}, *default_owned = NULL, *img = NULL;
+    NupField art[NACP_LANGUAGE_COUNT] = {0}, default_icon = icon;
+    if (!titles || !nacp) goto done;
+    for (int i = 0; i < NACP_LANGUAGE_COUNT; i++) art[i] = icon;
+
+    uint32_t languages = 0;
+    char default_name[0x200] = "", publisher[0x100] = "";
+    for (int k = 0; k < 2 && order[k]; k++) {
+        NupControl *m = &meta[k];
+        if (!nup_control(n, order[k], m)) {
+            snprintf(err, errn, "The .nup's control metadata could not be read.");
+            goto done;
+        }
+        if (!languages) languages = language_flags(m->nacp);
+        if (!default_name[0]) nup_field_text(m->name, default_name, sizeof(default_name));
+        if (!publisher[0]) nup_field_text(m->publisher, publisher, sizeof(publisher));
+        if (!default_icon.size) default_icon = home_icon(m->icon, &default_owned);
+    }
+    // An explicit default in either record takes precedence over borrowing a name or publisher from one locale.
+    for (int k = 0; k < 2 && order[k]; k++) {
+        const NupControl *m = &meta[k];
+        if (!default_name[0]) nup_field_text(nup_preferred_name(m->names), default_name, sizeof(default_name));
+        int count;
+        PkgNacpTitle *unpacked;
+        const PkgNacpTitle *src = pkg_nacp_titles(m->nacp.data, m->nacp.size, &unpacked, &count);
+        if (count < 0) goto done;
+        for (int i = 0; i < count; i++) {
+            PkgNacpTitle *t = &titles[i];
+            if (!t->name[0]) pkg_copy_text(t->name, sizeof(t->name), src[i].name, sizeof(src[i].name));
+            if (!t->publisher[0])
+                pkg_copy_text(t->publisher, sizeof(t->publisher), src[i].publisher, sizeof(src[i].publisher));
+            if (!default_name[0]) pkg_copy_text(default_name, sizeof(default_name), src[i].name, sizeof(src[i].name));
+            if (!publisher[0]) pkg_copy_text(publisher, sizeof(publisher), src[i].publisher, sizeof(src[i].publisher));
+        }
+        free(unpacked);
+        for (int i = 0; i < NACP_LANGUAGE_COUNT; i++)
+            fill_localized(m, i, false, &titles[i], &art[i], &owned[i]);
+    }
+    for (int k = 0; k < 2 && order[k]; k++)
+        for (int i = 0; i < NACP_LANGUAGE_COUNT; i++)
+            fill_localized(&meta[k], i, true, &titles[i], &art[i], &owned[i]);
+
+    // Title and artwork locales describe HOME presentation. Without a mask, allow every known language.
+    const uint32_t known = (1u << NACP_LANGUAGE_COUNT) - 1;
+    if (!languages) languages = known;
+    uint32_t display = languages & known;
+    if (!display) display = known;
+    for (int i = 0; !default_icon.size && i < NACP_LANGUAGE_COUNT; i++) default_icon = art[i];
+    if (!default_icon.size) default_icon = (NupField){ICON, sizeof(ICON)};
+
+    StagePfsFile files[NACP_LANGUAGE_COUNT + 1] = {{"control.nacp", nacp, NACP_SIZE}};
+    char icon_names[NACP_LANGUAGE_COUNT][48];
+    int count = 1;
+    bool named = style->name && style->name[0];
+    if (named) snprintf(name, sizeof(titles->name), "%s", style->name);
+    else if (default_name[0]) snprintf(name, sizeof(titles->name), "%s", default_name);
+    nup_field_text(meta[0].version, version, 32);
+    if (!version[0]) snprintf(version, 32, "%u", newest->version);
+    bool packed = false;
+    for (int i = 0; i < NACP_PACKED_TITLES; i++) {
+        PkgNacpTitle *t = &titles[i];
+        if (!t->name[0] && !t->publisher[0] && !(display & (1u << i))) continue;
+        if (!t->name[0] || named) snprintf(t->name, sizeof(t->name), "%s", name);
+        if (style->publisher && *style->publisher)
+            snprintf(t->publisher, sizeof(t->publisher), "%s", style->publisher);
+        else if (!t->publisher[0]) snprintf(t->publisher, sizeof(t->publisher), "%s", publisher[0] ? publisher : "Unknown");
+        packed |= i >= NACP_PLAIN_TITLES;
+        if (i >= NACP_LANGUAGE_COUNT) continue;
+        NupField chosen = art[i].size ? art[i] : default_icon;
+        snprintf(icon_names[i], sizeof(icon_names[i]), "icon_%s.dat", pkg_nacp_languages[i].icon);
+        files[count++] = (StagePfsFile){icon_names[i], chosen.data, chosen.size};
+    }
+    if (!write_titles(nacp, titles, packed)) {
+        snprintf(err, errn, "The localized HOME titles could not be packed into control.nacp.");
+        goto done;
+    }
+    make_nacp(nacp, languages, id, version);
+    img = nupkg_small_romfs(files, count, size);
+done:
+    for (int i = 0; i < NACP_LANGUAGE_COUNT; i++) free(owned[i]);
+    free(default_owned);
+    for (int k = 0; k < 2; k++) free(meta[k].record);
+    free(nacp);
+    free(titles);
+    return img;
 }
 
 typedef struct {
@@ -401,15 +549,15 @@ static bool file_sink(void *ctx, const void *data, size_t n) {
     return !o->stopped;
 }
 
-bool nupkg_build(const char *nup_path, const char *name_in, const char *publisher_in, const uint8_t *icon,
-                 size_t icon_size, char *out_path, size_t outn, ProgressFn cb, char *err, size_t errn) {
+bool nupkg_build(const char *nup_path, const NupHomeStyle *style, char *out_path, size_t outn,
+                 ProgressFn cb, char *err, size_t errn) {
     StubNca nca[3];   // program, control, meta
     memset(nca, 0, sizeof(nca));
     StageExefs x;
     memset(&x, 0, sizeof(x));
-    uint8_t *code = NULL, *romfs = NULL, *control = NULL, *nacp = NULL, *meta = NULL, *head = NULL;
+    uint8_t *code = NULL, *romfs = NULL, *control = NULL, *meta = NULL, *head = NULL;
     size_t code_size = 0, romfs_size = 0, control_size = 0;
-    char name[0x200], display_version[32], publisher[96], e2[300];
+    char name[0x200], display_version[32], e2[300];
     bool ok = false;
     Nup *n = NULL;
     out_path[0] = 0;
@@ -431,14 +579,8 @@ bool nupkg_build(const char *nup_path, const char *name_in, const char *publishe
     uint64_t id = nup_base(n)->title_id;
     uint32_t version = newest->version;
     if (!nup_exefs(n, newest, id, &x, err, errn)) goto done;
-    // a name typed in or downloaded (ui.c), else the dump's
-    if (name_in && name_in[0]) snprintf(name, sizeof(name), "%s", name_in);
-    else nup_name(n, name, sizeof(name));
-    if (!name[0]) nsp_name_from_file(nup_path, name, sizeof(name));
+    nsp_name_from_file(nup_path, name, sizeof(name));
     if (!name[0]) snprintf(name, sizeof(name), "%016llx", (unsigned long long)id);
-    nup_display_version(n, display_version, sizeof(display_version));
-    if (publisher_in && publisher_in[0]) snprintf(publisher, sizeof(publisher), "%s", publisher_in);
-    else nup_publisher(n, publisher, sizeof(publisher));
     if (!stage_image(&x, x.game_npdm, x.game_npdm_size, STAGE_NPDM_PAD, &code, &code_size, err, errn)) goto done;
     stage_exefs_free(&x);
 
@@ -450,12 +592,8 @@ bool nupkg_build(const char *nup_path, const char *name_in, const char *publishe
         goto done;
     nca_finish(&nca[0], NCA_PROGRAM, id);
 
-    if (!(nacp = malloc(0x4000))) goto done;
-    make_nacp(nacp, name, publisher, id, display_version);
-    bool own = icon && icon_size;
-    StagePfsFile cf[2] = {{"control.nacp", nacp, 0x4000},
-                          {"icon_AmericanEnglish.dat", own ? icon : ICON, own ? icon_size : sizeof(ICON)}};
-    if (!(control = nupkg_small_romfs(cf, 2, &control_size)) || !ivfc_section(&nca[1], control, control_size)) goto done;
+    control = make_control(n, name, style, id, display_version, &control_size, err, errn);
+    if (!control || !ivfc_section(&nca[1], control, control_size)) goto done;
     nca_finish(&nca[1], NCA_CONTROL, id);
 
     // the content list: an application at the newest version, its program and control data
@@ -521,7 +659,6 @@ done:
     free(code);
     free(romfs);
     free(control);
-    free(nacp);
     free(meta);
     free(head);
     nup_close(n);

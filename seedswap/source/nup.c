@@ -322,50 +322,77 @@ static const uint8_t *field(const uint8_t *b, uint64_t size, uint16_t type, uint
     return NULL;
 }
 
-static void text_of(const uint8_t *s, size_t len, char *out, size_t outn) {
-    size_t k = 0;
-    for (size_t i = 0; i < len && s[i] && k + 1 < outn; i++) out[k++] = s[i] < 0x20 || s[i] == 0x7f ? ' ' : (char)s[i];
-    while (k && out[k - 1] == ' ') k--;
-    out[k] = 0;
+void nup_field_text(NupField field, char *out, size_t outn) {
+    pkg_copy_text(out, outn, (const char *)field.data, field.size);
 }
 
-// The name in localized names (u8 tag length, the tag, u32 length, the name): American, then British, then any
-// English, then the first.
-static void localized(const uint8_t *v, uint32_t len, char *out, size_t outn) {
-    static const char *const want[] = {"en-us", "en-gb", "en"};
-    const uint8_t *best = NULL;
-    uint32_t best_len = 0;
-    int rank = 4;
-    for (uint32_t at = 0; at < len;) {
-        uint32_t tl = v[at];
-        if (at + 1 + tl + 4 > len) break;
-        const char *tag = (const char *)v + at + 1;
-        uint32_t nl = rd32(v + at + 1 + tl);
-        const uint8_t *s = v + at + 1 + tl + 4;
-        if (nl > len - (at + 1 + tl + 4)) break;
-        int r = 3;
-        for (int k = 0; k < 3; k++)
-            if ((tl == strlen(want[k]) || (k == 2 && tl > 2 && tag[2] == '-')) && !strncasecmp(tag, want[k], strlen(want[k]))) {
-                r = k;
-                break;
-            }
-        if (nl && r < rank) {
-            rank = r;
-            best = s;
-            best_len = nl;
-        }
-        at += 1 + tl + 4 + nl;
+// Each localized record has a u8 tag length, the tag, a u32 payload length and the payload.
+static bool localized_next(NupField *list, const char **tag, size_t *tag_len, NupField *value) {
+    if (!list->size) return false;
+    size_t len = list->data[0], head = 1 + len + 4;
+    if (head > list->size) return false;
+    uint32_t size = rd32(list->data + 1 + len);
+    if (size > list->size - head) return false;
+    *tag = (const char *)list->data + 1;
+    *tag_len = len;
+    *value = (NupField){list->data + head, size};
+    list->data += head + size;
+    list->size -= head + size;
+    return true;
+}
+
+static bool tag_is(const char *tag, size_t len, const char *want) {
+    return want && len == strlen(want) && !strncasecmp(tag, want, len);
+}
+
+NupField nup_localized(NupField list, const char *want, size_t want_len, const char *alias) {
+    const char *tag;
+    size_t len;
+    NupField value, equivalent = {0};
+    while (localized_next(&list, &tag, &len, &value)) {
+        if (!value.size) continue;
+        if (len == want_len && !strncasecmp(tag, want, len)) return value;
+        if (tag_is(tag, len, alias)) equivalent = value;
     }
-    if (best) text_of(best, best_len, out, outn);
+    return equivalent;
+}
+
+// The library name: American, then British, then any English, then the first.
+NupField nup_preferred_name(NupField list) {
+    NupField value, best = {0};
+    const char *tag;
+    size_t tag_len;
+    int rank = 4;
+    while (localized_next(&list, &tag, &tag_len, &value)) {
+        int r = tag_is(tag, tag_len, "en-us") ? 0 : tag_is(tag, tag_len, "en-gb") ? 1
+              : tag_is(tag, tag_len, "en") || (tag_len > 2 && !strncasecmp(tag, "en-", 3)) ? 2 : 3;
+        if (value.size && r < rank) {
+            rank = r;
+            best = value;
+        }
+    }
+    return best;
+}
+
+static NupField record_nacp(const uint8_t *record, uint64_t size) {
+    uint32_t len = 0;
+    const uint8_t *data = field(record, size, 2, &len);
+    // Some NUPs put artwork in this field. Even a large cover must not supply NACP flags or titles.
+    if (len < NACP_SIZE || !memcmp(data, "\xff\xd8\xff", 3) || !memcmp(data, "\x89PNG\r\n\x1a\n", 8))
+        return (NupField){0};
+    return (NupField){data, len};
 }
 
 void nup_record_name(const uint8_t *b, uint64_t size, char *out, size_t outn) {
     uint32_t len = 0;
     const uint8_t *v;
     out[0] = 0;
-    if ((v = field(b, size, 5, &len))) text_of(v, len, out, outn);
-    if (!out[0] && (v = field(b, size, 9, &len))) localized(v, len, out, outn);
-    if (!out[0] && (v = field(b, size, 2, &len))) pkg_nacp_names(v, len, out, outn, NULL, 0);
+    if ((v = field(b, size, 5, &len))) nup_field_text((NupField){v, len}, out, outn);
+    if (!out[0] && (v = field(b, size, 9, &len))) nup_field_text(nup_preferred_name((NupField){v, len}), out, outn);
+    if (!out[0]) {
+        NupField nacp = record_nacp(b, size);
+        pkg_nacp_names(nacp.data, nacp.size, out, outn, NULL, 0);
+    }
 }
 
 static uint8_t *record_read(const Nup *n, int i, uint64_t *size) {
@@ -381,34 +408,22 @@ static uint8_t *record_read(const Nup *n, int i, uint64_t *size) {
     return b;
 }
 
-void nup_display_version(const Nup *n, char *out, size_t outn) {
-    out[0] = 0;
-    int i = n->newest >= 0 ? n->newest : n->base;
-    uint64_t size = 0;
+bool nup_control(const Nup *n, const NupTitle *t, NupControl *out) {
+    *out = (NupControl){0};
+    int i = (int)(t - n->titles);
+    if (n->blob_size[i] < 8) return true;
+    uint64_t size;
     uint8_t *b = record_read(n, i, &size);
-    if (b) {
-        uint32_t len = 0;
-        const uint8_t *v = field(b, size, 4, &len);
-        if (v) text_of(v, len, out, outn);
-        free(b);
-    }
-    if (!out[0] && i >= 0) snprintf(out, outn, "%u", n->titles[i].version);
-}
-
-void nup_publisher(const Nup *n, char *out, size_t outn) {
-    out[0] = 0;
-    int order[2] = {n->base, n->newest};
-    for (int k = 0; k < 2 && !out[0]; k++) {
-        int i = order[k];
-        if (i < 0 || (k && i == order[0])) continue;
-        uint64_t size = 0;
-        uint8_t *b = record_read(n, i, &size);
-        if (!b) continue;
-        uint32_t len = 0;
-        const uint8_t *v = field(b, size, 2, &len);
-        if (v) pkg_nacp_names(v, len, NULL, 0, out, outn);
-        free(b);
-    }
+    if (!b) return false;
+    out->record = b;
+    out->nacp = record_nacp(b, size);
+    out->icon.data = field(b, size, 3, &out->icon.size);
+    out->version.data = field(b, size, 4, &out->version.size);
+    out->name.data = field(b, size, 5, &out->name.size);
+    out->publisher.data = field(b, size, 6, &out->publisher.size);
+    out->names.data = field(b, size, 9, &out->names.size);
+    out->icons.data = field(b, size, 10, &out->icons.size);
+    return true;
 }
 
 static void name_in(const Nup *n, int i, char *out, size_t outn) {

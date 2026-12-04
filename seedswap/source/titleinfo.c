@@ -349,7 +349,7 @@ bool titleinfo_icon_fit(uint8_t **jpeg, size_t *jn, size_t max) {
 }
 
 // A baseline JPEG (SOF0) of size x size, colour or grey.
-static bool baseline_jpeg_of_size(const uint8_t *d, size_t n, int size) {
+bool titleinfo_baseline_jpeg(const uint8_t *d, size_t n, int size) {
     if (n < 4 || d[0] != 0xff || d[1] != 0xd8) return false;
     for (size_t i = 2; i + 9 < n;) {
         if (d[i] != 0xff) return false;
@@ -425,7 +425,7 @@ bool titleinfo_fetch_icon(uint64_t id, uint8_t **jpeg, size_t *jn, char *publish
     // Lanczos-3 down to 384 x 384 (so it is not compressed twice when the size is already right)
     uint8_t *img = NULL;
     if (!plat_https_get(image, &img, &n, ICON_MAX, progress, user, err, errn)) return false;
-    if (baseline_jpeg_of_size(img, n, TITLEINFO_ICON_SIZE)) {
+    if (titleinfo_baseline_jpeg(img, n, TITLEINFO_ICON_SIZE)) {
         *jpeg = img;
         *jn = n;
         return true;

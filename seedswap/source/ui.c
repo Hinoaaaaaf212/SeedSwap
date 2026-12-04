@@ -114,7 +114,7 @@ static struct {
     char hs_name[128];        // typed in or downloaded; "" = the dump's
     char hs_name_from[32];
     char hs_publisher[96];    // from the store page; "" = the dump's or Unknown
-    uint8_t *hs_icon;         // a 384 x 384 JPEG; NULL = the dump's icon, or SeedSwap's own for a .nup
+    uint8_t *hs_icon;         // a 384 x 384 JPEG; NULL = the dump's icon, or SeedSwap's if missing
     size_t hs_icon_n;
     char hs_icon_from[128];
     Image hs_preview;
@@ -557,7 +557,7 @@ static void draw_dialog(void) {
         snprintf(title[1], sizeof(title[1]), "Name: %s", U.hs_name[0] ? U.hs_name : U.hs_dump_name);
         snprintf(sub[1], sizeof(sub[1]), "%s", U.hs_name[0] ? U.hs_name_from : "From the dump. A: type a name");
         snprintf(title[2], sizeof(title[2]), "Icon: %s", U.hs_icon ? U.hs_icon_from
-                 : U.hs_app ? "The one it was added with" : only ? "The dump's own" : "SeedSwap's own");
+                 : U.hs_app ? "The one it was added with" : only ? "The dump's own" : "From dump if available");
         snprintf(sub[2], sizeof(sub[2]), "A: a picture from SD:%s/" TITLEINFO_ICON_DIR_NAME, SS_ROOT);
         snprintf(title[3], sizeof(title[3]), "Continue");
         if (U.hs_app)
@@ -575,7 +575,7 @@ static void draw_dialog(void) {
         else {
             gfx_round(pv, 16, C_PANEL2);
             gfx_text_ellipsis(FONT_SMALL, pv.x + 12, pv.y + 48, pv.w - 24, C_FAINT,
-                              U.hs_app ? "As added" : only ? "The dump's icon" : "SeedSwap's icon");
+                              U.hs_app ? "As added" : only ? "The dump's icon" : "Default icon");
         }
         if (U.hs_status[0])
             gfx_text_wrap(FONT_SMALL, r.x + pad, y + 32 + 58 * hs_rows() + 2, w - pad * 2, 2, C_WARN, U.hs_status);
@@ -2341,9 +2341,7 @@ static void convert_confirm(int k) {
              size, p->note[0] ? "\n\nNote: " : "", p->note, lib);
 }
 
-// ---- the HOME name and icon of a .nup (which has neither): downloaded (titleinfo.h), typed, picked, or SeedSwap's
-// own (the dump's name and SeedSwap's icon, as before). A Switch 1 dump gets only the icon: downloaded, picked, or
-// its own.
+// ---- the name and icon overrides for Add to HOME
 
 static void hs_icon_clear(void) {
     free(U.hs_icon);
@@ -2610,8 +2608,10 @@ static void home_offer_go(void) {
     if (nup_is_name(n->path)) {   // a .nup has no packages: a small one is made from its code (nupkg.h)
         snprintf(U.home_nup, sizeof(U.home_nup), "%s", n->path);
         begin_progress("Reading the dump");
-        if (!nupkg_build(n->path, U.hs_name[0] ? U.hs_name : NULL, U.hs_publisher, U.hs_icon, U.hs_icon_n,
-                         U.home_stub, sizeof(U.home_stub), home_progress, err, sizeof(err))) {
+        NupHomeStyle style = {
+            .name = U.hs_name, .publisher = U.hs_publisher, .icon = U.hs_icon, .icon_size = U.hs_icon_n,
+        };
+        if (!nupkg_build(n->path, &style, U.home_stub, sizeof(U.home_stub), home_progress, err, sizeof(err))) {
             message(C_BAD, "Can't add to HOME", "%s", err);
             return;
         }
