@@ -645,10 +645,15 @@ int pkg_programs(Pkg *base, Pkg *update, PkgProgram *out, int max) {
 
 // ---- control data
 
-static const char *LANGS[] = {"AmericanEnglish", "BritishEnglish", "Japanese", "French", "German",
-                              "LatinAmericanSpanish", "Spanish", "Italian", "Dutch", "CanadianFrench",
-                              "Portuguese", "Russian", "Korean", "TraditionalChinese", "SimplifiedChinese",
-                              "BrazilianPortuguese"};
+// NACP ApplicationTitle order, icon filename suffixes, and the corresponding NUP language tags.
+const PkgNacpLanguage pkg_nacp_languages[NACP_LANGUAGE_COUNT] = {
+    {"AmericanEnglish", "en-us", NULL}, {"BritishEnglish", "en-gb", NULL}, {"Japanese", "ja", "ja-jp"},
+    {"French", "fr", "fr-fr"}, {"German", "de", "de-de"}, {"LatinAmericanSpanish", "es-419", NULL},
+    {"Spanish", "es", "es-es"}, {"Italian", "it", "it-it"}, {"Dutch", "nl", "nl-nl"},
+    {"CanadianFrench", "fr-ca", NULL}, {"Portuguese", "pt", "pt-pt"}, {"Russian", "ru", "ru-ru"},
+    {"Korean", "ko", "ko-kr"}, {"TraditionalChinese", "zh-hant", "zh-tw"}, {"SimplifiedChinese", "zh-hans", "zh-cn"},
+    {"BrazilianPortuguese", "pt-br", NULL}, {"Polish", "pl", "pl-pl"}, {"Thai", "th", "th-th"},
+};
 
 // A root file of a small RomFS image in memory.
 static const uint8_t *romfs_file(const uint8_t *img, size_t size, const char *name, size_t *len) {
@@ -673,9 +678,17 @@ const uint8_t *pkg_romfs_file(const uint8_t *img, size_t size, const char *name,
     return romfs_file(img, size, name, len);
 }
 
-static void text_copy(char *out, size_t outn, const char *in, size_t len) {
-    size_t k = strnlen(in, len);
-    if (k >= outn) k = outn - 1;
+void pkg_copy_text(char *out, size_t outn, const char *in, size_t len) {
+    if (!outn) return;
+    if (!len) {
+        out[0] = 0;
+        return;
+    }
+    size_t k = strnlen(in, len < outn ? len : outn);
+    if (k >= outn) {
+        k = outn - 1;
+        while (k && ((uint8_t)in[k] & 0xc0) == 0x80) k--;
+    }
     memcpy(out, in, k);
     out[k] = 0;
     for (size_t i = 0; i < k; i++)
@@ -683,30 +696,43 @@ static void text_copy(char *out, size_t outn, const char *in, size_t len) {
     while (k && out[k - 1] == ' ') out[--k] = 0;
 }
 
+const PkgNacpTitle *pkg_nacp_titles(const uint8_t *nacp, size_t len, PkgNacpTitle **unpacked, int *count) {
+    *unpacked = NULL;
+    *count = 0;
+    if (len < NACP_SIZE) return NULL;
+    if (nacp[NACP_TITLES_FORMAT] == 0) {
+        *count = NACP_PLAIN_TITLES;
+        return (const PkgNacpTitle *)nacp;
+    }
+    if (nacp[NACP_TITLES_FORMAT] != 1) return NULL;
+    int packed = nacp[0] | nacp[1] << 8, capacity = NACP_PACKED_TITLES * sizeof(PkgNacpTitle);
+    if (packed > 0x2ffe) return NULL;
+    if (!(*unpacked = malloc(capacity))) {
+        *count = -1;
+        return NULL;
+    }
+    int got = stbi_zlib_decode_noheader_buffer((char *)*unpacked, capacity, (const char *)nacp + 2, packed);
+    if (got > 0) *count = (int)((size_t)got / sizeof(PkgNacpTitle));
+    return *count ? *unpacked : NULL;
+}
+
 int pkg_nacp_names(const uint8_t *nacp, size_t len, char *name, size_t namen, char *publisher, size_t pubn) {
     if (namen) name[0] = 0;
     if (pubn) publisher[0] = 0;
-    if (len < 0x4000) return -1;
-    const uint8_t *e = nacp;
-    uint8_t *unpacked = NULL;
-    int count = 16;
-    if (nacp[NACP_TITLES_FORMAT] == 1) {
-        int packed = nacp[0] | nacp[1] << 8;
-        if (packed > 0x2ffe || !(unpacked = calloc(32, 0x300))) return -1;
-        int got = stbi_zlib_decode_noheader_buffer((char *)unpacked, 32 * 0x300, (const char *)nacp + 2, packed);
-        if (got < 0x300) {
-            free(unpacked);
-            return -1;
-        }
-        e = unpacked;
-        count = got / 0x300;
+    PkgNacpTitle *unpacked;
+    int count, lang = -1;
+    const PkgNacpTitle *titles = pkg_nacp_titles(nacp, len, &unpacked, &count);
+    if (len >= NACP_SIZE && nacp[NACP_TITLES_FORMAT] > 1) {
+        // Keep the shared reader's historical plain-title fallback for unrecognized format values.
+        titles = (const PkgNacpTitle *)nacp;
+        count = NACP_PLAIN_TITLES;
     }
-    int lang = e[0] ? 0 : count > 1 && e[0x300] ? 1 : -1;
-    for (int i = 0; lang < 0 && i < count; i++)
-        if (e[i * 0x300]) lang = i;
-    if (lang >= 0) {
-        if (namen) text_copy(name, namen, (const char *)e + lang * 0x300, 0x200);
-        if (pubn) text_copy(publisher, pubn, (const char *)e + lang * 0x300 + 0x200, 0x100);
+    for (int i = 0; i < count; i++) {
+        if (!titles[i].name[0]) continue;
+        if (namen) pkg_copy_text(name, namen, titles[i].name, sizeof(titles[i].name));
+        if (pubn) pkg_copy_text(publisher, pubn, titles[i].publisher, sizeof(titles[i].publisher));
+        lang = i;
+        break;
     }
     free(unpacked);
     return lang;
@@ -773,7 +799,7 @@ static bool read_control(Pkg *p, int entry, PkgControl *out) {
     nca_close(&n);
     size_t nacp_len = 0;
     const uint8_t *nacp = ok ? romfs_file(img, (size_t)size, "control.nacp", &nacp_len) : NULL;
-    if (!nacp || nacp_len < 0x4000) {
+    if (!nacp || nacp_len < NACP_SIZE) {
         free(img);
         return false;
     }
@@ -784,7 +810,7 @@ static bool read_control(Pkg *p, int entry, PkgControl *out) {
         return false;
     }
     if (pkg_name_made_up(nacp)) pkg_name_words((const char *)nacp + lang * 0x300, 0x200, out->name, sizeof(out->name));
-    if (lang >= 16) lang = 0;
+    if (lang >= NACP_LANGUAGE_COUNT) lang = 0;
     snprintf(out->display_version, sizeof(out->display_version), "%.*s", 0x10, (const char *)nacp + 0x3060);
     out->add_on_base_id = rd64(nacp + 0x3070);
     out->save_user = rd64(nacp + 0x3080);
@@ -798,11 +824,11 @@ static bool read_control(Pkg *p, int entry, PkgControl *out) {
     out->cache_storage = rd64(nacp + 0x3170);
     out->cache_storage_journal = rd64(nacp + 0x3178);
     char icon_name[48];
-    snprintf(icon_name, sizeof(icon_name), "icon_%s.dat", LANGS[lang]);
+    snprintf(icon_name, sizeof(icon_name), "icon_%s.dat", pkg_nacp_languages[lang].icon);
     size_t icon_len = 0;
     const uint8_t *icon = romfs_file(img, (size_t)size, icon_name, &icon_len);
-    for (int i = 0; !icon && i < 16; i++) {
-        snprintf(icon_name, sizeof(icon_name), "icon_%s.dat", LANGS[i]);
+    for (int i = 0; !icon && i < NACP_LANGUAGE_COUNT; i++) {
+        snprintf(icon_name, sizeof(icon_name), "icon_%s.dat", pkg_nacp_languages[i].icon);
         icon = romfs_file(img, (size_t)size, icon_name, &icon_len);
     }
     if (icon && icon_len > 2 && icon[0] == 0xff && icon[1] == 0xd8 && (out->icon = malloc(icon_len))) {

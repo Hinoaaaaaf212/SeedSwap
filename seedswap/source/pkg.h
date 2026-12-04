@@ -129,10 +129,19 @@ bool nca_section_read(Nca *n, const NcaSection *s, uint64_t off, void *buf, size
 
 // A root file of a small RomFS image in memory (the data level), or NULL.
 const uint8_t *pkg_romfs_file(const uint8_t *img, size_t size, const char *name, size_t *len);
-// The game's name and publisher in control.nacp: American English, else British English, else the first language
-// that has one. Since firmware 21.0 the names may be packed (byte 0x3215 = 1): a u16 size and 32 language entries
-// deflated without a zlib header. Returns the language's number, or -1 when it names nothing.
+#define NACP_SIZE 0x4000
 #define NACP_TITLES_FORMAT 0x3215
+#define NACP_LANGUAGE_COUNT 18
+#define NACP_PLAIN_TITLES 16
+#define NACP_PACKED_TITLES 32
+typedef struct { char name[0x200], publisher[0x100]; } PkgNacpTitle;
+typedef struct { const char *icon, *tag, *alias; } PkgNacpLanguage;
+extern const PkgNacpLanguage pkg_nacp_languages[NACP_LANGUAGE_COUNT];  // NACP bit order
+// Copy bounded UTF-8 metadata into a terminated string, dropping a partial final character.
+void pkg_copy_text(char *out, size_t outn, const char *in, size_t len);
+// Plain titles borrow the NACP. Free *unpacked after use. A negative count means allocation failed.
+const PkgNacpTitle *pkg_nacp_titles(const uint8_t *nacp, size_t len, PkgNacpTitle **unpacked, int *count);
+// The first name and publisher in NACP language order. Returns the language's number, or -1.
 int pkg_nacp_names(const uint8_t *nacp, size_t len, char *name, size_t namen, char *publisher, size_t pubn);
 // control.nacp (0x4000 bytes) whose names a repacker made from a folder name ("DonkeyKongBananza", no publisher)
 bool pkg_name_made_up(const uint8_t *nacp);

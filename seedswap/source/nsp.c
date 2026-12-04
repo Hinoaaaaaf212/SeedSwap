@@ -163,7 +163,7 @@ bool nsp_inspect(NspInfo *n) {
                 nup_record_name(rec, rec_size, n->name, sizeof(n->name));
             free(rec);
             if (what == 0 && kind_of(tid) == NSP_BASE && !base) base = tid;
-            if (what == 1 && (rd32(r + 20) > newest || !upd)) {
+            if (what == 1 && !(tid & 0x7ff) && rd32(r + 12) != NUP_NONE && (rd32(r + 20) > newest || !upd)) {
                 newest = rd32(r + 20);
                 upd = tid;
             }
@@ -173,8 +173,8 @@ bool nsp_inspect(NspInfo *n) {
             }
         }
         vfs_close(f);
-        if (!base && !addon && upd) base = upd & ~0xfffull;   // updates alone: the newest is the game (nup.c)
-        if (base && (!n->title_id || n->title_id == (base | 0x800))) n->title_id = base;
+        if (!base && upd) base = upd & ~0xfffull;   // a standalone update is the game, including when bundled with DLC
+        if (base) n->title_id = base;
         if (!base && addon) {   // DLC
             n->title_id = addon;
             n->version[0] = 0;

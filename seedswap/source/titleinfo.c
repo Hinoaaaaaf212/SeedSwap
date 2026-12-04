@@ -2,12 +2,14 @@
 #include "titleinfo.h"
 
 #include <ctype.h>
+#include <json-c/json.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 
+#include "pkg.h"
 #include "platform.h"
 #include "stb_cfg.h"
 #include "util.h"
@@ -139,6 +141,70 @@ bool titleinfo_parse_store_publisher(const char *html, char *out, size_t outn) {
     memcpy(out, p, (size_t)(q - p));
     out[q - p] = 0;
     return true;
+}
+
+// The US store spells NACP icon language names with spaces ("Latin American Spanish").
+static uint32_t store_language_mask(json_object *list) {
+    if (!json_object_is_type(list, json_type_array)) return 0;
+    uint32_t mask = 0;
+    for (size_t i = 0; i < json_object_array_length(list); i++) {
+        json_object *item = json_object_array_get_idx(list, i);
+        if (!json_object_is_type(item, json_type_string)) return 0;
+        const char *label = json_object_get_string(item);
+        char name[32];
+        size_t used = 0;
+        for (int j = 0; j < json_object_get_string_len(item); j++) {
+            if (label[j] == ' ') continue;
+            if (!label[j] || used == sizeof(name) - 1) return 0;
+            name[used++] = label[j];
+        }
+        name[used] = 0;
+        int lang = 0;
+        while (lang < NACP_LANGUAGE_COUNT && strcasecmp(name, pkg_nacp_languages[lang].icon)) lang++;
+        if (lang == NACP_LANGUAGE_COUNT) return 0;   // a partial list could exclude a supported locale
+        mask |= 1u << lang;
+    }
+    return mask;
+}
+
+uint32_t titleinfo_parse_store_languages(const char *html, uint64_t id) {
+    const char *script = strstr(html, "<script id=\"__NEXT_DATA__\"");
+    const char *start = script ? strchr(script, '>') : NULL;
+    if (!start) return 0;
+    start++;
+    const char *end = strstr(start, "</script>");
+    if (!end || end - start > PAGE_MAX) return 0;
+
+    json_tokener *tok = json_tokener_new();
+    if (!tok) return 0;
+    json_tokener_set_flags(tok, JSON_TOKENER_STRICT);
+    json_object *page = json_tokener_parse_ex(tok, start, (int)(end - start));
+    json_tokener_free(tok);
+
+    char expected[17];
+    snprintf(expected, sizeof(expected), "%016llx", (unsigned long long)id);
+    uint32_t mask = 0;
+    json_object *state = NULL;
+    if (page && json_pointer_get(page, "/props/pageProps/initialApolloState", &state) == 0 &&
+        json_object_is_type(state, json_type_object)) {
+        // Related products can occur in the same page. Read both fields from the same Product.
+        json_object_object_foreach(state, key, product) {
+            if (strncmp(key, "Product:", 8) || !json_object_is_type(product, json_type_object)) continue;
+            json_object *app = json_object_object_get(product, "applicationId");
+            if (!json_object_is_type(app, json_type_string) || json_object_get_string_len(app) != 16 ||
+                strcasecmp(json_object_get_string(app), expected)) continue;
+            json_object *list = json_object_object_get(product, "supportedLanguages");
+            if (!list) continue;
+            uint32_t found = store_language_mask(list);
+            if (!found || (mask && mask != found)) {
+                mask = 0;
+                break;
+            }
+            mask = found;
+        }
+    }
+    json_object_put(page);
+    return mask;
 }
 
 // ---- which addresses may be asked for
@@ -349,7 +415,7 @@ bool titleinfo_icon_fit(uint8_t **jpeg, size_t *jn, size_t max) {
 }
 
 // A baseline JPEG (SOF0) of size x size, colour or grey.
-static bool baseline_jpeg_of_size(const uint8_t *d, size_t n, int size) {
+bool titleinfo_baseline_jpeg(const uint8_t *d, size_t n, int size) {
     if (n < 4 || d[0] != 0xff || d[1] != 0xd8) return false;
     for (size_t i = 2; i + 9 < n;) {
         if (d[i] != 0xff) return false;
@@ -397,10 +463,11 @@ bool titleinfo_fetch_name(uint64_t id, char *out, size_t outn, HttpsProgressFn p
 }
 
 bool titleinfo_fetch_icon(uint64_t id, uint8_t **jpeg, size_t *jn, char *publisher, size_t publisher_n,
-                          HttpsProgressFn progress, void *user, char *err, size_t errn) {
+                          uint32_t *languages, HttpsProgressFn progress, void *user, char *err, size_t errn) {
     *jpeg = NULL;
     *jn = 0;
     if (publisher && publisher_n) publisher[0] = 0;
+    if (languages) *languages = 0;
     char url[1100], image[1100];
     // the store page
     snprintf(url, sizeof(url), "https://ec.nintendo.com/apps/%016llx/US", (unsigned long long)(id & ~0xfffull));
@@ -416,6 +483,7 @@ bool titleinfo_fetch_icon(uint64_t id, uint8_t **jpeg, size_t *jn, char *publish
     text[n] = 0;
     bool found = titleinfo_parse_store_icon(text, image, sizeof(image));
     if (publisher && publisher_n) titleinfo_parse_store_publisher(text, publisher, publisher_n);
+    if (languages) *languages = titleinfo_parse_store_languages(text, id & ~0xfffull);
     free(text);
     if (!found) {
         snprintf(err, errn, "Nintendo's US store has no icon for %016llX.", (unsigned long long)id);
@@ -425,7 +493,7 @@ bool titleinfo_fetch_icon(uint64_t id, uint8_t **jpeg, size_t *jn, char *publish
     // Lanczos-3 down to 384 x 384 (so it is not compressed twice when the size is already right)
     uint8_t *img = NULL;
     if (!plat_https_get(image, &img, &n, ICON_MAX, progress, user, err, errn)) return false;
-    if (baseline_jpeg_of_size(img, n, TITLEINFO_ICON_SIZE)) {
+    if (titleinfo_baseline_jpeg(img, n, TITLEINFO_ICON_SIZE)) {
         *jpeg = img;
         *jn = n;
         return true;
