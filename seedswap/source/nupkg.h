@@ -15,13 +15,15 @@
 
 typedef struct {
     const char *name, *publisher;
+    bool name_typed;
     const uint8_t *icon;
     size_t icon_size;
+    uint64_t lookup_id;
 } NupHomeStyle;
 
 // Builds SD:/seedswap/home-build/<title id>.nsp from the .nup; out_path gets that path. The caller deletes the
 // file when it is done with it. False with a sentence in err (nothing is left on the card).
-// A chosen name or icon overrides the one from the dump in every locale.
+// A typed name overrides each locale. A downloaded name fills missing titles.
 bool nupkg_build(const char *nup_path, const NupHomeStyle *style, char *out_path, size_t outn,
                  ProgressFn cb, char *err, size_t errn);
 // A Control NCA in clear, made as nupkg_build makes its own, holding the files f (control.nacp, the icons) in its

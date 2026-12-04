@@ -112,7 +112,7 @@ static struct {
     uint64_t hs_app;          // a game on HOME whose icon is changed (Change the icon); 0 = one being added
     char hs_dump_name[128];   // the dump's own name, used when none is chosen
     char hs_name[128];        // typed in or downloaded; "" = the dump's
-    char hs_name_from[32];
+    bool hs_name_typed;
     char hs_publisher[96];    // from the store page; "" = the dump's or Unknown
     uint8_t *hs_icon;         // a 384 x 384 JPEG; NULL = the dump's icon, or SeedSwap's if missing
     size_t hs_icon_n;
@@ -551,11 +551,12 @@ static void draw_dialog(void) {
         int rw = w - pad * 2 - 140;
         char title[4][200], sub[4][220];
         bool only = U.hs_icon_only;
-        snprintf(title[0], sizeof(title[0]), only ? "Download the icon" : "Download the name and icon");
-        snprintf(sub[0], sizeof(sub[0]), only ? "From Nintendo's US store page"
-                                              : "Name from switchbrew.org; icon from Nintendo's US store page");
+        snprintf(title[0], sizeof(title[0]), only ? "Download the icon" : "Download game metadata");
+        snprintf(sub[0], sizeof(sub[0]), only ? "From Nintendo's US store page" : U.hs_name_typed ?
+                 "Icon from Nintendo's US store" : "Name from Switchbrew, icon from Nintendo");
         snprintf(title[1], sizeof(title[1]), "Name: %s", U.hs_name[0] ? U.hs_name : U.hs_dump_name);
-        snprintf(sub[1], sizeof(sub[1]), "%s", U.hs_name[0] ? U.hs_name_from : "From the dump. A: type a name");
+        snprintf(sub[1], sizeof(sub[1]), "%s", U.hs_name_typed ? "Typed name for all languages" :
+                 U.hs_name[0] ? "Downloaded fallback for missing names" : "From the dump. A: type a name");
         snprintf(title[2], sizeof(title[2]), "Icon: %s", U.hs_icon ? U.hs_icon_from
                  : U.hs_app ? "The one it was added with" : only ? "The dump's own" : "From dump if available");
         snprintf(sub[2], sizeof(sub[2]), "A: a picture from SD:%s/" TITLEINFO_ICON_DIR_NAME, SS_ROOT);
@@ -2373,7 +2374,8 @@ static void home_style_open(int nsp) {
     U.hs_sel = 0;
     U.hs_icon_only = !nup_is_name(n->path);
     U.hs_id = n->title_id & ~0xfffull;
-    U.hs_name[0] = U.hs_name_from[0] = U.hs_publisher[0] = U.hs_status[0] = 0;
+    U.hs_name[0] = U.hs_publisher[0] = U.hs_status[0] = 0;
+    U.hs_name_typed = false;
     snprintf(U.hs_dump_name, sizeof(U.hs_dump_name), "%s", n->name[0] ? n->name : n->file);
     home_style_show();
 }
@@ -2388,22 +2390,19 @@ static bool https_progress(size_t bytes, size_t total, void *user) {
 
 static void home_style_download(void) {
     char name[128], publisher[96] = "", nerr[200] = "", ierr[200] = "";
-    bool only = U.hs_icon_only, got_name = false;
-    begin_progress(only ? "Downloading the icon" : "Downloading the name and icon");
-    if (!only) {
+    bool only = U.hs_icon_only, get_name = !only && !U.hs_name_typed, got_name = false;
+    begin_progress(only ? "Downloading the icon" : "Downloading game metadata");
+    if (get_name) {
         progress_cb(0.0f, "The name, from switchbrew.org");
         got_name = titleinfo_fetch_name(U.hs_id, name, sizeof(name), https_progress, "The name", nerr, sizeof(nerr));
     }
-    progress_cb(only ? 0.0f : 0.5f, only ? "The icon, from Nintendo's US store page"
-                                         : "The icon and publisher, from Nintendo's US store page");
+    progress_cb(get_name ? 0.5f : 0.0f, only ? "The icon, from Nintendo's US store page"
+                                         : "Game metadata from Nintendo's US store page");
     uint8_t *jpeg = NULL;
     size_t jn = 0;
     bool got_icon = titleinfo_fetch_icon(U.hs_id, &jpeg, &jn, publisher, sizeof(publisher), https_progress, "The icon",
                                          ierr, sizeof(ierr));
-    if (got_name) {
-        snprintf(U.hs_name, sizeof(U.hs_name), "%s", name);
-        snprintf(U.hs_name_from, sizeof(U.hs_name_from), "From switchbrew.org");
-    }
+    if (got_name) snprintf(U.hs_name, sizeof(U.hs_name), "%s", name);
     if (publisher[0]) snprintf(U.hs_publisher, sizeof(U.hs_publisher), "%s", publisher);
     if (got_icon) hs_icon_set(jpeg, jn, "from Nintendo's store");
     if (only) {
@@ -2413,12 +2412,12 @@ static void home_style_download(void) {
         home_style_show();
         return;
     }
-    if (got_name && got_icon) U.hs_status[0] = 0;
-    else if (got_name) snprintf(U.hs_status, sizeof(U.hs_status), "No icon: %s", ierr);
+    if ((got_name || !get_name) && got_icon) U.hs_status[0] = 0;
+    else if (got_name || !get_name) snprintf(U.hs_status, sizeof(U.hs_status), "No icon: %s", ierr);
     else if (got_icon) snprintf(U.hs_status, sizeof(U.hs_status), "No name: %s", nerr);
     else snprintf(U.hs_status, sizeof(U.hs_status), "Nothing downloaded: %s", nerr);
     app_log("HOME name and icon for %016llx: name %s, icon %s", (unsigned long long)U.hs_id,
-            got_name ? U.hs_name : nerr, got_icon ? "downloaded" : ierr);
+            get_name && !got_name ? nerr : U.hs_name, got_icon ? "downloaded" : ierr);
     home_style_show();
 }
 
@@ -2426,7 +2425,7 @@ static void home_style_type_name(void) {
     char out[128] = "";
     if (plat_keyboard("The game's name on HOME", U.hs_name[0] ? U.hs_name : U.hs_dump_name, out, sizeof(out))) {
         snprintf(U.hs_name, sizeof(U.hs_name), "%s", out);
-        snprintf(U.hs_name_from, sizeof(U.hs_name_from), "Typed in");
+        U.hs_name_typed = U.hs_name[0] != 0;
         U.hs_status[0] = 0;
     }
 }
@@ -2609,7 +2608,9 @@ static void home_offer_go(void) {
         snprintf(U.home_nup, sizeof(U.home_nup), "%s", n->path);
         begin_progress("Reading the dump");
         NupHomeStyle style = {
-            .name = U.hs_name, .publisher = U.hs_publisher, .icon = U.hs_icon, .icon_size = U.hs_icon_n,
+            .name = U.hs_name, .name_typed = U.hs_name_typed,
+            .publisher = U.hs_publisher, .icon = U.hs_icon, .icon_size = U.hs_icon_n,
+            .lookup_id = U.hs_id,
         };
         if (!nupkg_build(n->path, &style, U.home_stub, sizeof(U.home_stub), home_progress, err, sizeof(err))) {
             message(C_BAD, "Can't add to HOME", "%s", err);
@@ -2791,7 +2792,8 @@ static void home_icon_open(void) {
     U.hs_sel = 0;
     U.hs_icon_only = true;
     U.hs_id = U.home.app_id & ~0xfffull;
-    U.hs_name[0] = U.hs_name_from[0] = U.hs_publisher[0] = U.hs_status[0] = 0;
+    U.hs_name[0] = U.hs_publisher[0] = U.hs_status[0] = 0;
+    U.hs_name_typed = false;
     snprintf(U.hs_dump_name, sizeof(U.hs_dump_name), "%s", U.home.name);
     home_style_show();
 }
@@ -3389,7 +3391,10 @@ bool ui_input(uint64_t b) {
                 home_offer_go();
             }
         } else if (b & BTN_X) {
-            if (row == 1) U.hs_name[0] = 0;
+            if (row == 1) {
+                U.hs_name[0] = 0;
+                U.hs_name_typed = false;
+            }
             if (row == 2) hs_icon_clear();
         } else if (b & BTN_B) {
             U.dlg = DLG_NONE;

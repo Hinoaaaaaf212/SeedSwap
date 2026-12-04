@@ -491,6 +491,7 @@ static uint8_t *make_control(const Nup *n, char name[0x200], const NupHomeStyle 
 
     // Title and artwork locales describe HOME presentation. Without a mask, allow every known language.
     const uint32_t known = (1u << NACP_LANGUAGE_COUNT) - 1;
+    bool matching_game = style->lookup_id == id;
     if (!languages) languages = known;
     uint32_t display = languages & known;
     if (!display) display = known;
@@ -500,8 +501,9 @@ static uint8_t *make_control(const Nup *n, char name[0x200], const NupHomeStyle 
     StagePfsFile files[NACP_LANGUAGE_COUNT + 1] = {{"control.nacp", nacp, NACP_SIZE}};
     char icon_names[NACP_LANGUAGE_COUNT][48];
     int count = 1;
-    bool named = style->name && style->name[0];
-    if (named) snprintf(name, sizeof(titles->name), "%s", style->name);
+    bool typed = style->name_typed && style->name && style->name[0];
+    if (style->name && style->name[0] && (typed || matching_game))
+        snprintf(name, sizeof(titles->name), "%s", style->name);
     else if (default_name[0]) snprintf(name, sizeof(titles->name), "%s", default_name);
     nup_field_text(meta[0].version, version, 32);
     if (!version[0]) snprintf(version, 32, "%u", newest->version);
@@ -509,8 +511,8 @@ static uint8_t *make_control(const Nup *n, char name[0x200], const NupHomeStyle 
     for (int i = 0; i < NACP_PACKED_TITLES; i++) {
         PkgNacpTitle *t = &titles[i];
         if (!t->name[0] && !t->publisher[0] && !(display & (1u << i))) continue;
-        if (!t->name[0] || named) snprintf(t->name, sizeof(t->name), "%s", name);
-        if (style->publisher && *style->publisher)
+        if (!t->name[0] || typed) snprintf(t->name, sizeof(t->name), "%s", name);
+        if (matching_game && style->publisher && *style->publisher)
             snprintf(t->publisher, sizeof(t->publisher), "%s", style->publisher);
         else if (!t->publisher[0]) snprintf(t->publisher, sizeof(t->publisher), "%s", publisher[0] ? publisher : "Unknown");
         packed |= i >= NACP_PLAIN_TITLES;
