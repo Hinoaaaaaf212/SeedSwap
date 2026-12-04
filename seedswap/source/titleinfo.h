@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // A name and an icon for a game going on HOME from a .nup: typed in, picked from the SD card,
-// or downloaded: the name from switchbrew's title lists, the icon and publisher from Nintendo's US store page.
+// or downloaded: the name from switchbrew's title lists, the icon, publisher and language list from Nintendo's US store page.
 // Of Nintendo's sites only that page and its image are asked for, looked up with a public DNS server (90DNS
 // blocks them).
 #pragma once
@@ -21,6 +21,9 @@ bool titleinfo_parse_switchbrew(const char *wikitext, uint64_t id, char *out, si
 bool titleinfo_parse_store_icon(const char *html, char *out, size_t outn);
 // The store page's own publisher (its schema.org product's publisher), "" when there is none.
 bool titleinfo_parse_store_publisher(const char *html, char *out, size_t outn);
+
+// SupportedLanguageFlag from the matching store product, or 0 if its list is unavailable.
+uint32_t titleinfo_parse_store_languages(const char *html, uint64_t id);
 
 // What plat_https_get may do with a host and path: TITLEINFO_HOST_OTHER (not Nintendo: the console's DNS),
 // TITLEINFO_HOST_STORE (the store page or its image: a public DNS server), TITLEINFO_HOST_REFUSED (any other Nintendo
@@ -47,6 +50,6 @@ bool titleinfo_icon_fit(uint8_t **jpeg, size_t *jn, size_t max);
 // the total when known.
 bool titleinfo_fetch_name(uint64_t id, char *out, size_t outn, HttpsProgressFn progress, void *user, char *err,
                           size_t errn);
-// publisher (optional): the store page's publisher, "" when it has none.
+// The optional publisher and language mask come from the page even if the image download fails.
 bool titleinfo_fetch_icon(uint64_t id, uint8_t **jpeg, size_t *jn, char *publisher, size_t publisher_n,
-                          HttpsProgressFn progress, void *user, char *err, size_t errn);
+                          uint32_t *languages, HttpsProgressFn progress, void *user, char *err, size_t errn);

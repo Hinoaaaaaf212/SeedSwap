@@ -28,3 +28,5 @@ SeedSwap is GPL-2.0-only (`../LICENSE`), apart from the third-party files listed
   Switch 2 code files.
 - `plugin/`: the kaiHEN plugin's source, GPL-2.0.
 - `assets/`: the icon, plus the Ubuntu font and the script that made `source/font_data.c` from it.
+
+The NRO uses the toolchain's json-c to read the store's language list ([MIT licence](../licenses/JSON-C-LICENCE.txt)).

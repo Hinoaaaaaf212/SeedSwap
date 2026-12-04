@@ -489,9 +489,11 @@ static uint8_t *make_control(const Nup *n, char name[0x200], const NupHomeStyle 
         for (int i = 0; i < NACP_LANGUAGE_COUNT; i++)
             fill_localized(&meta[k], i, true, &titles[i], &art[i], &owned[i]);
 
-    // Title and artwork locales describe HOME presentation. Without a mask, allow every known language.
+    // Title and artwork locales describe HOME presentation. Use the store's explicit list only
+    // for the same game and only when neither NACP supplies a mask.
     const uint32_t known = (1u << NACP_LANGUAGE_COUNT) - 1;
     bool matching_game = style->lookup_id == id;
+    if (!languages && matching_game) languages = style->store_languages;
     if (!languages) languages = known;
     uint32_t display = languages & known;
     if (!display) display = known;
