@@ -277,7 +277,7 @@ Nup *nup_open(NupReadFn read, void *user, uint64_t size, char *err, size_t errn)
         // some dumps give the update the base game's own ID
         if (x->update && (x->title_id == n->titles[n->base].title_id ||
                           x->title_id == (n->titles[n->base].title_id | 0x800)) &&
-            (n->newest == n->base || x->version > n->titles[n->newest].version))
+            (!n->titles[n->newest].update || x->version > n->titles[n->newest].version))
             n->newest = i;
     }
     n->cache = malloc(CHUNK);   // without it every read goes to the file
