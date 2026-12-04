@@ -50,8 +50,9 @@ typedef enum { DLG_NONE, DLG_CONFIRM, DLG_MESSAGE, DLG_PROGRESS, DLG_CHOOSE, DLG
                DLG_ICONS, DLG_HOME_PICK, DLG_HOME_ACTION, DLG_LINK } DlgKind;
 typedef enum {
     ACT_NONE, ACT_SWITCH, ACT_BACKUP, ACT_RESTORE, ACT_COMPAT, ACT_COMPAT_REVERT, ACT_DLC_ADD, ACT_DLC_REMOVE, ACT_CONVERT,
-    ACT_DELETE_DUMPS, ACT_SET_USER, ACT_ADD_HOST, ACT_MOVE, ACT_HOME_ADD, ACT_HOME_REMOVE, ACT_HOME_DLC, ACT_HOME_UPDATE_PROMPT,
-    ACT_HOME_RESTORE_LIST, ACT_MODS_APPLY, ACT_DELETE_GAME, ACT_ADOPT, ACT_LINK
+    ACT_DELETE_DUMPS, ACT_SET_USER, ACT_ADD_HOST, ACT_MOVE, ACT_HOME_ADD, ACT_HOME_REMOVE, ACT_HOME_MOVE,
+    ACT_HOME_CLEAN, ACT_HOME_DLC, ACT_HOME_UPDATE_PROMPT, ACT_HOME_RESTORE_LIST, ACT_MODS_APPLY, ACT_DELETE_GAME,
+    ACT_ADOPT, ACT_LINK
 } Action;
 
 #define DEL_MAX 104   // a game's base and update, or up to AOC_MAX_ADD_ONS DLC dumps
@@ -145,6 +146,8 @@ static struct {
     int64_t del_bytes;
     bool del_saves_offer;    // the game being deleted has saves: X deletes them too
     bool del_saves;          // and X was pressed
+    bool del_lib;            // ACT_HOME_CLEAN: also delete the library copy
+    int del_lib_game;        // its library index
     UserRow users[USERS_MAX];  // the play-user list (users.h)
     int user_count, user_sel;
     // the host list (-): the hosts, then the installed games that could become one
@@ -492,6 +495,9 @@ static void host_line(int i, char *out, size_t n) {
              L->play_user_set && !h->user_save ? "  \xe2\x80\xa2  no save for the play user yet" : "");
 }
 
+static bool home_code_only(const HomeInstall *h);
+static bool home_broken(const HomeInstall *h);
+
 static void draw_dialog(void) {
     if (U.dlg == DLG_NONE) return;
     gfx_fill((Rect){0, 0, SCREEN_W, SCREEN_H}, RGBA(0, 0, 0, 165));
@@ -502,7 +508,7 @@ static void draw_dialog(void) {
                : U.dlg == DLG_HOMESTYLE ? 58 * hs_rows() + 40
                : U.dlg == DLG_ICONS ? 58 * (U.icon_count < HOST_ROWS ? U.icon_count : HOST_ROWS) + 40
                : U.dlg == DLG_HOME_PICK ? 58 * (U.home_pick_count < HOST_ROWS ? U.home_pick_count : HOST_ROWS) + 40
-               : U.dlg == DLG_HOME_ACTION ? 58 * 4 + 40
+               : U.dlg == DLG_HOME_ACTION ? 58 * 6 + 40
                : U.dlg == DLG_LINK ? 58 * (U.link_rows < HOST_ROWS ? U.link_rows : HOST_ROWS) + 40
                : text_h(FONT_BODY, w - pad * 2, U.dlg_body);
     if (body_h > 400 && U.dlg != DLG_USERS) body_h = 400;
@@ -657,10 +663,23 @@ static void draw_dialog(void) {
         if (U.home_dlc_n) snprintf(dlc, sizeof(dlc), "%d new DLC dump%s on the SD card.", U.home_dlc_n,
                                    U.home_dlc_n == 1 ? "" : "s");
         else snprintf(dlc, sizeof(dlc), "No new DLC for it on the SD card.");
-        const char *labels[4] = {"Remove from HOME", "Hide the update notice", "Change the icon", "Add DLC"};
-        const char *subs[4] = {"Its save there is kept.", "HOME stops asking to update it.",
-                               "Download one or pick a picture.", dlc};
-        for (int i = 0; i < 4; i++) {
+        bool to_nand = U.home.where == HOME_SD, code_only = home_code_only(&U.home), broken = home_broken(&U.home);
+        char move_sub[200];
+        if (broken)
+            snprintf(move_sub, sizeof(move_sub), "Reinstalls it in system memory with its host's signature.");
+        else if (code_only && to_nand)
+            snprintf(move_sub, sizeof(move_sub), "Installs the whole game in system memory from its library copy.");
+        else if (code_only)
+            snprintf(move_sub, sizeof(move_sub), "Only the part on HOME moves; its game files stay in the library.");
+        else
+            snprintf(move_sub, sizeof(move_sub), "Its installed files are copied there, then removed from the other storage.");
+        const char *labels[6] = {"Remove from HOME", "Hide the update notice", "Change the icon", "Add DLC",
+                                 broken ? "Repair the install" : to_nand ? "Move to system memory" : "Move to the SD card",
+                                 "Delete the leftover files"};
+        const char *subs[6] = {"Its save there is kept.", "HOME stops asking to update it.",
+                               "Download one or pick a picture.", dlc, move_sub,
+                               "The dump files and library copy this install doesn't need."};
+        for (int i = 0; i < 6; i++) {
             Rect row = {r.x + pad, y + 32 + 58 * i, w - pad * 2, 52};
             card_row(row, i == U.home_action_sel, false);
             gfx_text_ellipsis(FONT_BODY_BOLD, row.x + 16, row.y + 4, row.w - 32, C_TEXT, labels[i]);
@@ -756,13 +775,13 @@ static void draw_dialog(void) {
                        : U.act == ACT_HOME_REMOVE ? "Remove" : U.act == ACT_HOME_DLC ? "Add"
                        : U.act == ACT_HOME_UPDATE_PROMPT ? "Hide"
                        : U.act == ACT_HOME_RESTORE_LIST ? "Undo"
-                       : U.act == ACT_DELETE_DUMPS || U.act == ACT_DELETE_GAME ? "Delete"
+                       : U.act == ACT_DELETE_DUMPS || U.act == ACT_DELETE_GAME || U.act == ACT_HOME_CLEAN ? "Delete"
                        : U.act == ACT_SET_USER ? "Choose"
                        : U.act == ACT_ADD_HOST ? "Set up" : U.act == ACT_MOVE ? "Move"
                        : U.act == ACT_MODS_APPLY ? (mods_on(&U.mod_sets[U.act_arg])
                                                         ? (row_kaihen(U.act_arg) ? "Copy" : "Build in") : "Take off")
                        : "Back up";
-        const char *no = U.act == ACT_DELETE_DUMPS ? "Keep" : "Cancel";
+        const char *no = U.act == ACT_DELETE_DUMPS || U.act == ACT_HOME_CLEAN ? "Keep" : "Cancel";
         bx -= hint_w("B", no);
         hint(bx, by, "B", no);
         if (U.act == ACT_HOME_ADD) {   // each only when it can be done
@@ -849,6 +868,21 @@ static int game_by_title(uint64_t id) {
 }
 
 static bool game_has_files(const Game *g) { return g->parked || g->active || g->host >= 0; }
+
+// A HOME install that holds only the game's code, its files coming from the library copy: the new flag, or an
+// older install whose installed bytes are far smaller than the game's files.
+static bool home_code_only(const HomeInstall *h) {
+    if (h->files_sd) return true;
+    int gi = game_by_title(h->app_id);
+    if (gi < 0) return false;
+    const Game *g = &U.lib.games[gi];
+    return g->romfs_size > 0 && h->bytes > 0 && h->bytes < g->romfs_size / 4;
+}
+
+// A Switch 2 game in system memory that lost the host signature its programs need (an earlier full move).
+static bool home_broken(const HomeInstall *h) {
+    return h->where == HOME_NAND && !h->files_sd && (h->app_id >> 56) == 0x04 && !h->signer[0] && h->code_infos == 0;
+}
 
 // Why the game couldn't be switched into its own host afterwards (NULL: nothing known against it).
 static const char *home_nup_blocker(uint64_t app) {
@@ -1300,6 +1334,85 @@ static void run_action(void) {
         else message(C_ACCENT, "Removed from HOME", "%s is no longer on the HOME menu. Its save there is kept.", U.home.name);
         break;
     }
+    case ACT_HOME_MOVE: {
+        bool broken = home_broken(&U.home);
+        HomeWhere to = broken ? HOME_NAND : U.home.where == HOME_NAND ? HOME_SD : HOME_NAND;
+        HomeInstall res;
+        bool full = broken || (home_code_only(&U.home) && to == HOME_NAND);
+        begin_progress(to == HOME_NAND ? "Moving the game to system memory" : "Moving the game to the SD card");
+        plat_keep_awake(true);
+        progress_cb(-1, U.home.name);
+        bool ok;
+        if (full) {
+            char exefs[SS_PATH_MAX + 80], romfs[SS_PATH_MAX + 80];
+            int gi = game_by_title(U.home.app_id);
+            int64_t rs = -1;
+            if (gi < 0 || !lib_game_files(&U.lib, gi, exefs, sizeof(exefs), romfs, sizeof(romfs)) ||
+                vfs_stat(VFS_SD, exefs, NULL, NULL) || vfs_stat(VFS_SD, romfs, NULL, &rs) || rs <= 0) {
+                snprintf(err, sizeof(err), "Its game files aren't in SeedSwap's library copy. Add it to HOME again "
+                         "from its dump.");
+                ok = false;
+            } else if (!home_unhost(U.home.app_id, err, sizeof(err))) {
+                ok = false;
+            } else {
+                reload();
+                gi = game_by_title(U.home.app_id);
+                if (gi < 0 || !lib_game_files(&U.lib, gi, exefs, sizeof(exefs), romfs, sizeof(romfs))) {
+                    snprintf(err, sizeof(err), "Its game files aren't in SeedSwap's library copy. Add it to HOME "
+                             "again from its dump.");
+                    ok = false;
+                } else {
+                    ok = home_move_full(U.home.app_id, to, exefs, romfs, U.keys_path, broken, home_progress, &res,
+                                        err, sizeof(err));
+                }
+            }
+        } else {
+            ok = home_move(U.home.app_id, to, home_progress, &res, err, sizeof(err));
+        }
+        plat_keep_awake(false);
+        reload();
+        if (!ok) message(C_BAD, broken ? "Not repaired" : "Not moved", "%s", err);
+        else if (broken) message(C_ACCENT, "Repaired", "%s is in system memory now, with its host's signature.",
+                                 res.name);
+        else if (full) message(C_ACCENT, "Moved", "%s is in system memory now, with its save. Its library copy on "
+                             "the SD card isn't needed for it any more.", res.name);
+        else message(C_ACCENT, "Moved", "%s is %s now, with its save. %s", res.name, home_where_name(res.where),
+                     home_start_note());
+        break;
+    }
+    case ACT_HOME_CLEAN: {
+        char name[128];
+        snprintf(name, sizeof(name), "%s", U.home.name);
+        bool had_lib = U.del_lib;
+        int done = 0;
+        for (int k = 0; k < U.del_n && k < DEL_MAX; k++)
+            if (U.del_paths[k][0] && vfs_delete(VFS_SD, U.del_paths[k]) == 0) {
+                app_log("HOME: deleted the leftover dump %s", U.del_paths[k]);
+                done++;
+            }
+        bool lib_ok = true;
+        char e2[300] = "";
+        if (had_lib && U.del_lib_game >= 0) {
+            lib_ok = lib_delete(L, U.del_lib_game, false, e2, sizeof(e2));
+            if (!lib_ok) app_log("ERROR HOME: %016llx: its library copy not deleted: %s",
+                                 (unsigned long long)U.home.app_id, e2);
+        }
+        U.del_lib = false;
+        U.del_lib_game = -1;
+        reload();
+        if (had_lib && !lib_ok)
+            message(C_WARN, "Dumps deleted", "Deleted %d dump file%s. Its library copy wasn't deleted: %s", done,
+                    done == 1 ? "" : "s", e2);
+        else if (had_lib && done)
+            message(C_ACCENT, "Leftovers deleted", "Deleted %d dump file%s and the library copy. %s stays on HOME.",
+                    done, done == 1 ? "" : "s", name);
+        else if (had_lib)
+            message(C_ACCENT, "Leftovers deleted", "Deleted the library copy. %s stays on HOME.", name);
+        else
+            message(C_ACCENT, "Leftovers deleted", "Deleted %d dump file%s. Its library copy is still needed, so it "
+                    "stays. %s stays on HOME.", done, done == 1 ? "" : "s", name);
+        break;
+    }
     case ACT_HOME_DLC: {
         char name[128];
         snprintf(name, sizeof(name), "%s", U.home.name);
@@ -1309,7 +1422,7 @@ static void run_action(void) {
         for (int i = 0; i < U.nsp_count; i++)
             if (U.nsps[i].kind == NSP_DLC && nsp_base_id(U.nsps[i].title_id) == U.home.app_id) sib[nsib++] = U.nsps[i].path;
         begin_progress("Adding DLC");
-        if (U.home.files_sd) {
+        if (home_code_only(&U.home)) {
             int gi = game_by_title(U.home.app_id);
             DlcResult res;
             bool ok = gi >= 0 && lib_dlc_add_many(L, gi, paths, U.home_dlc_n, U.keys_path, sib, nsib, progress_cb, &res,
@@ -2770,6 +2883,71 @@ static void home_dlc_offer(void) {
     snprintf(U.dlg_title, sizeof(U.dlg_title), "Add DLC to %s?", h->name);
 }
 
+// The dumps and, for a whole install, the library copy that this HOME install no longer needs.
+static void home_clean_open(void) {
+    uint64_t app = U.home.app_id;
+    int gi = game_by_title(app);
+    bool code_only = home_code_only(&U.home);
+    int64_t dumps_bytes = 0, lib_bytes = 0;
+    U.del_n = 0;
+    U.del_dlc = false;
+    U.del_lib = false;
+    U.del_lib_game = -1;
+    memset(U.del_paths, 0, sizeof(U.del_paths));
+    for (int i = 0; i < U.nsp_count && U.del_n < DEL_MAX; i++) {
+        NspInfo *n = &U.nsps[i];
+        if (!n->inspected) nsp_inspect(n);
+        if (!n->ok || nsp_base_id(n->title_id) != app) continue;
+        bool take = false;
+        if (n->kind == NSP_BASE) take = true;
+        else if (n->kind == NSP_UPDATE) {
+            int64_t v = version_code_from_text(n->version);
+            take = v >= 0 && (uint64_t)v <= U.home.version;
+        } else if (n->kind == NSP_DLC) {
+            take = home_dlc_has(app, n->title_id) ||
+                   (gi >= 0 && lib_dlc_built_in(&U.lib.games[gi], n->title_id));
+        }
+        if (!take) continue;
+        bool d = false;
+        int64_t sz = 0;
+        if (vfs_stat(VFS_SD, n->path, &d, &sz) != 0 || d) continue;
+        snprintf(U.del_paths[U.del_n++], sizeof(U.del_paths[0]), "%s", n->path);
+        dumps_bytes += sz;
+    }
+    if (!code_only && gi >= 0) {
+        int64_t save_bytes = 0;
+        lib_delete_sizes(&U.lib, gi, &lib_bytes, &save_bytes);
+        U.del_lib = lib_bytes > 0;
+        U.del_lib_game = gi;
+    }
+    if (!U.del_n && !U.del_lib) {
+        message(C_INFO, "Nothing to delete", code_only
+                ? "Its dump files are already gone. Its library copy is still needed, so it stays."
+                : "Its dump files are already gone, and it has no library copy to delete.");
+        return;
+    }
+    char dumps[32], lib[32];
+    fmt_bytes(dumps_bytes, dumps, sizeof(dumps));
+    fmt_bytes(lib_bytes, lib, sizeof(lib));
+    U.del_bytes = dumps_bytes + lib_bytes;
+    U.act = ACT_HOME_CLEAN;
+    U.dlg = DLG_CONFIRM;
+    U.dlg_color = C_ACCENT;
+    snprintf(U.dlg_title, sizeof(U.dlg_title), "Delete the leftover files?");
+    if (U.del_n && U.del_lib)
+        snprintf(U.dlg_body, sizeof(U.dlg_body), "This deletes %d dump file%s (%s) and the library copy (%s) that this "
+                 "HOME install doesn't need. The game stays on HOME, and its save stays.", U.del_n,
+                 U.del_n == 1 ? "" : "s", dumps, lib);
+    else if (U.del_n)
+        snprintf(U.dlg_body, sizeof(U.dlg_body), "This deletes %d dump file%s (%s). Its library copy is still needed, "
+                 "so it stays. The game stays on HOME, and its save stays.", U.del_n, U.del_n == 1 ? "" : "s", dumps);
+    else
+        snprintf(U.dlg_body, sizeof(U.dlg_body), "This deletes the library copy (%s) that this HOME install doesn't "
+                 "need. The game stays on HOME, and its save stays.", lib);
+    snprintf(U.dlg_body + strlen(U.dlg_body), sizeof(U.dlg_body) - strlen(U.dlg_body),
+             "\n\nKeep the dump if you might reinstall or update the game later.");
+}
+
 static void home_choose(void) {
     if (U.sel[TAB_HOME] >= U.home_count) {
         home_add_open();
@@ -2876,8 +3054,8 @@ static void draw_home(void) {
     snprintf(v, sizeof(v), "%d file%s", h->contents, h->contents == 1 ? "" : "s");
     info_row(x, y, w, "Contents", v, C_TEXT);
     y += INFO_H;
-    info_row(x, y, w, "Installed in", h->where == HOME_NAND ? h->files_sd ? "System memory, files on SD card"
-                                      : "System memory" : "SD card", C_TEXT);
+    info_row(x, y, w, "Installed in", h->where == HOME_NAND
+             ? home_code_only(h) ? "System memory, files on SD card" : "System memory" : "SD card", C_TEXT);
     y += INFO_H;
     int dlc = h->files_sd ? gi >= 0 ? dlc_count(&U.lib.games[gi]) : 0 : h->dlc;
     if (dlc) {
@@ -3445,10 +3623,34 @@ bool ui_input(uint64_t b) {
     }
     if (U.dlg == DLG_HOME_ACTION) {
         int dy = (b & BTN_DOWN ? 1 : 0) - (b & BTN_UP ? 1 : 0);
-        if (dy) U.home_action_sel = (U.home_action_sel + dy + 4) % 4;
+        if (dy) U.home_action_sel = (U.home_action_sel + dy + 6) % 6;
         if ((b & BTN_A) && U.home_action_sel == 2) home_icon_open();
         else if ((b & BTN_A) && U.home_action_sel == 3) home_dlc_offer();
-        else if (b & BTN_A) {
+        else if ((b & BTN_A) && U.home_action_sel == 5) home_clean_open();
+        else if ((b & BTN_A) && U.home_action_sel == 4) {
+            bool broken = home_broken(&U.home), code_only = home_code_only(&U.home);
+            HomeWhere to = broken ? HOME_NAND : U.home.where == HOME_NAND ? HOME_SD : HOME_NAND;
+            U.act = ACT_HOME_MOVE;
+            U.dlg = DLG_CONFIRM;
+            U.dlg_color = C_ACCENT;
+            if (broken) {
+                snprintf(U.dlg_title, sizeof(U.dlg_title), "Repair %s?", U.home.name);
+                snprintf(U.dlg_body, sizeof(U.dlg_body), "This reinstalls the whole game in system memory from its "
+                         "library copy, with its host's signature. Its save and HOME entry stay.");
+            } else {
+                snprintf(U.dlg_title, sizeof(U.dlg_title), "Move %s to %s?", U.home.name,
+                         to == HOME_NAND ? "system memory" : "the SD card");
+                if (code_only && to == HOME_NAND)
+                    snprintf(U.dlg_body, sizeof(U.dlg_body), "This installs the whole game in system memory from its "
+                             "library copy, then removes its old HOME install. Its save and HOME entry stay. Its library "
+                             "copy on the SD card isn't needed afterwards.");
+                else
+                    snprintf(U.dlg_body, sizeof(U.dlg_body), "Its installed files are copied to %s, then removed from %s. "
+                             "Its save and HOME entry stay.%s", to == HOME_NAND ? "system memory" : "the SD card",
+                             U.home.where == HOME_NAND ? "system memory" : "the SD card",
+                             code_only ? "\n\nIts game files stay in its library copy on the SD card." : "");
+            }
+        } else if (b & BTN_A) {
             bool rm = U.home_action_sel == 0;
             U.act = rm ? ACT_HOME_REMOVE : ACT_HOME_UPDATE_PROMPT;
             U.dlg = DLG_CONFIRM;

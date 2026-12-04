@@ -915,6 +915,139 @@ int home_record_delete(uint64_t app) {
     }
     return 0;
 }
+int home_move_install(HomeWhere from, HomeWhere to, uint64_t app,
+                      const uint8_t (*keys)[16], int nkeys,
+                      const uint8_t (*contents)[16], int ncontents,
+                      bool (*cb)(float, const char *), bool *stopped) {
+    *stopped = false;
+    if (from == to || nkeys <= 0 || ncontents <= 0) {
+        snprintf(g_home_err, sizeof(g_home_err), "nothing to move (preview)");
+        return -1;
+    }
+    bool *made = calloc((size_t)ncontents, sizeof(bool));
+    bool *meta_set = calloc((size_t)nkeys, sizeof(bool));
+    bool *meta_had = calloc((size_t)nkeys, sizeof(bool));
+    uint8_t *buf = malloc(4u << 20);
+    int r = -1;
+    int64_t total = 0, done = 0;
+    if (!made || !meta_set || !meta_had || !buf) { snprintf(g_home_err, sizeof(g_home_err), "no memory (preview)"); goto done; }
+    for (int i = 0; i < ncontents; i++) {
+        char name[33], src[600], dst[600];
+        hexs(contents[i], 16, name);
+        if (home_path_in(src, sizeof(src), from, "contents", name, ".nca") ||
+            home_path_in(dst, sizeof(dst), to, "contents", name, ".nca")) goto rollback;
+        if (access(dst, F_OK) == 0) continue;
+        struct stat st;
+        if (stat(src, &st)) { snprintf(g_home_err, sizeof(g_home_err), "no content %s", name); goto rollback; }
+        total += st.st_size;
+    }
+    for (int i = 0; i < ncontents; i++) {
+        char name[33], src[600], dst[600], part[620];
+        hexs(contents[i], 16, name);
+        if (home_path_in(src, sizeof(src), from, "contents", name, ".nca") ||
+            home_path_in(dst, sizeof(dst), to, "contents", name, ".nca")) goto rollback;
+        if (access(dst, F_OK) == 0) continue;
+        struct stat st;
+        if (stat(src, &st)) { snprintf(g_home_err, sizeof(g_home_err), "no content %s", name); goto rollback; }
+        FILE *in = fopen(src, "rb");
+        snprintf(part, sizeof(part), "%s.part", dst);
+        FILE *out = in ? fopen(part, "wb") : NULL;
+        if (!in || !out) {
+            if (in) fclose(in);
+            if (out) fclose(out);
+            snprintf(g_home_err, sizeof(g_home_err), "copy %s", name);
+            goto rollback;
+        }
+        bool ok = true;
+        for (int64_t off = 0; off < st.st_size && ok;) {
+            size_t k = st.st_size - off < (int64_t)(4u << 20) ? (size_t)(st.st_size - off) : (4u << 20);
+            ok = fread(buf, 1, k, in) == k && fwrite(buf, 1, k, out) == k;
+            off += (int64_t)k;
+            done += (int64_t)k;
+            if (ok && cb && !cb(total > 0 ? (float)done / (float)total : 1.0f, "Moving the game")) {
+                *stopped = true;
+                ok = false;
+            }
+        }
+        fclose(in);
+        if (fclose(out)) ok = false;
+        if (!ok || rename(part, dst)) {
+            unlink(part);
+            if (*stopped) r = -1;
+            else snprintf(g_home_err, sizeof(g_home_err), "copy %s", name);
+            goto rollback;
+        }
+        made[i] = true;
+    }
+    for (int i = 0; i < nkeys; i++) {
+        char name[33], src[600], dst[600];
+        hexs(keys[i], 16, name);
+        if (home_path_in(src, sizeof(src), from, "meta", name, ".bin") ||
+            home_path_in(dst, sizeof(dst), to, "meta", name, ".bin")) goto rollback;
+        FILE *in = fopen(src, "rb");
+        if (!in) { snprintf(g_home_err, sizeof(g_home_err), "no content list %s", name); goto rollback; }
+        struct stat st;
+        if (fstat(fileno(in), &st) || st.st_size <= 0 || (uint64_t)st.st_size > (16u << 20)) {
+            fclose(in);
+            snprintf(g_home_err, sizeof(g_home_err), "content list %s too long", name);
+            goto rollback;
+        }
+        uint8_t *meta = malloc((size_t)st.st_size);
+        bool ok = meta && fread(meta, 1, (size_t)st.st_size, in) == (size_t)st.st_size;
+        fclose(in);
+        meta_had[i] = access(dst, F_OK) == 0;
+        FILE *out = ok ? fopen(dst, "wb") : NULL;
+        if (out) {
+            ok = fwrite(meta, 1, (size_t)st.st_size, out) == (size_t)st.st_size;
+            if (fclose(out)) ok = false;
+        } else ok = false;
+        free(meta);
+        if (!ok) { snprintf(g_home_err, sizeof(g_home_err), "write content list %s", name); goto rollback; }
+        meta_set[i] = true;
+    }
+    {
+        char id[17], path[600], line[40];
+        snprintf(id, sizeof(id), "%016llx", (unsigned long long)app);
+        if (home_path_in(path, sizeof(path), to, "records", id, ".txt")) goto rollback;
+        FILE *f = fopen(path, "wb");
+        if (!f) { snprintf(g_home_err, sizeof(g_home_err), "write the HOME record"); goto rollback; }
+        for (int i = 0; i < nkeys; i++) { hexs(keys[i], 16, line); fprintf(f, "%s\n", line); }
+        fclose(f);
+        if (home_path_in(path, sizeof(path), from, "records", id, ".txt")) goto rollback;
+        unlink(path);
+    }
+    for (int i = 0; i < ncontents; i++) {
+        char name[33], path[600];
+        hexs(contents[i], 16, name);
+        if (!home_path_in(path, sizeof(path), from, "contents", name, ".nca")) unlink(path);
+    }
+    for (int i = 0; i < nkeys; i++) {
+        char name[33], path[600];
+        hexs(keys[i], 16, name);
+        if (!home_path_in(path, sizeof(path), from, "meta", name, ".bin")) unlink(path);
+    }
+    r = 0;
+    goto done;
+rollback:
+    for (int i = 0; i < ncontents; i++) {
+        if (!made[i]) continue;
+        char name[33], path[600];
+        hexs(contents[i], 16, name);
+        if (!home_path_in(path, sizeof(path), to, "contents", name, ".nca")) unlink(path);
+    }
+    for (int i = 0; i < nkeys; i++) {
+        if (!meta_set[i] || meta_had[i]) continue;
+        char name[33], path[600];
+        hexs(keys[i], 16, name);
+        if (!home_path_in(path, sizeof(path), to, "meta", name, ".bin")) unlink(path);
+    }
+done:
+    free(made);
+    free(meta_set);
+    free(meta_had);
+    free(buf);
+    return r;
+}
 int home_launch_version(uint64_t app, uint32_t version) {
     if (home_failed("home_launch_version")) return -1;
     char id[17], text[16];

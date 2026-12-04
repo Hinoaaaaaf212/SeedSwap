@@ -22,6 +22,11 @@ bool nupkg_build(const char *nup_path, const char *name, const char *publisher, 
 // A Control NCA in clear, made as nupkg_build makes its own, holding the files f (control.nacp, the icons) in its
 // RomFS root, for program id: *out (malloc'd) is the whole NCA, its header in clear. False: not enough memory.
 bool nupkg_control_nca(const StagePfsFile *f, int n, uint64_t id, uint8_t **out, size_t *size);
+// A Program NCA in clear holding `code` (the game's ExeFS image) and a small RomFS note, for program_id: *out
+// (malloc'd) is the whole NCA. False with err. home.c uses it to build a package from a library copy when the
+// installed Program NCA is too big to copy.
+bool nupkg_stub_program(const uint8_t *code, size_t code_n, uint64_t program_id, uint8_t **out, size_t *out_n,
+                        char *err, size_t errn);
 
 // ---- the sections of an NCA in clear, as nupkg_build makes them (also for Program NCAs home.c makes again)
 #define NUPKG_IVFC_BLOCK 0x4000u

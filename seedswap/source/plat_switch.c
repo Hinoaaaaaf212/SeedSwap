@@ -1218,22 +1218,228 @@ int home_meta_remove(const uint8_t key[16]) {
     return R_FAILED(rc) ? home_fail("remove the content list", rc) : 0;
 }
 
-int home_record_push(uint64_t app, const uint8_t (*keys)[16], int n) {
+static int record_push(Service *am, uint8_t storage, uint64_t app, const uint8_t (*keys)[16], int n) {
     if (n <= 0 || n > 4096) return home_fail("push the HOME record (bad count)", 0);
     struct Rec { uint8_t key[16]; uint8_t storage; uint8_t pad[7]; } *recs = calloc((size_t)n, sizeof(struct Rec));
     if (!recs) return home_fail("push the HOME record (no memory)", 0);
-    for (int i = 0; i < n; i++) { memcpy(recs[i].key, keys[i], 16); recs[i].storage = (uint8_t)g_home_storage; }
+    for (int i = 0; i < n; i++) { memcpy(recs[i].key, keys[i], 16); recs[i].storage = storage; }
     const struct { u8 event; u8 pad[7]; u64 app; } in = {3, {0}, app};
-    Result rc = serviceDispatchIn(&g_home_am, 16, in,
+    Result rc = serviceDispatchIn(am, 16, in,
         .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_In},
         .buffers = {{recs, sizeof(struct Rec) * (size_t)n}});
     free(recs);
     return R_FAILED(rc) ? home_fail("push the HOME record", rc) : 0;
 }
 
-int home_record_delete(uint64_t app) {
-    Result rc = serviceDispatchIn(&g_home_am, 27, app);
+int home_record_push(uint64_t app, const uint8_t (*keys)[16], int n) {
+    return record_push(&g_home_am, (uint8_t)g_home_storage, app, keys, n);
+}
+
+static int record_delete(Service *am, uint64_t app) {
+    Result rc = serviceDispatchIn(am, 27, app);
     return R_FAILED(rc) ? home_fail("delete the HOME record", rc) : 0;
+}
+
+int home_record_delete(uint64_t app) {
+    return record_delete(&g_home_am, app);
+}
+
+// ---- moving one of SeedSwap's installs between ncm's storages
+
+static NcmContentStorage g_move_src_cs, g_move_dst_cs;
+static NcmContentMetaDatabase g_move_src_db, g_move_dst_db;
+static bool g_move_open;
+
+static int move_fail(const char *what, Result rc) {
+    snprintf(g_home_err, sizeof(g_home_err), "%s failed (0x%x)", what, rc);
+    return rc ? (int)rc : -1;
+}
+
+static int move_open(HomeWhere from, HomeWhere to) {
+    home_close();
+    NcmStorageId src = from == HOME_NAND ? NcmStorageId_BuiltInUser : NcmStorageId_SdCard;
+    NcmStorageId dst = to == HOME_NAND ? NcmStorageId_BuiltInUser : NcmStorageId_SdCard;
+    Result rc = ncmInitialize();
+    if (R_FAILED(rc)) return move_fail("ncm", rc);
+    rc = ncmOpenContentStorage(&g_move_src_cs, src);
+    if (R_FAILED(rc)) { ncmExit(); return move_fail("open the source content storage", rc); }
+    rc = ncmOpenContentMetaDatabase(&g_move_src_db, src);
+    if (R_FAILED(rc)) {
+        ncmContentStorageClose(&g_move_src_cs); ncmExit();
+        return move_fail("open the source content database", rc);
+    }
+    rc = ncmOpenContentStorage(&g_move_dst_cs, dst);
+    if (R_FAILED(rc)) {
+        ncmContentMetaDatabaseClose(&g_move_src_db); ncmContentStorageClose(&g_move_src_cs); ncmExit();
+        return move_fail("open the target content storage", rc);
+    }
+    rc = ncmOpenContentMetaDatabase(&g_move_dst_db, dst);
+    if (R_FAILED(rc)) {
+        ncmContentStorageClose(&g_move_dst_cs); ncmContentMetaDatabaseClose(&g_move_src_db);
+        ncmContentStorageClose(&g_move_src_cs); ncmExit();
+        return move_fail("open the target content database", rc);
+    }
+    g_move_open = true;
+    return 0;
+}
+
+static void move_close(void) {
+    if (!g_move_open) return;
+    ncmContentMetaDatabaseClose(&g_move_dst_db);
+    ncmContentMetaDatabaseClose(&g_move_src_db);
+    ncmContentStorageClose(&g_move_dst_cs);
+    ncmContentStorageClose(&g_move_src_cs);
+    ncmExit();
+    g_move_open = false;
+}
+
+#define MOVE_CHUNK (4u << 20)
+
+int home_move_install(HomeWhere from, HomeWhere to, uint64_t app,
+                      const uint8_t (*keys)[16], int nkeys,
+                      const uint8_t (*contents)[16], int ncontents,
+                      bool (*cb)(float, const char *), bool *stopped) {
+    *stopped = false;
+    if (from == to) return move_fail("move the game (the same storage)", 0);
+    if (nkeys <= 0 || ncontents <= 0) return move_fail("move the game (nothing to move)", 0);
+    bool *made = calloc((size_t)ncontents, sizeof(bool));
+    bool *meta_set = calloc((size_t)nkeys, sizeof(bool));
+    bool *meta_had = calloc((size_t)nkeys, sizeof(bool));
+    uint8_t *buf = malloc(MOVE_CHUNK);
+    int r = 0;
+    int64_t total = 0, done = 0;
+    NcmPlaceHolderId cur_ph;
+    bool cur_placed = false;
+    if (!made || !meta_set || !meta_had || !buf) { r = move_fail("move the game (no memory)", 0); goto done; }
+    if (move_open(from, to)) { r = -1; goto done; }
+    for (int i = 0; i < ncontents; i++) {
+        NcmContentId id;
+        memcpy(&id, contents[i], 16);
+        bool has = false;
+        Result rc = ncmContentStorageHas(&g_move_dst_cs, &has, &id);
+        if (R_FAILED(rc)) { r = move_fail("look for the game's data in the target storage", rc); goto rollback; }
+        if (has) continue;
+        s64 size = 0;
+        rc = ncmContentStorageGetSizeFromContentId(&g_move_src_cs, &size, &id);
+        if (R_FAILED(rc) || size < 0) { r = move_fail("read the size of the game's data", rc); goto rollback; }
+        total += size;
+    }
+    for (int i = 0; i < ncontents; i++) {
+        NcmContentId id;
+        memcpy(&id, contents[i], 16);
+        bool has = false;
+        Result rc = ncmContentStorageHas(&g_move_dst_cs, &has, &id);
+        if (R_FAILED(rc)) { r = move_fail("look for the game's data in the target storage", rc); goto rollback; }
+        if (has) continue;
+        s64 size = 0;
+        rc = ncmContentStorageGetSizeFromContentId(&g_move_src_cs, &size, &id);
+        if (R_FAILED(rc) || size < 0) { r = move_fail("read the size of the game's data", rc); goto rollback; }
+        rc = ncmContentStorageGeneratePlaceHolderId(&g_move_dst_cs, &cur_ph);
+        if (R_FAILED(rc)) { r = move_fail("make a placeholder in the target storage", rc); goto rollback; }
+        rc = ncmContentStorageCreatePlaceHolder(&g_move_dst_cs, &id, &cur_ph, size);
+        if (R_FAILED(rc)) { r = move_fail("make room in the target storage", rc); goto rollback; }
+        cur_placed = true;
+        for (s64 off = 0; off < size;) {
+            size_t k = size - off < (s64)MOVE_CHUNK ? (size_t)(size - off) : MOVE_CHUNK;
+            rc = ncmContentStorageReadContentIdFile(&g_move_src_cs, buf, k, &id, off);
+            if (R_FAILED(rc)) { r = move_fail("read the game's data", rc); goto rollback; }
+            rc = ncmContentStorageWritePlaceHolder(&g_move_dst_cs, &cur_ph, (u64)off, buf, k);
+            if (R_FAILED(rc)) { r = move_fail("write the game's data", rc); goto rollback; }
+            off += (s64)k;
+            done += (int64_t)k;
+            if (cb && !cb(total > 0 ? (float)done / (float)total : 1.0f, "Moving the game")) {
+                *stopped = true;
+                r = move_fail("move the game (stopped)", 0);
+                goto rollback;
+            }
+        }
+        rc = ncmContentStorageRegister(&g_move_dst_cs, &id, &cur_ph);
+        if (R_FAILED(rc)) { r = move_fail("register the game's data in the target storage", rc); goto rollback; }
+        cur_placed = false;
+        made[i] = true;
+    }
+    for (int i = 0; i < nkeys; i++) {
+        NcmContentMetaKey k;
+        memcpy(&k, keys[i], 16);
+        u64 mn = 0;
+        Result rc = ncmContentMetaDatabaseGetSize(&g_move_src_db, &mn, &k);
+        if (R_FAILED(rc) || mn == 0) { r = move_fail("read the size of a content list", rc); goto rollback; }
+        uint8_t *meta = malloc((size_t)mn);
+        if (!meta) { r = move_fail("move the game (no memory)", 0); goto rollback; }
+        u64 got = 0;
+        rc = ncmContentMetaDatabaseGet(&g_move_src_db, &k, &got, meta, mn);
+        if (R_FAILED(rc)) { free(meta); r = move_fail("read a content list", rc); goto rollback; }
+        bool had = false;
+        ncmContentMetaDatabaseHas(&g_move_dst_db, &had, &k);
+        rc = ncmContentMetaDatabaseSet(&g_move_dst_db, &k, meta, got);
+        free(meta);
+        if (R_FAILED(rc)) { r = move_fail("write a content list", rc); goto rollback; }
+        meta_set[i] = true;
+        meta_had[i] = had;
+    }
+    {
+        Result rc = ncmContentMetaDatabaseCommit(&g_move_dst_db);
+        if (R_FAILED(rc)) { r = move_fail("save the content lists", rc); goto rollback; }
+    }
+    {
+        Service am;
+        Result rc = nsInitialize();
+        if (R_FAILED(rc)) { r = move_fail("ns", rc); goto rollback; }
+        rc = nsGetApplicationManagerInterface(&am);
+        if (R_FAILED(rc)) {
+            nsExit();
+            r = move_fail("ns", rc);
+            goto rollback;
+        }
+        NcmStorageId src = from == HOME_NAND ? NcmStorageId_BuiltInUser : NcmStorageId_SdCard;
+        NcmStorageId dst = to == HOME_NAND ? NcmStorageId_BuiltInUser : NcmStorageId_SdCard;
+        r = record_delete(&am, app);
+        bool deleted = r == 0;
+        if (!r) r = record_push(&am, (uint8_t)dst, app, keys, nkeys);
+        if (r && deleted && record_push(&am, (uint8_t)src, app, keys, nkeys))
+            app_log("ERROR HOME: %016llx: its HOME entry could not be put back (%s)",
+                    (unsigned long long)app, home_last_error());
+        serviceClose(&am);
+        nsExit();
+        if (r) goto rollback;
+    }
+    for (int i = 0; i < ncontents; i++) {
+        NcmContentId id;
+        memcpy(&id, contents[i], 16);
+        Result rc = ncmContentStorageDelete(&g_move_src_cs, &id);
+        if (R_FAILED(rc)) app_log("ERROR HOME: %016llx: source data %d not removed: 0x%x",
+                                  (unsigned long long)app, i, rc);
+    }
+    for (int i = 0; i < nkeys; i++) {
+        NcmContentMetaKey k;
+        memcpy(&k, keys[i], 16);
+        ncmContentMetaDatabaseRemove(&g_move_src_db, &k);
+    }
+    ncmContentMetaDatabaseCommit(&g_move_src_db);
+    r = 0;
+    goto done;
+rollback:
+    if (cur_placed) ncmContentStorageDeletePlaceHolder(&g_move_dst_cs, &cur_ph);
+    for (int i = 0; i < ncontents; i++) {
+        if (!made[i]) continue;
+        NcmContentId id;
+        memcpy(&id, contents[i], 16);
+        ncmContentStorageDelete(&g_move_dst_cs, &id);
+    }
+    for (int i = 0; i < nkeys; i++) {
+        if (!meta_set[i] || meta_had[i]) continue;
+        NcmContentMetaKey k;
+        memcpy(&k, keys[i], 16);
+        ncmContentMetaDatabaseRemove(&g_move_dst_db, &k);
+    }
+    ncmContentMetaDatabaseCommit(&g_move_dst_db);
+done:
+    free(made);
+    free(meta_set);
+    free(meta_had);
+    free(buf);
+    move_close();
+    return r;
 }
 
 int home_launch_version(uint64_t app, uint32_t version) {
