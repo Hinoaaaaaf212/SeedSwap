@@ -152,7 +152,7 @@ bool nsp_inspect(NspInfo *n) {
             return false;
         }
         uint32_t newest = 0, addon_version = 0;
-        uint64_t base = 0, addon = 0;
+        uint64_t base = 0, addon = 0, upd = 0;
         for (uint32_t i = 0; i < titles; i++) {
             const uint8_t *r = h + 0x80 + 0x30 + 0x40 * i;
             uint64_t tid = rd64(r), rec_at = rd64(r + 32);
@@ -163,14 +163,18 @@ bool nsp_inspect(NspInfo *n) {
                 nup_record_name(rec, rec_size, n->name, sizeof(n->name));
             free(rec);
             if (what == 0 && kind_of(tid) == NSP_BASE && !base) base = tid;
-            if (what == 1 && rd32(r + 20) > newest) newest = rd32(r + 20);
+            if (what == 1 && (rd32(r + 20) > newest || !upd)) {
+                newest = rd32(r + 20);
+                upd = tid;
+            }
             if (what == 2 && !addon) {
                 addon = tid;
                 addon_version = rd32(r + 20);
             }
         }
         vfs_close(f);
-        if (base && !n->title_id) n->title_id = base;
+        if (!base && !addon && upd) base = upd & ~0xfffull;   // updates alone: the newest is the game (nup.c)
+        if (base && (!n->title_id || n->title_id == (base | 0x800))) n->title_id = base;
         if (!base && addon) {   // DLC
             n->title_id = addon;
             n->version[0] = 0;

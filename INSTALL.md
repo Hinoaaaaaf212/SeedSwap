@@ -120,3 +120,4 @@ Don't install system updates: kaiHEN needs firmware 23.0.1.
 | Black screen and the console stops after you put a game on HOME with SeedSwap 1.3.0 | On a PC, delete `SD:/kaihen/plugins/seedswap-sig.nso` and copy SeedSwap 1.3.1 to the SD card. |
 | "Games on HOME need kaiHEN 20261201.1 or newer" | Update kaiHEN to 20261201.1, then restart. |
 | A dump doesn't convert | SeedSwap says why. The **Log** page has details. |
+| The Library shows "Unrecognised game" | Pick it and press **A**. Choose the game it is, or add it as a new game. |

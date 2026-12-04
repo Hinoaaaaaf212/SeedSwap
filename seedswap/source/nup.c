@@ -253,6 +253,19 @@ Nup *nup_open(NupReadFn read, void *user, uint64_t size, char *err, size_t errn)
     }
     for (int i = 0; i < n->count; i++)
         if (!n->titles[i].update && !n->titles[i].addon && (n->titles[i].title_id & 0xfff) == 0 && n->base < 0) n->base = i;
+    // Updates without their game (nup pack marks them standalone): an update's tree is the whole game as the
+    // console mounts it, so the newest update is the game, under the game's own ID.
+    for (int i = 0; n->base < 0 && i < n->count; i++) {
+        const NupTitle *x = &n->titles[i];
+        if (!x->update || x->exefs == NUP_NONE || (x->title_id & 0x7ff)) continue;
+        int u = i;
+        for (int k = i + 1; k < n->count; k++)
+            if (n->titles[k].update && n->titles[k].exefs != NUP_NONE && (n->titles[k].title_id | 0x800) == (x->title_id | 0x800) &&
+                n->titles[k].version > n->titles[u].version)
+                u = k;
+        n->titles[u].title_id &= ~0xfffull;
+        n->base = u;
+    }
     if (n->base < 0 && !nup_addon_count(n)) {
         fail(err, errn, n->titles[0].update ? "The .nup holds an update without its game. Use a .nup with the game in it."
                                             : "The .nup holds no base game.");
@@ -548,7 +561,7 @@ bool nup_exefs(Nup *n, const NupTitle *t, uint64_t program_id, StageExefs *out, 
         have[3] |= !strcmp(name, "sdk");
     }
     if (ok && (!have[0] || !have[1] || !have[2] || !have[3])) {
-        snprintf(why, sizeof(why), "The game's code folder in the .nup lacks main.npdm, main, rtld or sdk.");
+        stage_missing_code(have, "The game's code folder in the .nup", why, sizeof(why));
         ok = false;
     }
     if (ok) {

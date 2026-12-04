@@ -40,6 +40,8 @@ typedef struct {
 } StageExefs;
 
 bool stage_exefs(Nca *program, uint64_t program_id, StageExefs *out, char *err, size_t errn);
+// "<what> has no rtld, sdk." for the files of main.npdm, main, rtld, sdk that have[] lacks.
+void stage_missing_code(const bool have[4], const char *what, char *err, size_t errn);
 void stage_exefs_free(StageExefs *x);
 StageFile *stage_file(StageExefs *x, const char *name);
 

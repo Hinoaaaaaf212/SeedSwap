@@ -1138,7 +1138,7 @@ static const char *switch_blocker(const Library *L, int idx, bool moving) {
     bool saveless = !moving && !L->play_user_has_save && switch_own(L, idx);
     if (!L->play_user_set && !saveless) return "Choose who plays first: Saves tab, Y.";
     if (lib_active(L) >= 0 && L->games[lib_active(L)].unknown)
-        return "SeedSwap doesn't know the active game. Pick it in the Library and press A to add it there first.";
+        return "SeedSwap doesn't know the active game. Pick it in the Library and press A to say which game it is.";
     if (!g->builtin && !g->parked && !moving) return "This game's files are missing from the SD card.";
     if (uid_protected(&L->play_user) && !saveless)
         return "The play user can't be used. Pick another in Saves (Y).";
@@ -1597,6 +1597,69 @@ bool lib_adopt_unknown(Library *L, int idx, char *err, size_t errn) {
     }
     app_log("host %s: the game in %s added to the library as %s (program %016llx)", h->hex, h->dir, id,
             (unsigned long long)program);
+    return true;
+}
+
+uint64_t lib_unknown_program(const Library *L, int idx) {
+    const Game *g = &L->games[idx];
+    if (!g->unknown || g->host < 0 || g->host >= L->hs.count) return 0;
+    return folder_program(L->hs.list[g->host].dir);
+}
+
+bool lib_link_unknown(Library *L, int idx, int gi, char *err, size_t errn) {
+    Game *g = &L->games[idx];
+    if (!g->unknown || g->host < 0 || g->host >= L->hs.count) {
+        snprintf(err, errn, "SeedSwap knows this game already.");
+        return false;
+    }
+    if (gi < 0 || gi >= L->count || gi == idx || L->games[gi].builtin || L->games[gi].unknown) {
+        snprintf(err, errn, "Pick a game in the library.");
+        return false;
+    }
+    Game *x = &L->games[gi];
+    Host *h = &L->hs.list[g->host];
+    if (x->host >= 0) {
+        snprintf(err, errn, "%s is the game in %s now.", x->name,
+                 x->host < L->hs.count ? L->hs.list[x->host].name : "another host");
+        return false;
+    }
+    // the save in the host is this game's from now on; the one kept for it in the library goes to the backups
+    char p[300], bdir[256], stamp[24];
+    bool dir = false;
+    slot_path(L, save_id(L, x, h), p, sizeof(p));
+    if (L->play_user_set && vfs_stat(VFS_SD, p, &dir, NULL) == 0 && dir) {
+        plat_now(stamp, sizeof(stamp), true);
+        snprintf(bdir, sizeof(bdir), "%s/%s-%s-%.8s", BACKUPS_DIR, stamp, x->id, L->play_user_hex);
+        if (!mkdirs(VFS_SD, BACKUPS_DIR) || vfs_rename(VFS_SD, p, bdir) != 0) {
+            snprintf(err, errn, "%s's save in the library couldn't be kept as a backup: %s", x->name, vfs_last_error());
+            return false;
+        }
+        app_log("%s: its save in the library kept as backup %s", x->id, bdir);
+    }
+    // its own copy in the library: the one in the host's folder takes its place
+    static const char *const FILES[] = {"exefs.nsp", "romfs.bin"};
+    for (int k = 0; x->parked && k < 2; k++) {
+        snprintf(p, sizeof(p), "%s/%s/%s", GAMES_DIR, x->id, FILES[k]);
+        if (vfs_stat(VFS_SD, p, &dir, NULL) == 0 && (dir ? vfs_rmtree(VFS_SD, p) : vfs_delete(VFS_SD, p)) != 0) {
+            snprintf(err, errn, "SD:%s couldn't be deleted: %s", p, vfs_last_error());
+            app_log("ERROR link %s: %s", x->id, err);
+            return false;
+        }
+    }
+    if (x->parked) app_log("%s: its copy in the library deleted, the one in %s is the game now", x->id, h->dir);
+    x->parked = false;
+    char was[24], id[sizeof(x->id)];
+    snprintf(was, sizeof(was), "%s", h->active_id);
+    memcpy(id, x->id, sizeof(id));
+    snprintf(h->active_id, sizeof(h->active_id), "%s", id);
+    if (!write_state(L, 0)) {
+        snprintf(h->active_id, sizeof(h->active_id), "%s", was);
+        snprintf(err, errn, "state.ini could not be written: %s", vfs_last_error());
+        return false;
+    }
+    record_sizes(x, h->overlay_romfs, h->overlay_exefs);
+    app_log("host %s: the game in %s linked to %s (%s), program %016llx", h->hex, h->dir, x->id, x->name,
+            (unsigned long long)folder_program(h->dir));
     return true;
 }
 

@@ -278,34 +278,43 @@ void nca_close(Nca *n) {
 
 bool nca_section(Nca *n, int fs_type, int encryption, NcaSection *s) {
     for (int i = 0; i < 4; i++) {
-        uint64_t start = (uint64_t)rd32(n->header + 0x240 + 16 * i) * 0x200;
-        uint64_t end = (uint64_t)rd32(n->header + 0x244 + 16 * i) * 0x200;
         const uint8_t *fs = n->header + 0x400 + 0x200 * i;
-        if (!start || start >= end || fs[2] != fs_type || (encryption && fs[4] != encryption)) continue;
-        uint8_t digest[32];
-        fsha256(fs, 0x200, digest);
-        // a sparse section keeps only part of its data, packed: its packed bytes must lie in the file
-        bool sparse = !memcmp(fs + 0x158, "BKTR", 4);
-        int32_t sparse_count = (int32_t)rd32(fs + 0x160);
-        bool inside = sparse ? sparse_count >= 0 && (!sparse_count || rd64(fs + 0x168) + rd64(fs + 0x148) + rd64(fs + 0x150) <= n->size)
-                             : end <= n->size;
-        if (memcmp(digest, n->header + 0x280 + 0x20 * i, 32) || !inside) {
-            snprintf(n->err, sizeof(n->err), "%s: a section header is damaged or lies outside the file.", n->e->name);
-            return false;
-        }
-        s->index = i;
-        s->start = start;
-        s->end = end;
-        s->fs = fs;
-        s->fs_type = fs[2];
-        s->hash_type = fs[3];
-        s->encryption = fs[4];
-        s->upper = rd64(fs + 0x140);
-        s->sparse = sparse;
-        return true;
+        if (fs[2] != fs_type || (encryption && fs[4] != encryption)) continue;
+        if (nca_section_at(n, i, s)) return true;
+        if (n->err[0]) return false;
     }
     snprintf(n->err, sizeof(n->err), "%s has no section of the expected kind.", n->e->name);
     return false;
+}
+
+bool nca_section_at(Nca *n, int i, NcaSection *s) {
+    n->err[0] = 0;
+    if (i < 0 || i > 3) return false;
+    uint64_t start = (uint64_t)rd32(n->header + 0x240 + 16 * i) * 0x200;
+    uint64_t end = (uint64_t)rd32(n->header + 0x244 + 16 * i) * 0x200;
+    const uint8_t *fs = n->header + 0x400 + 0x200 * i;
+    if (!start || start >= end) return false;
+    uint8_t digest[32];
+    fsha256(fs, 0x200, digest);
+    // a sparse section keeps only part of its data, packed: its packed bytes must lie in the file
+    bool sparse = !memcmp(fs + 0x158, "BKTR", 4);
+    int32_t sparse_count = (int32_t)rd32(fs + 0x160);
+    bool inside = sparse ? sparse_count >= 0 && (!sparse_count || rd64(fs + 0x168) + rd64(fs + 0x148) + rd64(fs + 0x150) <= n->size)
+                         : end <= n->size;
+    if (memcmp(digest, n->header + 0x280 + 0x20 * i, 32) || !inside) {
+        snprintf(n->err, sizeof(n->err), "%s: a section header is damaged or lies outside the file.", n->e->name);
+        return false;
+    }
+    s->index = i;
+    s->start = start;
+    s->end = end;
+    s->fs = fs;
+    s->fs_type = fs[2];
+    s->hash_type = fs[3];
+    s->encryption = fs[4];
+    s->upper = rd64(fs + 0x140);
+    s->sparse = sparse;
+    return true;
 }
 
 static bool raw_plain_part(Nca *n, uint64_t off, uint8_t *buf, size_t len) {

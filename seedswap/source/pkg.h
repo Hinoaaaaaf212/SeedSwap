@@ -116,6 +116,7 @@ bool nca_open(Pkg *p, int entry, Nca *n, char *err, size_t errn);
 void nca_close(Nca *n);
 // A section by kind: fs_type 0 = RomFS, 1 = PFS0; encryption 3 = CTR, 4 = patch (BKTR), 0 = any.
 bool nca_section(Nca *n, int fs_type, int encryption, NcaSection *s);
+bool nca_section_at(Nca *n, int index, NcaSection *s);   // section 0-3 when it is there (false, n->err empty) and whole
 // The NCA's bytes as stored (encrypted), at an offset within the NCA.
 bool nca_read_raw(Nca *n, uint64_t off, void *buf, size_t len);
 // The NCA's bytes decrypted with its key and the counter `upper` (AES-CTR), at an offset within the NCA.

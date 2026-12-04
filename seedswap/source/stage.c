@@ -39,10 +39,56 @@ static bool data_section(Nca *base, Nca *patch, NcaSection *s) {
 
 // ---- ExeFS
 
+// The code section is the PFS0 section that holds main.npdm. A program has a logo section too (also PFS0), and
+// dumps differ in which of the two they keep encrypted, so the section is told by what it holds.
+static bool exefs_section(Nca *program, NcaSection *out, char *err, size_t errn) {
+    bool pfs = false, decrypts = false, patch = false;
+    for (int i = 0; i < 4; i++) {
+        NcaSection s;
+        if (!nca_section_at(program, i, &s) || s.fs_type != 1) continue;
+        pfs = true;
+        patch |= s.encryption == 4 || s.encryption == 6;
+        if (s.sparse || s.encryption == 2 || s.encryption == 4 || s.encryption == 6) continue;
+        uint64_t pfs_off = rd64(s.fs + 0x40);
+        uint8_t h[16];
+        if (!nca_section_read(program, &s, pfs_off, h, 16) || memcmp(h, "PFS0", 4)) continue;
+        decrypts = true;
+        uint32_t count = rd32(h + 4), strsize = rd32(h + 8);
+        if (!count || count > STAGE_MAX_FILES || strsize > 0x10000) continue;
+        size_t table = 16 + 0x18 * (size_t)count + strsize;
+        uint8_t *t = malloc(table + 1);
+        bool npdm = false;
+        if (t && nca_section_read(program, &s, pfs_off, t, table)) {
+            t[table] = 0;
+            for (uint32_t k = 0; !npdm && k < count; k++) {
+                uint32_t at = rd32(t + 16 + 0x18 * k + 16);
+                npdm = at < strsize && !strcmp((const char *)t + 16 + 0x18 * count + at, "main.npdm");
+            }
+        }
+        free(t);
+        if (npdm) {
+            *out = s;
+            return true;
+        }
+    }
+    if (patch) return fail(err, errn, "The game's code section is stored as a patch, which SeedSwap can't read yet.");
+    if (!pfs) return fail(err, errn, "The game's program has no code section (ExeFS).");
+    if (!decrypts) return fail(err, errn, "The game's code does not decrypt: the title key or the keys file does not fit the dump.");
+    return fail(err, errn, "The game's program has no main.npdm.");
+}
+
+void stage_missing_code(const bool have[4], const char *what, char *err, size_t errn) {
+    static const char *const NAMES[4] = {"main.npdm", "main", "rtld", "sdk"};
+    char list[48] = "";
+    for (int i = 0; i < 4; i++)
+        if (!have[i]) snprintf(list + strlen(list), sizeof(list) - strlen(list), "%s%s", list[0] ? ", " : "", NAMES[i]);
+    snprintf(err, errn, "%s has no %s.", what, list);
+}
+
 bool stage_exefs(Nca *program, uint64_t program_id, StageExefs *out, char *err, size_t errn) {
     memset(out, 0, sizeof(*out));
     NcaSection s;
-    if (!plain_or_ctr_section(program, 1, &s)) return fail(err, errn, "The game's program has no code section (ExeFS).");
+    if (!exefs_section(program, &s, err, errn)) return false;
     uint64_t pfs_off = rd64(s.fs + 0x40), pfs_size = rd64(s.fs + 0x48);
     if (pfs_off + pfs_size > s.end - s.start || pfs_size > 96u * 1024 * 1024)
         return fail(err, errn, "The game's code section lies outside its NCA; the dump is damaged.");
@@ -97,7 +143,8 @@ bool stage_exefs(Nca *program, uint64_t program_id, StageExefs *out, char *err, 
     }
     if (!have[0] || !have[1] || !have[2] || !have[3]) {
         stage_exefs_free(out);
-        return fail(err, errn, "The game's code section lacks main.npdm, main, rtld or sdk.");
+        stage_missing_code(have, "The game's code section", err, errn);
+        return false;
     }
     const uint8_t *n = out->game_npdm;
     size_t nn = out->game_npdm_size;

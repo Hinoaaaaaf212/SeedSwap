@@ -47,11 +47,11 @@ static const Color SEL_RING[] = {HEX(0x3ddc97), HEX(0x40d9c6), HEX(0x4cc3ff), HE
 enum { TAB_LIBRARY, TAB_CONVERT, TAB_HOME, TAB_SAVES, TAB_MODS, TAB_LOG, TAB_COUNT };
 static const char *TAB_NAMES[TAB_COUNT] = {"Library", "Convert", "HOME", "Saves", "Mods", "Log"};
 typedef enum { DLG_NONE, DLG_CONFIRM, DLG_MESSAGE, DLG_PROGRESS, DLG_CHOOSE, DLG_USERS, DLG_HOSTS, DLG_HOMESTYLE,
-               DLG_ICONS, DLG_HOME_PICK, DLG_HOME_ACTION } DlgKind;
+               DLG_ICONS, DLG_HOME_PICK, DLG_HOME_ACTION, DLG_LINK } DlgKind;
 typedef enum {
     ACT_NONE, ACT_SWITCH, ACT_BACKUP, ACT_RESTORE, ACT_COMPAT, ACT_COMPAT_REVERT, ACT_DLC_ADD, ACT_DLC_REMOVE, ACT_CONVERT,
     ACT_DELETE_DUMPS, ACT_SET_USER, ACT_ADD_HOST, ACT_MOVE, ACT_HOME_ADD, ACT_HOME_REMOVE, ACT_HOME_DLC, ACT_HOME_UPDATE_PROMPT,
-    ACT_HOME_RESTORE_LIST, ACT_MODS_APPLY, ACT_DELETE_GAME, ACT_ADOPT
+    ACT_HOME_RESTORE_LIST, ACT_MODS_APPLY, ACT_DELETE_GAME, ACT_ADOPT, ACT_LINK
 } Action;
 
 #define DEL_MAX 104   // a game's base and update, or up to AOC_MAX_ADD_ONS DLC dumps
@@ -122,6 +122,9 @@ static struct {
     HomeInstall home_installs[HOME_MAX_INSTALLS];   // the Home tab: SeedSwap's installs on HOME
     int home_count;
     int home_pick[MAX_NSPS], home_pick_count, home_pick_sel, home_pick_top;
+    // which library game an unrecognised one is (DLG_LINK): row 0 adds it as a new game, rows 1.. are link[]
+    int link[MAX_GAMES], link_rows, link_sel, link_top, link_unknown, link_game;
+    uint64_t link_program;
     bool home_pick_added[MAX_NSPS];
     int home_action_sel;
     int home_dlc[MAX_NSPS], home_dlc_n;   // ACT_HOME_DLC: the DLC dumps for U.home (U.nsps indices)
@@ -500,6 +503,7 @@ static void draw_dialog(void) {
                : U.dlg == DLG_ICONS ? 58 * (U.icon_count < HOST_ROWS ? U.icon_count : HOST_ROWS) + 40
                : U.dlg == DLG_HOME_PICK ? 58 * (U.home_pick_count < HOST_ROWS ? U.home_pick_count : HOST_ROWS) + 40
                : U.dlg == DLG_HOME_ACTION ? 58 * 4 + 40
+               : U.dlg == DLG_LINK ? 58 * (U.link_rows < HOST_ROWS ? U.link_rows : HOST_ROWS) + 40
                : text_h(FONT_BODY, w - pad * 2, U.dlg_body);
     if (body_h > 400 && U.dlg != DLG_USERS) body_h = 400;
     int h = pad + 44 + body_h + (U.dlg == DLG_PROGRESS ? 24 : 100);
@@ -624,6 +628,30 @@ static void draw_dialog(void) {
         hint(bx, by, "A", "Choose");
         return;
     }
+    if (U.dlg == DLG_LINK) {
+        gfx_text(FONT_SMALL, r.x + pad, y, C_DIM, "Pick the game it is, or add it as a new one.");
+        for (int k = 0; k < HOST_ROWS && U.link_top + k < U.link_rows; k++) {
+            int i = U.link_top + k;
+            Rect row = {r.x + pad, y + 32 + 58 * k, w - pad * 2, 52};
+            card_row(row, i == U.link_sel, false);
+            const char *title = "A game that isn't in the library", *sub = "Add it as a new game, as it is.";
+            char st[120];
+            if (i > 0) {
+                const Game *x = &U.lib.games[U.link[i - 1]];
+                bool same = U.link_program && x->title_id == U.link_program;
+                snprintf(st, sizeof(st), "%s%s", same ? "Same game. " : "",
+                         x->parked ? "Its own copy in the library gets deleted." : "Its files are missing.");
+                title = x->name, sub = st;
+            }
+            gfx_text_ellipsis(FONT_BODY_BOLD, row.x + 16, row.y + 4, row.w - 32, C_TEXT, title);
+            gfx_text_ellipsis(FONT_SMALL, row.x + 16, row.y + 28, row.w - 32, C_DIM, sub);
+        }
+        bx -= hint_w("B", "Cancel");
+        hint(bx, by, "B", "Cancel");
+        bx -= 28 + hint_w("A", "Choose");
+        hint(bx, by, "A", "Choose");
+        return;
+    }
     if (U.dlg == DLG_HOME_ACTION) {
         char dlc[80];
         if (U.home_dlc_n) snprintf(dlc, sizeof(dlc), "%d new DLC dump%s on the SD card.", U.home_dlc_n,
@@ -724,7 +752,7 @@ static void draw_dialog(void) {
         const char *ok = U.act == ACT_SWITCH ? "Switch" : U.act == ACT_RESTORE ? "Restore" : U.act == ACT_DLC_ADD ? "Add"
                        : U.act == ACT_DLC_REMOVE ? "Remove" : U.act == ACT_COMPAT_REVERT ? "Remove"
                        : U.act == ACT_CONVERT ? (U.plan.programs[U.plan_prog].library >= 0 ? "Update" : "Convert")
-                       : U.act == ACT_ADOPT ? "Add"
+                       : U.act == ACT_ADOPT ? "Add" : U.act == ACT_LINK ? "Yes"
                        : U.act == ACT_HOME_REMOVE ? "Remove" : U.act == ACT_HOME_DLC ? "Add"
                        : U.act == ACT_HOME_UPDATE_PROMPT ? "Hide"
                        : U.act == ACT_HOME_RESTORE_LIST ? "Undo"
@@ -1070,6 +1098,15 @@ static void run_action(void) {
         else
             message(C_BAD, "Switch failed", "%s\n\n%s", err,
                     backed_up ? "Your save was backed up first (Saves tab)." : "Nothing was changed.");
+        break;
+    }
+    case ACT_LINK: {
+        char name[96];
+        snprintf(name, sizeof(name), "%s", L->games[U.link_game].name);
+        bool ok = lib_link_unknown(L, U.act_arg, U.link_game, err, sizeof(err));
+        reload();
+        if (ok) message(C_ACCENT, "Linked", "%s is the active game. You can switch games again.", name);
+        else message(C_BAD, "Not linked", "%s", err);
         break;
     }
     case ACT_ADOPT: {
@@ -1782,7 +1819,7 @@ static void draw_library(void) {
     bool elsewhere = gh && !g->builtin && L->host_chosen && g->host != L->host;
     const char *mwhy = elsewhere ? lib_move_blocker(L, U.sel[TAB_LIBRARY]) : NULL;
     if (g->unknown) {
-        ntitle = "Not in the library", nbody = "Press A to add it as it is. Then you can switch games again.";
+        ntitle = "Not in the library", nbody = "Press A to say which game it is, or add it as a new one.";
         ncol = C_WARN;
     } else if (g->active) {
         snprintf(nb, sizeof(nb), "%s", when_text());
@@ -1918,6 +1955,70 @@ static void settings_note(const Game *g, const Host *H, const char *extra, char 
              "host.\n\n", H->name, g->name, extra, g->name);
 }
 
+static void adopt_offer(int i) {
+    Library *L = &U.lib;
+    Game *g = &L->games[i];
+    U.dlg = DLG_CONFIRM;
+    U.act = ACT_ADOPT;
+    U.act_arg = i;
+    U.dlg_color = C_ACCENT;
+    snprintf(U.dlg_title, sizeof(U.dlg_title), "Add this game to the library?");
+    snprintf(U.dlg_body, sizeof(U.dlg_body), "SeedSwap doesn't know the game in %s's folder. This adds it to the "
+             "library as it is, with the save it has now, so you can switch games again.",
+             g->host >= 0 && g->host < L->hs.count ? L->hs.list[g->host].name : "the host");
+}
+
+// Which library game the unrecognised game i is: those not in a host, the same game first.
+static void link_offer(int i) {
+    Library *L = &U.lib;
+    U.link_unknown = i;
+    U.link_program = lib_unknown_program(L, i);
+    U.link_rows = 1;
+    for (int pass = 0; pass < 2; pass++)
+        for (int k = 0; k < L->count; k++) {
+            const Game *x = &L->games[k];
+            if (x->builtin || x->unknown || x->host >= 0) continue;
+            bool same = U.link_program && x->title_id == U.link_program;
+            if (same == (pass == 0)) U.link[U.link_rows++ - 1] = k;
+        }
+    if (U.link_rows == 1) {
+        adopt_offer(i);
+        return;
+    }
+    U.link_sel = U.link_program && L->games[U.link[0]].title_id == U.link_program ? 1 : 0;
+    U.link_top = 0;
+    U.dlg = DLG_LINK;
+    U.dlg_color = C_ACCENT;
+    snprintf(U.dlg_title, sizeof(U.dlg_title), "Which game is this?");
+}
+
+static void link_choose(void) {
+    Library *L = &U.lib;
+    int i = U.link_unknown;
+    if (U.link_sel == 0) {
+        adopt_offer(i);
+        return;
+    }
+    const Game *g = &L->games[i], *x = &L->games[U.link[U.link_sel - 1]];
+    const char *hn = g->host >= 0 && g->host < L->hs.count ? L->hs.list[g->host].name : "the host";
+    U.link_game = U.link[U.link_sel - 1];
+    U.dlg = DLG_CONFIRM;
+    U.act = ACT_LINK;
+    U.act_arg = i;
+    U.dlg_color = x->parked ? C_WARN : C_ACCENT;
+    snprintf(U.dlg_title, sizeof(U.dlg_title), "Is it %s?", x->name);
+    char size[24];
+    fmt_bytes(x->romfs_size + x->exefs_size, size, sizeof(size));
+    if (x->parked)
+        snprintf(U.dlg_body, sizeof(U.dlg_body), "%s has its own copy in the library too (%s). SeedSwap keeps the "
+                 "game in %s's folder as %s, with the save it has now, and deletes the copy in the library.%s", x->name,
+                 size, hn, x->name, x->slot ? " Its save in the library goes to the backups (Saves tab)." : "");
+    else
+        snprintf(U.dlg_body, sizeof(U.dlg_body), "SeedSwap takes the game in %s's folder as %s, with the save it has "
+                 "now, so you can switch games again.%s", hn, x->name,
+                 x->slot ? " Its save in the library goes to the backups (Saves tab)." : "");
+}
+
 static void library_activate(void) {
     Library *L = &U.lib;
     if (!L->count) return;
@@ -1925,14 +2026,7 @@ static void library_activate(void) {
     Game *g = &L->games[i];
     const char *why = lib_switch_blocker(L, i);
     if (g->unknown) {
-        U.dlg = DLG_CONFIRM;
-        U.act = ACT_ADOPT;
-        U.act_arg = i;
-        U.dlg_color = C_ACCENT;
-        snprintf(U.dlg_title, sizeof(U.dlg_title), "Add this game to the library?");
-        snprintf(U.dlg_body, sizeof(U.dlg_body), "SeedSwap doesn't know the game in %s's folder. This adds it to the "
-                 "library as it is, with the save it has now, so you can switch games again.",
-                 g->host >= 0 && g->host < L->hs.count ? L->hs.list[g->host].name : "the host");
+        link_offer(i);
         return;
     }
     if (g->active) { message(C_ACCENT, g->name, "%s", when_text_for(!g->builtin)); return; }
@@ -3209,7 +3303,7 @@ void ui_draw(void) {
         draw_library();
         // Y deletes here (B is what people press to close things); Convert's Y reloads the library too
         bool add = U.lib.count && U.lib.games[U.sel[TAB_LIBRARY]].unknown;
-        Hint h[] = {{"A", add ? "Add" : "Switch"}, {"X", "Patches"}, {"Y", "Delete"}, {"-", "Hosts"}, {"LR", "Pages"},
+        Hint h[] = {{"A", add ? "Choose" : "Switch"}, {"X", "Patches"}, {"Y", "Delete"}, {"-", "Hosts"}, {"LR", "Pages"},
                     {"+", "Exit"}};
         draw_footer(h, 6);
         break;
@@ -3338,6 +3432,15 @@ bool ui_input(uint64_t b) {
             U.sel[TAB_CONVERT] = U.home_pick[U.home_pick_sel];
             home_offer();
         } else if (b & BTN_B) U.dlg = DLG_NONE;
+        return true;
+    }
+    if (U.dlg == DLG_LINK) {
+        int dy = (b & BTN_DOWN ? 1 : 0) - (b & BTN_UP ? 1 : 0);
+        if (dy) U.link_sel = (U.link_sel + dy + U.link_rows) % U.link_rows;
+        if (U.link_sel < U.link_top) U.link_top = U.link_sel;
+        if (U.link_sel >= U.link_top + HOST_ROWS) U.link_top = U.link_sel - HOST_ROWS + 1;
+        if (b & BTN_A) link_choose();
+        else if (b & BTN_B) U.dlg = DLG_NONE;
         return true;
     }
     if (U.dlg == DLG_HOME_ACTION) {

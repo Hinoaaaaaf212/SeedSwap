@@ -120,6 +120,11 @@ bool lib_switch(Library *L, int idx, ProgressFn cb, char *err, size_t errn);
 // An "Unrecognised game" (a host's folder holds files SeedSwap doesn't know) added to the library as it is, as the
 // host's active game.
 bool lib_adopt_unknown(Library *L, int idx, char *err, size_t errn);
+// The program in the unrecognised game's host folder (exefs.nsp's NPDM), 0 when unknown.
+uint64_t lib_unknown_program(const Library *L, int idx);
+// Unrecognised game idx is library game gi: state.ini names gi for that host. gi's own copy in the library is
+// deleted (the host's files take its place) and its save there goes to the backups.
+bool lib_link_unknown(Library *L, int idx, int gi, char *err, size_t errn);
 bool saves_backup_now(Library *L, const char *why, ProgressFn cb, char *err, size_t errn);
 bool saves_restore(Library *L, int backup, ProgressFn cb, char *err, size_t errn);
 bool uid_protected(const Uid *u);   // a user that can never be the play user (users.h)
