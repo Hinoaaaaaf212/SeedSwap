@@ -383,7 +383,6 @@ static bool write_titles(uint8_t *nacp, PkgNacpTitle *titles, bool packed) {
         memcpy(nacp, titles, NACP_TITLE_BYTES);
         return true;
     }
-    // TitlesDataFormat 1 stores a u16 length followed by raw DEFLATE.
     z_stream z = {0};
     if (deflateInit2(&z, Z_BEST_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY) != Z_OK) return false;
     z.next_in = (uint8_t *)titles;
@@ -399,7 +398,6 @@ static bool write_titles(uint8_t *nacp, PkgNacpTitle *titles, bool packed) {
     return ok;
 }
 
-// Keep the synthetic control settings for HOME and take only language data from the dump.
 static void make_nacp(uint8_t *nacp, uint32_t languages, uint64_t id, const char *display_version) {
     nacp[0x3025] = 1;              // asks for a user at start
     wr32(nacp + NACP_LANGUAGES, languages);
@@ -412,6 +410,7 @@ static void make_nacp(uint8_t *nacp, uint32_t languages, uint64_t id, const char
 }
 
 static NupField home_icon(NupField icon, uint8_t **owned) {
+    if (!icon.size) return icon;
     if (icon.size > 2 && icon.size <= HOME_ICON_MAX && icon.data[icon.size - 2] == 0xff &&
         icon.data[icon.size - 1] == 0xd9 && (titleinfo_baseline_jpeg(icon.data, icon.size, 256) ||
         titleinfo_baseline_jpeg(icon.data, icon.size, TITLEINFO_ICON_SIZE)))
@@ -425,7 +424,6 @@ static NupField home_icon(NupField icon, uint8_t **owned) {
     return (NupField){0};
 }
 
-// Fill fields missing for this locale. The shorter tag is tried after both records' exact matches.
 static void fill_localized(const NupControl *m, int i, bool primary, PkgNacpTitle *title,
                            NupField *icon, uint8_t **owned) {
     const PkgNacpLanguage *lang = &pkg_nacp_languages[i];
@@ -438,7 +436,6 @@ static void fill_localized(const NupControl *m, int i, bool primary, PkgNacpTitl
         *icon = home_icon(nup_localized(m->icons, lang->tag, len, alias), owned);
 }
 
-// name starts with the filename fallback. Return the chosen default and display version for the log.
 static uint8_t *make_control(const Nup *n, char name[0x200], const NupHomeStyle *style, uint64_t id,
                              char version[32], size_t *size, char *err, size_t errn) {
     NupField icon = {style->icon, style->icon && style->icon_size <= UINT32_MAX ? (uint32_t)style->icon_size : 0};
@@ -457,7 +454,7 @@ static uint8_t *make_control(const Nup *n, char name[0x200], const NupHomeStyle 
     for (int k = 0; k < 2 && order[k]; k++) {
         NupControl *m = &meta[k];
         if (!nup_control(n, order[k], m)) {
-            snprintf(err, errn, "The .nup's control metadata could not be read.");
+            snprintf(err, errn, "The .nup cannot be read.");
             goto done;
         }
         if (!languages) languages = language_flags(m->nacp);
@@ -465,7 +462,6 @@ static uint8_t *make_control(const Nup *n, char name[0x200], const NupHomeStyle 
         if (!publisher[0]) nup_field_text(m->publisher, publisher, sizeof(publisher));
         if (!default_icon.size) default_icon = home_icon(m->icon, &default_owned);
     }
-    // An explicit default in either record takes precedence over borrowing a name or publisher from one locale.
     for (int k = 0; k < 2 && order[k]; k++) {
         const NupControl *m = &meta[k];
         if (!default_name[0]) nup_field_text(nup_preferred_name(m->names), default_name, sizeof(default_name));
@@ -489,14 +485,13 @@ static uint8_t *make_control(const Nup *n, char name[0x200], const NupHomeStyle 
         for (int i = 0; i < NACP_LANGUAGE_COUNT; i++)
             fill_localized(&meta[k], i, true, &titles[i], &art[i], &owned[i]);
 
-    // Title and artwork locales describe HOME presentation. Use the store's explicit list only
-    // for the same game and only when neither NACP supplies a mask.
-    const uint32_t known = (1u << NACP_LANGUAGE_COUNT) - 1;
+    const uint32_t known = (1u << NACP_LANGUAGE_COUNT) - 1, plain = (1u << NACP_PLAIN_TITLES) - 1;
     bool matching_game = style->lookup_id == id;
     if (!languages && matching_game) languages = style->store_languages;
-    if (!languages) languages = known;
+    if (!(languages & known)) languages = plain;
     uint32_t display = languages & known;
-    if (!display) display = known;
+    if (!publisher[0] && matching_game && style->publisher && style->publisher[0])
+        snprintf(publisher, sizeof(publisher), "%s", style->publisher);
     for (int i = 0; !default_icon.size && i < NACP_LANGUAGE_COUNT; i++) default_icon = art[i];
     if (!default_icon.size) default_icon = (NupField){ICON, sizeof(ICON)};
 
@@ -514,19 +509,15 @@ static uint8_t *make_control(const Nup *n, char name[0x200], const NupHomeStyle 
         PkgNacpTitle *t = &titles[i];
         if (!t->name[0] && !t->publisher[0] && !(display & (1u << i))) continue;
         if (!t->name[0] || typed) snprintf(t->name, sizeof(t->name), "%s", name);
-        if (matching_game && style->publisher && *style->publisher)
-            snprintf(t->publisher, sizeof(t->publisher), "%s", style->publisher);
-        else if (!t->publisher[0]) snprintf(t->publisher, sizeof(t->publisher), "%s", publisher[0] ? publisher : "Unknown");
+        if (!t->publisher[0])
+            snprintf(t->publisher, sizeof(t->publisher), "%s", publisher[0] ? publisher : "Unknown");
         packed |= i >= NACP_PLAIN_TITLES;
         if (i >= NACP_LANGUAGE_COUNT) continue;
         NupField chosen = art[i].size ? art[i] : default_icon;
         snprintf(icon_names[i], sizeof(icon_names[i]), "icon_%s.dat", pkg_nacp_languages[i].icon);
         files[count++] = (StagePfsFile){icon_names[i], chosen.data, chosen.size};
     }
-    if (!write_titles(nacp, titles, packed)) {
-        snprintf(err, errn, "The localized HOME titles could not be packed into control.nacp.");
-        goto done;
-    }
+    if (!write_titles(nacp, titles, packed)) goto done;
     make_nacp(nacp, languages, id, version);
     img = nupkg_small_romfs(files, count, size);
 done:

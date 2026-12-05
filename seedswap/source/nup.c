@@ -326,7 +326,6 @@ void nup_field_text(NupField field, char *out, size_t outn) {
     pkg_copy_text(out, outn, (const char *)field.data, field.size);
 }
 
-// Each localized record has a u8 tag length, the tag, a u32 payload length and the payload.
 static bool localized_next(NupField *list, const char **tag, size_t *tag_len, NupField *value) {
     if (!list->size) return false;
     size_t len = list->data[0], head = 1 + len + 4;
@@ -357,7 +356,6 @@ NupField nup_localized(NupField list, const char *want, size_t want_len, const c
     return equivalent;
 }
 
-// The library name: American, then British, then any English, then the first.
 NupField nup_preferred_name(NupField list) {
     NupField value, best = {0};
     const char *tag;
@@ -377,7 +375,7 @@ NupField nup_preferred_name(NupField list) {
 static NupField record_nacp(const uint8_t *record, uint64_t size) {
     uint32_t len = 0;
     const uint8_t *data = field(record, size, 2, &len);
-    // Some NUPs put artwork in this field. Even a large cover must not supply NACP flags or titles.
+    // some .nup files put artwork here
     if (len < NACP_SIZE || !memcmp(data, "\xff\xd8\xff", 3) || !memcmp(data, "\x89PNG\r\n\x1a\n", 8))
         return (NupField){0};
     return (NupField){data, len};

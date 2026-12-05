@@ -552,14 +552,17 @@ static void draw_dialog(void) {
         int rw = w - pad * 2 - 140;
         char title[4][200], sub[4][220];
         bool only = U.hs_icon_only;
-        snprintf(title[0], sizeof(title[0]), only ? "Download the icon" : "Download game metadata");
-        snprintf(sub[0], sizeof(sub[0]), only ? "From Nintendo's US store page" : U.hs_name_typed ?
-                 "Icon and languages from Nintendo's US store" : "Name from Switchbrew, icon and languages from Nintendo");
+        snprintf(title[0], sizeof(title[0]), "%s",
+                 only || U.hs_name_typed ? "Download the icon" : "Download the name and icon");
+        snprintf(sub[0], sizeof(sub[0]), only ? "From Nintendo's US store page"
+                 : U.hs_name_typed ? "Icon and languages from Nintendo's US store page"
+                 : "Name from switchbrew.org; icon and languages from Nintendo's store");
         snprintf(title[1], sizeof(title[1]), "Name: %s", U.hs_name[0] ? U.hs_name : U.hs_dump_name);
-        snprintf(sub[1], sizeof(sub[1]), "%s", U.hs_name_typed ? "Typed name for all languages" :
-                 U.hs_name[0] ? "Downloaded fallback for missing names" : "From the dump. A: type a name");
+        snprintf(sub[1], sizeof(sub[1]), "%s", U.hs_name_typed ? "Typed in, for every language"
+                 : U.hs_name[0] ? "Downloaded, for languages the dump has no name in"
+                 : "From the dump. A: type a name");
         snprintf(title[2], sizeof(title[2]), "Icon: %s", U.hs_icon ? U.hs_icon_from
-                 : U.hs_app ? "The one it was added with" : only ? "The dump's own" : "From dump if available");
+                 : U.hs_app ? "The one it was added with" : only ? "The dump's own" : "The dump's, else SeedSwap's");
         snprintf(sub[2], sizeof(sub[2]), "A: a picture from SD:%s/" TITLEINFO_ICON_DIR_NAME, SS_ROOT);
         snprintf(title[3], sizeof(title[3]), "Continue");
         if (U.hs_app)
@@ -2393,13 +2396,13 @@ static bool https_progress(size_t bytes, size_t total, void *user) {
 static void home_style_download(void) {
     char name[128], publisher[96] = "", nerr[200] = "", ierr[200] = "";
     bool only = U.hs_icon_only, get_name = !only && !U.hs_name_typed, got_name = false;
-    begin_progress(only ? "Downloading the icon" : "Downloading game metadata");
+    begin_progress(get_name ? "Downloading the name and icon" : "Downloading the icon");
     if (get_name) {
         progress_cb(0.0f, "The name, from switchbrew.org");
         got_name = titleinfo_fetch_name(U.hs_id, name, sizeof(name), https_progress, "The name", nerr, sizeof(nerr));
     }
     progress_cb(get_name ? 0.5f : 0.0f, only ? "The icon, from Nintendo's US store page"
-                                         : "Game metadata from Nintendo's US store page");
+                                         : "The icon and languages, from Nintendo's US store page");
     uint8_t *jpeg = NULL;
     size_t jn = 0;
     uint32_t languages = 0;
@@ -2419,7 +2422,7 @@ static void home_style_download(void) {
     if ((got_name || !get_name) && got_icon) U.hs_status[0] = 0;
     else if (got_name || !get_name) snprintf(U.hs_status, sizeof(U.hs_status), "No icon: %s", ierr);
     else if (got_icon) snprintf(U.hs_status, sizeof(U.hs_status), "No name: %s", nerr);
-    else if (languages) snprintf(U.hs_status, sizeof(U.hs_status), "Language list downloaded. No name or icon.");
+    else if (languages) snprintf(U.hs_status, sizeof(U.hs_status), "Only the languages: %s", nerr);
     else snprintf(U.hs_status, sizeof(U.hs_status), "Nothing downloaded: %s", nerr);
     app_log("HOME name and icon for %016llx: name %s, icon %s", (unsigned long long)U.hs_id,
             get_name && !got_name ? nerr : U.hs_name, got_icon ? "downloaded" : ierr);

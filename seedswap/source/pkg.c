@@ -645,7 +645,6 @@ int pkg_programs(Pkg *base, Pkg *update, PkgProgram *out, int max) {
 
 // ---- control data
 
-// NACP ApplicationTitle order, icon filename suffixes, and the corresponding NUP language tags.
 const PkgNacpLanguage pkg_nacp_languages[NACP_LANGUAGE_COUNT] = {
     {"AmericanEnglish", "en-us", NULL}, {"BritishEnglish", "en-gb", NULL}, {"Japanese", "ja", "ja-jp"},
     {"French", "fr", "fr-fr"}, {"German", "de", "de-de"}, {"LatinAmericanSpanish", "es-419", NULL},
@@ -723,7 +722,6 @@ int pkg_nacp_names(const uint8_t *nacp, size_t len, char *name, size_t namen, ch
     int count, lang = -1;
     const PkgNacpTitle *titles = pkg_nacp_titles(nacp, len, &unpacked, &count);
     if (len >= NACP_SIZE && nacp[NACP_TITLES_FORMAT] > 1) {
-        // Keep the shared reader's historical plain-title fallback for unrecognized format values.
         titles = (const PkgNacpTitle *)nacp;
         count = NACP_PLAIN_TITLES;
     }

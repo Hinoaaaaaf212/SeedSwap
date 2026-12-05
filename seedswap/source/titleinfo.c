@@ -187,7 +187,7 @@ uint32_t titleinfo_parse_store_languages(const char *html, uint64_t id) {
     json_object *state = NULL;
     if (page && json_pointer_get(page, "/props/pageProps/initialApolloState", &state) == 0 &&
         json_object_is_type(state, json_type_object)) {
-        // Related products can occur in the same page. Read both fields from the same Product.
+        // the page also lists related products
         json_object_object_foreach(state, key, product) {
             if (strncmp(key, "Product:", 8) || !json_object_is_type(product, json_type_object)) continue;
             json_object *app = json_object_object_get(product, "applicationId");
