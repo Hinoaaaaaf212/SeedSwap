@@ -71,6 +71,8 @@ bool npdm_code_info_ok(const uint8_t *npdm, size_t n, const uint8_t *info, size_
 // code data is required instead and has to verify under the key its ACID carries. The console's
 // Loader checks the ACID itself when the game starts either way.
 bool npdm_host_ok(const uint8_t *npdm, size_t n, uint64_t id, const uint8_t *info, size_t in, char *why, size_t whyn);
+// The ACID's signed program range (pmin/pmax) holds `id` (what Loader checks when a game starts).
+bool npdm_acid_covers(const uint8_t *npdm, size_t n, uint64_t id);
 // The host's NPDM with the game's process fields (META 0x0C-0x20) from `game`. *out: malloc'd, hn bytes.
 // A Switch 2 game run in place of the host (game_aci false), as nx2-flow does: the larger system resource size and
 // main thread stack of the two, and the host's flags, priority, core and memory for graphics (0x10). On HOME
