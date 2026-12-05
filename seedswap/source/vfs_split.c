@@ -11,7 +11,7 @@
 
 #define SPLIT_MAX 64
 
-enum { K_PLAIN, K_DIR, K_SIB };
+enum { K_PLAIN, K_DIR, K_SIB, K_ALT };
 
 static void delete_parts(VfsRoot r, const char *path);
 
@@ -60,9 +60,42 @@ static bool parts_folder_name(const char *path) {
 
 static int parts_kind(const char *path) { return parts_folder_name(path) ? K_DIR : K_SIB; }
 
+typedef struct { char form; int start, width; } AltWay;
+static const AltWay ALT[] = {
+    {'n', 1, 3}, {'n', 0, 3}, {'n', 1, 2}, {'n', 0, 1}, {'n', 1, 1}, {'n', 0, 4}, {'n', 1, 4}, {'w', 1, 0},
+    {'w', 0, 0}, {'l', 0, 0}, {'x', 0, 0}, {'m', 1, 0}, {'m', 0, 0}, {'M', 1, 3}, {'M', 0, 3},
+};
+#define ALT_N ((int)(sizeof(ALT) / sizeof(ALT[0])))
+
+static bool alt_name(const AltWay *w, const char *path, int i, char *out, size_t n) {
+    const int k = i + w->start;
+    const char *slash = strrchr(path, '/'), *base = slash ? slash + 1 : path, *dot = strrchr(base, '.');
+    out[0] = 0;
+    switch (w->form) {
+    case 'n': snprintf(out, n, "%s.%0*d", path, w->width, k); return true;
+    case 'w': snprintf(out, n, "%s.part%d", path, k); return true;
+    case 'l':
+        if (k >= 26 * 26) return false;
+        snprintf(out, n, "%s.%c%c", path, 'a' + k / 26, 'a' + k % 26);
+        return true;
+    case 'x':
+        if (k > 9 || !dot || strcasecmp(dot, ".nup")) return false;
+        snprintf(out, n, "%.*s%c", (int)strlen(path) - 1, path, '0' + k);
+        return true;
+    case 'm':
+    case 'M':
+        if (!dot || dot == base) return false;
+        if (w->form == 'm') snprintf(out, n, "%.*s.part%d%s", (int)(dot - path), path, k, dot);
+        else snprintf(out, n, "%.*s.%0*d%s", (int)(dot - path), path, w->width, k, dot);
+        return true;
+    }
+    return false;
+}
+
 static void part_name(int kind, const char *path, int i, char *out, size_t n) {
     if (kind == K_DIR) snprintf(out, n, "%s/%02d", path, i);
     else if (kind == K_SIB) snprintf(out, n, "%s.%02d", path, i);
+    else if (kind >= K_ALT && kind < K_ALT + ALT_N) alt_name(&ALT[kind - K_ALT], path, i, out, n);
     else snprintf(out, n, "%s", path);
 }
 
@@ -95,7 +128,21 @@ static int lookup(VfsRoot r, const char *path, int *kind, int *n, int64_t *sizes
         ++*n;
     }
     if (*n) return 0;
-    return *kind == K_DIR ? 1 : -1;
+    if (*kind == K_DIR) return 1;
+    if (!dump_name(path)) return -1;
+    for (int w = 0; w < ALT_N; w++) {
+        int c = 0;
+        for (; c < SPLIT_MAX; c++) {
+            if (!alt_name(&ALT[w], path, c, p, sizeof(p)) || !raw_file(r, p, &size)) break;
+            if (sizes) sizes[c] = size;
+        }
+        if (c >= 2) {
+            *kind = K_ALT + w;
+            *n = c;
+            return 0;
+        }
+    }
+    return -1;
 }
 
 int vfs_stat(VfsRoot r, const char *path, bool *is_dir, int64_t *size) {
@@ -128,6 +175,53 @@ static int find_entry(const VfsEntry *e, int n, const char *name, size_t len) {
     return -1;
 }
 
+static int find_file(const VfsEntry *e, int n, const char *name) {
+    int j = find_entry(e, n, name, strlen(name));
+    return j >= 0 && !e[j].is_dir ? j : -1;
+}
+
+static int alt_parts(const VfsEntry *e, int n, const char *whole, int *idx) {
+    char p[300];
+    if (!dump_name(whole) || find_entry(e, n, whole, strlen(whole)) >= 0) return -1;
+    snprintf(p, sizeof(p), "%s.00", whole);
+    if (find_file(e, n, p) >= 0) return -1;
+    for (int w = 0; w < ALT_N; w++) {
+        int c = 0;
+        while (c < SPLIT_MAX && alt_name(&ALT[w], whole, c, p, sizeof(p)) && (idx[c] = find_file(e, n, p)) >= 0) c++;
+        if (c >= 2) return w | c << 8;
+    }
+    return -1;
+}
+
+static void alt_group(VfsEntry *e, int n, int i, bool *drop) {
+    char whole[3][256];
+    const char *name = e[i].name, *dot = strrchr(name, '.');
+    int m = 0;
+    if (!dot || dot == name) return;
+    snprintf(whole[m++], sizeof(whole[0]), "%.*s", (int)(dot - name), name);
+    if (strlen(dot) == 4 && dot[3] >= '0' && dot[3] <= '9') {
+        snprintf(whole[m], sizeof(whole[0]), "%s", name);
+        whole[m++][strlen(name) - 1] = dot[3] >= 'A' && dot[3] <= 'Z' ? 'P' : 'p';
+    }
+    for (const char *c = dot - 1; c > name; c--)
+        if (*c == '.') {
+            snprintf(whole[m++], sizeof(whole[0]), "%.*s%s", (int)(c - name), name, dot);
+            break;
+        }
+    for (int k = 0; k < m; k++) {
+        int idx[SPLIT_MAX];
+        int got = alt_parts(e, n, whole[k], idx);
+        if (got < 0 || idx[0] != i) continue;
+        const int parts = got >> 8;
+        int64_t total = 0;
+        for (int j = 0; j < parts; j++) total += e[idx[j]].size;
+        for (int j = 1; j < parts; j++) drop[idx[j]] = true;
+        snprintf(e[i].name, sizeof(e[i].name), "%s", whole[k]);
+        e[i].size = total;
+        return;
+    }
+}
+
 int vfs_list(VfsRoot r, const char *dir, VfsEntry **out, int *count) {
     g_lset = false;
     if (pvfs_list(r, dir, out, count) != 0 || r != VFS_SD) return r != VFS_SD ? 0 : -1;
@@ -135,9 +229,12 @@ int vfs_list(VfsRoot r, const char *dir, VfsEntry **out, int *count) {
     int n = *count, m = 0;
     bool *drop = calloc((size_t)n + 1, 1), *group = calloc((size_t)n + 1, 1);
     if (!drop || !group) { free(drop); free(group); return 0; }
+    for (int i = 0; i < n; i++)
+        if (!e[i].is_dir && !drop[i]) alt_group(e, n, i, drop);
     for (int i = 0; i < n; i++) {
         size_t bl;
         int num;
+        if (drop[i]) continue;
         if (e[i].is_dir && parts_folder_name(e[i].name)) {
             char p[1024];
             int kind, parts;
@@ -385,6 +482,11 @@ int vfs_delete(VfsRoot r, const char *path) {
     int t = lookup(r, path, &kind, &n, NULL);
     if (t != 0) { lerr("delete %s: no such file", path); return -1; }
     int rc = kind == K_DIR ? pvfs_rmtree(r, path) : kind == K_PLAIN ? pvfs_delete(r, path) : 0;
+    for (int i = 0; kind >= K_ALT && i < n; i++) {
+        char p[1024];
+        part_name(kind, path, i, p, sizeof(p));
+        if (pvfs_delete(r, p) != 0) rc = -1;
+    }
     delete_parts(r, path);
     return rc;
 }
