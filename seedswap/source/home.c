@@ -69,6 +69,7 @@ typedef struct {
     bool cartridge;    // the cartridge mark is cleared
     bool plain;
     bool program;      // a Program NCA
+    bool donor_sig;    // this program takes the donor host's signed ACID and signature
     uint64_t program_id;
 } Item;
 
@@ -342,7 +343,7 @@ static bool job_open(const char *base_path, const char *update_path, const char 
     if (!in->name[0]) nsp_name_from_file(base_path, in->name, sizeof(in->name));
     if (!in->name[0]) snprintf(in->name, sizeof(in->name), "%016llx", (unsigned long long)app->title_id);
     for (int i = 0; i < j->item_count; i++) {
-        const Item *it = &j->items[i];
+        Item *it = &j->items[i];
         in->contents++;
         in->bytes += (int64_t)it->size;
         in->converted += it->convert;
@@ -354,8 +355,10 @@ static bool job_open(const char *base_path, const char *update_path, const char 
         }
         if (!it->program || !(it->convert || it->cartridge || it->plain)) continue;
         // Loader checks every program's header signature with the key in main.npdm (retail Loader always does):
-        // a Switch 2 game in clear has none that holds, so it starts with a host's signature and ACID
-        if (it->plain && (it->program_id >> 56) == 0x04 && !j->donor.npdm) {
+        // a Switch 2 game in clear has none that holds, so it starts with a host's signature and ACID.
+        // Ask the NPDM, not the title ID: a Switch 1 game shipped with its Switch 2 Edition keeps a 01... ID
+        // but still loads as a 64-bit Switch 2 program, and a dump signature cannot hold for that either.
+        if (it->plain) {
             Nca n;
             memset(&n, 0, sizeof(n));
             uint8_t *npdm = NULL;
@@ -365,21 +368,30 @@ static bool job_open(const char *base_path, const char *update_path, const char 
             bool opened = nca_open(it->pkg, it->entry, &n, e2, sizeof(e2));
             bool read = opened && exefs_npdm(&n, &npdm, &nn, &room);
             if (opened) nca_close(&n);
-            if (!read) {
+            bool s2 = (it->program_id >> 56) == 0x04;
+            if (read && npdm_acid_key_bits(npdm, nn) == 3072) s2 = true;
+            if (!read && s2) {
+                free(npdm);
                 snprintf(err, errn, "The game's main.npdm can't be read.");
                 job_close(j);
                 return false;
             }
-            bool found = find_donor(npdm, nn, room, &j->donor, why, sizeof(why));
-            free(npdm);
-            if (!found) {
-                snprintf(err, errn, "%s", why);
-                job_close(j);
-                return false;
+            if (s2) {
+                it->donor_sig = true;
+                if (!j->donor.npdm) {
+                    bool found = find_donor(npdm, nn, room, &j->donor, why, sizeof(why));
+                    if (!found) {
+                        free(npdm);
+                        snprintf(err, errn, "%s", why);
+                        job_close(j);
+                        return false;
+                    }
+                    snprintf(in->signer, sizeof(in->signer), "%s", j->donor.name);
+                    app_log("HOME: %016llx starts with the signature of host %016llx (%s)",
+                            (unsigned long long)it->program_id, (unsigned long long)j->donor.id, j->donor.name);
+                }
             }
-            snprintf(in->signer, sizeof(in->signer), "%s", j->donor.name);
-            app_log("HOME: %016llx starts with the signature of host %016llx (%s)", (unsigned long long)it->program_id,
-                    (unsigned long long)j->donor.id, j->donor.name);
+            free(npdm);
         }
         in->code_infos++;
         bool known = false;
@@ -1496,9 +1508,9 @@ static uint32_t aci_pack(const uint8_t *aci, uint32_t n, uint8_t *out, uint32_t 
     return o;
 }
 
-// A Switch 2 host SeedSwap knows whose signed ACID covers the game's NPDM: one with an ACID of the same size first,
-// else a larger one when main.npdm has room to grow (room: donor_npdm moves the game's ACI0 after it). False with
-// a sentence in why.
+// A Switch 2 host SeedSwap knows whose signed ACID covers the game's NPDM. The donor's ACID replaces the
+// game's, so any size works: equal is a straight swap, smaller shortens the NPDM, larger needs room to grow
+// (donor_npdm moves the game's ACI0 after it). False with a sentence in why.
 static bool find_donor(const uint8_t *game, size_t gn, uint64_t room, Donor *d, char *why, size_t whyn) {
     memset(d, 0, sizeof(*d));
     VfsEntry *ents = NULL;
@@ -1515,28 +1527,35 @@ static bool find_donor(const uint8_t *game, size_t gn, uint64_t room, Donor *d, 
         bool same = k < count;
         uint64_t id;
         if (!ents[i].is_dir || !hex_id(ents[i].name, &id) || (id >> 56) != 0x04) continue;
-        char p[160], w[200] = "";
+        char p[160], w[200] = "", ry[240] = "";
         uint8_t *npdm = NULL, *info = NULL;
         size_t n = 0, in = 0;
-        uint32_t off, size;
+        uint32_t off = 0, size = 0;
         snprintf(p, sizeof(p), "%s/%s/main.npdm", HOSTS_DIR, ents[i].name);
         bool ok = read_blob(VFS_SD, p, 0x4000, (void **)&npdm, &n);
         snprintf(p, sizeof(p), "%s/%s/codeinfo.bin", HOSTS_DIR, ents[i].name);
         ok = ok && read_blob(VFS_SD, p, 0x1000, (void **)&info, &in) && in == 0x1a4;
         if (ok && same) seen++;
-        bool acid = ok && acid_range(npdm, n, &off, &size);
-        uint64_t need = acid ? (((uint64_t)off + size + 3) & ~3ull) + aci_size : 0;
-        ok = ok && npdm_acid_key_bits(npdm, n) == 3072 && npdm_host_ok(npdm, n, id, info, in, w, sizeof(w)) &&
-             acid && off == goff &&
-             (same ? size == gsize
-                   : size > gsize && need <= (uint64_t)gn + room &&
-                         need <= 0x4000u + STAGE_NPDM_PAD);
-        if (ok) {
+        if (!ok) snprintf(ry, sizeof(ry), "its main.npdm or codeinfo.bin could not be read");
+        else if (npdm_acid_key_bits(npdm, n) != 3072)
+            snprintf(ry, sizeof(ry), "its ACID key is not RSA-3072 (%u bits)", npdm_acid_key_bits(npdm, n));
+        else if (!npdm_host_ok(npdm, n, id, info, in, w, sizeof(w))) snprintf(ry, sizeof(ry), "%s", w);
+        else if (!acid_range(npdm, n, &off, &size) || off != goff)
+            snprintf(ry, sizeof(ry), "its ACID sits at 0x%x (size %u), the game's at 0x%x (size %u)", off, size, goff, gsize);
+        else if (!(size <= gsize ||
+                   ((((uint64_t)off + size + 3) & ~3ull) + aci_size <= (uint64_t)gn + room &&
+                    (((uint64_t)off + size + 3) & ~3ull) + aci_size <= 0x4000u + STAGE_NPDM_PAD)))
+            snprintf(ry, sizeof(ry), "its ACID is %u bytes against the game's %u, in %llu bytes of room", size, gsize,
+                     (unsigned long long)room);
+        else {
             PolicyLine pol[12];
             int np = stage_policy(game, gn, npdm, n, 0, ents[i].name, pol, 12);
-            for (int k = 0; k < np; k++)
-                if (pol[k].level == POLICY_BLOCKER || strstr(pol[k].text, "could not be read")) ok = false;
+            for (int j2 = 0; j2 < np; j2++)
+                if (pol[j2].level == POLICY_BLOCKER || strstr(pol[j2].text, "could not be read"))
+                    snprintf(ry, sizeof(ry), "policy: %s", pol[j2].text);
         }
+        if (ry[0]) app_log("HOME: host %s not used: %s", ents[i].name, ry);
+        ok = ry[0] == 0;
         if (ok) {
             d->id = id;
             d->npdm = npdm;
@@ -1558,7 +1577,14 @@ static bool find_donor(const uint8_t *game, size_t gn, uint64_t room, Donor *d, 
         free(info);
     }
     free(ents);
-    if (d->npdm) return true;
+    if (d->npdm) {
+        uint64_t gid = npdm_program(game, gn);
+        bool covers = npdm_acid_covers(d->npdm, d->n, gid);
+        app_log("HOME: donor %s (%016llx): its ACID %s %016llx%s", d->name, (unsigned long long)d->id,
+                covers ? "allows" : "does not allow", (unsigned long long)gid,
+                covers ? "" : " -- Loader will refuse the launch");
+        return true;
+    }
     snprintf(why, whyn, seen ? "None of the Switch 2 hosts SeedSwap knows can sign for this game."
                              : "A Switch 2 game from a dump needs a Switch 2 host to start from HOME. Add one in Hosts (-). "
                                "If SeedSwap still can't read it, turn on signature patches by adding a Switch 1 game to "
@@ -1584,107 +1610,83 @@ static int donor_npdm(Nca *n, uint8_t h[0xc00], Deltas *ds, const Donor *d, char
     int r = -1;
     if (!old || !nca_section_read(n, &s, at, old, (size_t)size) || memcmp(old, "META", 4) ||
         !acid_range(old, (size_t)size, &off, &len) || !acid_range(d->npdm, d->n, &doff, &dlen) ||
-        off != doff || dlen < len) {
+        off != doff) {
         snprintf(err, errn, "%s", layout);
         goto done;
     }
     uint32_t new_size = (uint32_t)size;
-    if (dlen == len) {
-        cur = malloc((size_t)size);
-        if (!cur) {
-            snprintf(err, errn, "Not enough memory.");
-            goto done;
-        }
-        memcpy(cur, old, (size_t)size);
-        memcpy(cur + off, d->npdm + off, len);
-        // The META header goes with the ACID: the host's, with the game's process fields and the game's own ACI0
-        // and ACID places. A Switch 2 game keeps its own memory for graphics (0x10: Bananza 48 MiB, Pokopia 64), which
-        // no ACID holds: Pokopia's and Bananza's are the same past the key (dumps/npdm-compare).
-        uint8_t *meta = NULL;
-        if (!npdm_for_game(d->npdm, d->n, old, (size_t)size, true, &meta)) {
-            snprintf(err, errn, "Not enough memory.");
-            goto done;
-        }
-        memcpy(cur, meta, 0x70);
-        free(meta);
-        // The game's own ACI0 stays, but its kernel version and the like must match the new ACID (npdm_fit_acid)
-        char fit[200];
-        int fitted = npdm_fit_acid(cur, (size_t)size, fit, sizeof(fit));
-        if (fitted < 0) {
-            snprintf(err, errn, "%s", layout);
-            goto done;
-        }
-        if (fitted) app_log("HOME: main.npdm made to fit %s's signature: %s", d->name, fit);
-        if (!memcmp(cur, old, (size_t)size)) {
-            r = 0;
-            goto done;
-        }
-        old_slot = old;
-    } else {
-        // The host's ACID is larger: pack the game's ACI0 after it. The META header is the host's, with the game's
-        // process fields and the new ACI0 and ACID places.
-        uint32_t aci = rd32(old + 0x70), aci_size = rd32(old + 0x74);
-        if (aci < 0x40 || (uint64_t)aci + aci_size > size || memcmp(old + aci, "ACI0", 4)) {
-            snprintf(err, errn, "%s", layout);
-            goto done;
-        }
-        uint8_t *aci_packed = malloc(aci_size ? (size_t)aci_size : 1);
-        if (!aci_packed) {
-            snprintf(err, errn, "Not enough memory.");
-            goto done;
-        }
-        uint32_t aci_new = aci_pack(old + aci, aci_size, aci_packed, aci_size);
-        if (!aci_new) {
-            free(aci_packed);
-            snprintf(err, errn, "%s", layout);
-            goto done;
-        }
-        uint32_t aci_off = (off + dlen + 0xfu) & ~0xfu;
-        new_size = aci_off + aci_new;
-        uint64_t avail = size + room;
-        if ((uint64_t)new_size > avail) {
-            aci_off = (off + dlen + 3u) & ~3u;
-            new_size = aci_off + aci_new;
-        }
-        if ((uint64_t)new_size > avail || new_size > 0x4000u + STAGE_NPDM_PAD) {
-            free(aci_packed);
-            snprintf(err, errn, "The game's main.npdm has no room for %s's larger signature (%u bytes needed, %llu "
-                     "available).", d->name, (unsigned)new_size, (unsigned long long)avail);
-            goto done;
-        }
-        cur = calloc(1, new_size);
-        if (!cur) {
-            free(aci_packed);
-            snprintf(err, errn, "Not enough memory.");
-            goto done;
-        }
-        uint8_t *meta = NULL;
-        if (!npdm_for_game(d->npdm, d->n, old, (size_t)size, true, &meta)) {
-            free(aci_packed);
-            snprintf(err, errn, "Not enough memory.");
-            goto done;
-        }
-        memcpy(cur, meta, 0x70);
-        free(meta);
-        wr32(cur + 0x70, aci_off);
-        wr32(cur + 0x74, aci_new);
-        wr32(cur + 0x78, off);
-        wr32(cur + 0x7c, dlen);
-        memcpy(cur + off, d->npdm + doff, dlen);
-        memcpy(cur + aci_off, aci_packed, aci_new);
+    // The host's ACID replaces the game's, so the game's own ACI0 (what it asks to be allowed) does not fit it:
+    // take the host's ACI0 as well, with the game's program ID, exactly as running the game in place of the host
+    // does. The META header is the host's, with the game's process fields and the new ACI0 and ACID places.
+    uint32_t aci = rd32(old + 0x70), aci_size = rd32(old + 0x74);
+    uint32_t daci = rd32(d->npdm + 0x70), daci_size = rd32(d->npdm + 0x74);
+    if (aci < 0x40 || (uint64_t)aci + aci_size > size || memcmp(old + aci, "ACI0", 4) || daci < 0x40 ||
+        (uint64_t)daci + daci_size > d->n || memcmp(d->npdm + daci, "ACI0", 4)) {
+        snprintf(err, errn, "%s", layout);
+        goto done;
+    }
+    uint8_t *aci_buf = malloc(daci_size ? (size_t)daci_size : 1);
+    uint8_t *aci_packed = malloc(daci_size ? (size_t)daci_size : 1);
+    if (!aci_buf || !aci_packed) {
+        free(aci_buf);
         free(aci_packed);
-        char fit[200];
-        int fitted = npdm_fit_acid(cur, (size_t)new_size, fit, sizeof(fit));
-        if (fitted < 0) {
-            snprintf(err, errn, "%s", layout);
-            goto done;
-        }
-        if (fitted) app_log("HOME: main.npdm made to fit %s's signature: %s", d->name, fit);
-        old_slot = malloc((size_t)new_size);
-        if (!old_slot || !nca_section_read(n, &s, at, old_slot, (size_t)new_size)) {
-            snprintf(err, errn, "The game's code section can't be read.");
-            goto done;
-        }
+        snprintf(err, errn, "Not enough memory.");
+        goto done;
+    }
+    memcpy(aci_buf, d->npdm + daci, daci_size);
+    wr64(aci_buf + 0x10, rd64(h + 0x210) ? rd64(h + 0x210) : rd64(old + aci + 0x10));
+    uint32_t aci_new = aci_pack(aci_buf, daci_size, aci_packed, daci_size);
+    free(aci_buf);
+    if (!aci_new) {
+        free(aci_packed);
+        snprintf(err, errn, "%s", layout);
+        goto done;
+    }
+    uint32_t aci_off = (off + dlen + 0xfu) & ~0xfu;
+    new_size = aci_off + aci_new;
+    uint64_t avail = size + room;
+    if (new_size > size && (uint64_t)new_size > avail) {
+        aci_off = (off + dlen + 3u) & ~3u;
+        new_size = aci_off + aci_new;
+    }
+    if ((new_size > size && (uint64_t)new_size > avail) || new_size > 0x4000u + STAGE_NPDM_PAD) {
+        free(aci_packed);
+        snprintf(err, errn, "The game's main.npdm has no room for %s's signature (%u bytes needed, %llu available).",
+                 d->name, (unsigned)new_size, (unsigned long long)avail);
+        goto done;
+    }
+    cur = calloc(1, new_size);
+    if (!cur) {
+        free(aci_packed);
+        snprintf(err, errn, "Not enough memory.");
+        goto done;
+    }
+    uint8_t *meta = NULL;
+    if (!npdm_for_game(d->npdm, d->n, old, (size_t)size, true, &meta)) {
+        free(aci_packed);
+        snprintf(err, errn, "Not enough memory.");
+        goto done;
+    }
+    memcpy(cur, meta, 0x70);
+    free(meta);
+    wr32(cur + 0x70, aci_off);
+    wr32(cur + 0x74, aci_new);
+    wr32(cur + 0x78, off);
+    wr32(cur + 0x7c, dlen);
+    memcpy(cur + off, d->npdm + doff, dlen);
+    memcpy(cur + aci_off, aci_packed, aci_new);
+    free(aci_packed);
+    char fit[200];
+    int fitted = npdm_fit_acid(cur, (size_t)new_size, fit, sizeof(fit));
+    if (fitted < 0) {
+        snprintf(err, errn, "%s", layout);
+        goto done;
+    }
+    if (fitted) app_log("HOME: main.npdm made to fit %s's signature: %s", d->name, fit);
+    old_slot = malloc((size_t)new_size);
+    if (!old_slot || !nca_section_read(n, &s, at, old_slot, (size_t)new_size)) {
+        snprintf(err, errn, "The game's code section can't be read.");
+        goto done;
     }
     uint8_t *fs = h + 0x400 + 0x200 * s.index;
     uint32_t bs = rd32(fs + 0x28), layers = rd32(fs + 0x2c);
@@ -2153,7 +2155,7 @@ static bool install_item(Job *j, int index, ProgressFn cb, int64_t *done, bool *
     if (control & CONTROL_NAME) app_log("HOME: %s: made-up game name spaced: \"%s\"", n.e->name, made_up_name);
     if (control & CONTROL_CLIPS) app_log("HOME: %s: control data had video clips off; now on", n.e->name);
     bool signed_by_donor = false;
-    if (it->plain && h[0x205] == NCA_PROGRAM && j->donor.npdm && (rd64(h + 0x210) >> 56) == 0x04) {
+    if (it->plain && h[0x205] == NCA_PROGRAM && j->donor.npdm && it->donor_sig) {
         int r = donor_npdm(&n, h, &ds, &j->donor, err, errn);
         if (r < 0) {
             deltas_free(&ds);
@@ -3209,39 +3211,3 @@ bool home_updates_hidden(void) {
     return vfs_stat(VFS_SD, p, NULL, NULL) == 0;
 }
 
-bool home_repair_record(uint64_t app, char *err, size_t errn) {
-    char path[200];
-    snprintf(path, sizeof(path), "%s/%016llx.ini", HOME_DIR, (unsigned long long)app);
-    char *t = read_text(VFS_SD, path, 64 * 1024);
-    HomeInstall in;
-    if (!t || !parse_install(t, &in) || !in.complete) {
-        free(t);
-        snprintf(err, errn, "No completed SeedSwap HOME install for %016llx.", (unsigned long long)app);
-        return false;
-    }
-    int nl = 0;
-    uint8_t *listed = ini_keys(t, &nl);
-    free(t);
-    if (!listed || !nl) {
-        free(listed);
-        snprintf(err, errn, "No content list keys recorded for %016llx.", (unsigned long long)app);
-        return false;
-    }
-    bool ok = open_where(in.where, err, errn);
-    if (ok) {
-        if (home_record_exists(app) == 1 && home_record_delete(app)) {
-            snprintf(err, errn, "The old HOME entry could not be removed (%s).", home_last_error());
-            ok = false;
-        } else if (home_record_push(app, (const uint8_t (*)[16])listed, nl)) {
-            snprintf(err, errn, "The HOME entry could not be added again (%s).", home_last_error());
-            ok = false;
-        } else {
-            home_launch_version(app, in.version);
-            home_control_invalidate(app);
-            app_log("HOME: repaired record for %016llx (%d meta key(s))", (unsigned long long)app, nl);
-        }
-        home_close();
-    }
-    free(listed);
-    return ok;
-}

@@ -125,6 +125,14 @@ bool npdm_code_info_ok(const uint8_t *npdm, size_t n, const uint8_t *info, size_
     return rsa3072_pss_sha256_verify_digest(v.acid + v.key, info, info + 0x180);
 }
 
+// Whether the ACID's signed program range (pmin/pmax) allows `id`. Loader checks this when a game
+// starts, so a donor whose range does not hold the game cannot sign the launch even if it installs.
+bool npdm_acid_covers(const uint8_t *npdm, size_t n, uint64_t id) {
+    NpdmView v;
+    if (!npdm_view(npdm, n, &v) || !id) return false;
+    return id >= rd64(v.acid + v.hdr + 0x10) && id <= rd64(v.acid + v.hdr + 0x18);
+}
+
 bool npdm_host_ok(const uint8_t *npdm, size_t n, uint64_t id, const uint8_t *info, size_t in, char *why, size_t whyn) {
     NpdmView v;
     char text[160];
