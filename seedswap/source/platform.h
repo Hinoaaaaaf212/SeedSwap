@@ -199,6 +199,14 @@ int home_meta_get(const uint8_t key[16], void *out, size_t max, size_t *n);   //
 // keys: the meta keys in the open storage's database; records: {key, u8 storage, 7 padding} as ns takes them
 int home_record_push(uint64_t app, const uint8_t (*keys)[16], int n);
 int home_record_delete(uint64_t app);
+// Moves one of SeedSwap's installs from one storage to the other: every content ID and content list key given
+// is copied, the application record is pushed for the target storage, then the source's copies are removed.
+// cb (may be NULL) gets 0..1 and a short text; *stopped is set when it returns false (the target is cleaned up).
+// 0 = done; otherwise a nonzero result and home_last_error() says why.
+int home_move_install(HomeWhere from, HomeWhere to, uint64_t app,
+                      const uint8_t (*keys)[16], int nkeys,
+                      const uint8_t (*contents)[16], int ncontents,
+                      bool (*cb)(float, const char *), bool *stopped);
 int home_launch_version(uint64_t app, uint32_t version);   // avm: the version the game may start at
 int home_control_invalidate(uint64_t app);                  // ns drops its cached name and icon
 // The console's version list (avm): the newest version of each game, which HOME offers as an update.

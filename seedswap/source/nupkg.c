@@ -369,6 +369,33 @@ bool nupkg_control_nca(const StagePfsFile *f, int n, uint64_t id, uint8_t **out,
     return ok;
 }
 
+bool nupkg_stub_program(const uint8_t *code, size_t code_n, uint64_t program_id, uint8_t **out, size_t *out_n,
+                        char *err, size_t errn) {
+    static const char NOTE[] = "The game's files are in SeedSwap's library copy.\n";
+    StagePfsFile note = {"note.txt", (const uint8_t *)NOTE, sizeof(NOTE) - 1};
+    StubNca nca;
+    memset(&nca, 0, sizeof(nca));
+    size_t romfs_size = 0;
+    uint8_t *romfs = nupkg_small_romfs(&note, 1, &romfs_size);
+    bool ok = romfs && pfs_section(&nca, code, code_n) && ivfc_section(&nca, romfs, romfs_size);
+    if (!ok) snprintf(err, errn, "Not enough memory.");
+    if (ok) {
+        nca_finish(&nca, NCA_PROGRAM, program_id);
+        Mem m = {malloc((size_t)nca.size), 0};
+        ok = m.p && nca_emit(&nca, mem_sink, &m);
+        if (ok) {
+            *out = m.p;
+            *out_n = (size_t)nca.size;
+        } else {
+            free(m.p);
+            snprintf(err, errn, "Not enough memory.");
+        }
+    }
+    nca_free(&nca);
+    free(romfs);
+    return ok;
+}
+
 #define NACP_LANGUAGES 0x302c
 #define NACP_TITLE_BYTES (NACP_PLAIN_TITLES * sizeof(PkgNacpTitle))
 

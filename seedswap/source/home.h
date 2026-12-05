@@ -94,6 +94,16 @@ bool home_old_codeinfo_needed(void);
 bool home_is_ours(uint64_t app);
 // Removes one of SeedSwap's installs: record, content lists, NCAs, code verification files.
 bool home_remove(uint64_t app, char *err, size_t errn);
+// Moves one of SeedSwap's installs to the other storage: its content and content lists are copied, its HOME
+// record is pushed there, and the source's copies are removed. The install's ini gets the new place. Stops when
+// cb returns false (nothing in the target is kept). False with err.
+bool home_move(uint64_t app, HomeWhere to, ProgressFn cb, HomeInstall *out, char *err, size_t errn);
+// Moves a game that runs from its library copy (files_sd) to system memory as a whole install: the installed
+// content is used as the package, and the Program NCAs are made again from the library copy (exefs/romfs). The
+// library copy must exist. force: reinstall even when it is already in `to` (repairing an install whose host
+// signature was lost). False with err.
+bool home_move_full(uint64_t app, HomeWhere to, const char *exefs, const char *romfs, const char *keys_path,
+                    bool force, ProgressFn cb, HomeInstall *out, char *err, size_t errn);
 // The console's version list says `version` is the newest for app, so HOME offers no update. The list is backed
 // up (SS_CONFIG/version-list/) and what changed is kept, so home_show_updates can undo it.
 bool home_hide_update(uint64_t app, uint32_t version, char *err, size_t errn);
