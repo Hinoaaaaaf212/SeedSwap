@@ -646,8 +646,8 @@ static int cmp_int(const void *x, const void *y) { return *(const int *)x - *(co
 
 int aoc_apply(NsoImage *sdk, const AocSites *s, const int *indices_in, int count, char *err, size_t errn) {
     int indices[AOC_MAX_ADD_ONS];
-    if (count < 1 || count > AOC_MAX_ADD_ONS) {
-        snprintf(err, errn, "Between 1 and %d add-on contents can be built in.", AOC_MAX_ADD_ONS);
+    if (count < 0 || count > AOC_MAX_ADD_ONS) {
+        snprintf(err, errn, "At most %d add-on contents can be built in.", AOC_MAX_ADD_ONS);
         return -1;
     }
     memcpy(indices, indices_in, sizeof(int) * (size_t)count);
@@ -785,7 +785,7 @@ static bool run(Sim *m, const uint8_t *code, uint64_t code_size, int key, uint64
 
 bool aoc_check(const NsoImage *sdk, const AocSites *s, const int *indices_in, int count, char *err, size_t errn) {
     int indices[AOC_MAX_ADD_ONS];
-    if (count < 1 || count > AOC_MAX_ADD_ONS) return false;
+    if (count < 0 || count > AOC_MAX_ADD_ONS) return false;
     memcpy(indices, indices_in, sizeof(int) * (size_t)count);
     qsort(indices, (size_t)count, sizeof(int), cmp_int);
     // a copy of the module's text with each called function replaced by "svc #k; ret"
@@ -859,6 +859,7 @@ bool aoc_check(const NsoImage *sdk, const AocSites *s, const int *indices_in, in
             FAIL("QueryMountAddOnContentCacheSize(%lld) does not fail as it should.", (long long)BAD[t][0]);
     }
     m.mount_result = 0x177202;
+    if (!count) goto out;
     memset(heap, 0, REGION);
     memcpy(heap + 0x800, "aoc", 4);
     if (!run(&m, code, code_size, AOC_MOUNT, HEAP + 0x800, (uint64_t)indices[0], 0xCAC4E000, 0x4000, &r, stack, stop) ||

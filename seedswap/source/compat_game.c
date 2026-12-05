@@ -363,6 +363,19 @@ bool compat_run(const char *exefs_path, const char *game_dir, uint64_t program_i
     compat_watch_begin(cb, 0.12f, 0.34f);
     int status = compat_patch_main(patcher, patcher_size, main_file, main_size, program_id, apply, &new_main,
                                    &new_main_size, &report);
+    if (status == COMPAT_BAD_EXEFS && strstr(report.message, "too large") && main_size >= 0x100) {
+        uint8_t bss[4];
+        memcpy(bss, main_file + 0x3c, 4);
+        memset(main_file + 0x3c, 0, 4);
+        free(new_main);
+        new_main = NULL;
+        status = compat_patch_main(patcher, patcher_size, main_file, main_size, program_id, apply, &new_main,
+                                   &new_main_size, &report);
+        memcpy(main_file + 0x3c, bss, 4);
+        if (new_main && new_main_size >= 0x100) memcpy(new_main + 0x3c, bss, 4);
+        app_log("Nintendo patches: main's memory is over 2 GiB with its .bss, so the patcher read it without the .bss "
+                "(the .bss size is kept)");
+    }
     compat_watch_end();
     app_log("Nintendo patches: the patcher ran %llu instructions in %.1f s",
             (unsigned long long)report.steps, (double)(plat_ms() - t0) / 1000.0);

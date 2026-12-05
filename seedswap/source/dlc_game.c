@@ -168,6 +168,15 @@ out:
     return verdict;
 }
 
+static int load_code(uint8_t *data, size_t size, NsoImage *nso, char *why, size_t whyn) {
+    int r = nso_load(data, size, nso, why, whyn);
+    if (r && strstr(why, "too large") && size >= 0x100) {
+        memset(data + 0x3c, 0, 4);
+        r = nso_load(data, size, nso, why, whyn);
+    }
+    return r;
+}
+
 static int image_mounts_add_ons(const char *exefs, VfsFile *rf, const uint8_t romfs_header[0x50]) {
     Image *x = calloc(1, sizeof(Image));
     VfsFile *f = vfs_open(VFS_SD, exefs, false);
@@ -190,7 +199,7 @@ static int image_mounts_add_ons(const char *exefs, VfsFile *rf, const uint8_t ro
         char why[100];
         if (!load_entry(f, x, n, &data, &size, &index)) verdict = -1;
         else if (size >= 4 && !memcmp(data, "NSO0", 4)) {  // main.npdm and the like are not code
-            if (nso_load(data, size, &nso, why, sizeof(why))) verdict = -1;
+            if (load_code(data, size, &nso, why, sizeof(why))) verdict = -1;
             else {
                 modules++;
                 if (aoc_module_mounts(&nso)) verdict = 1;
@@ -231,7 +240,7 @@ static bool patch_image(const char *src, const char *part, const int *indices, i
         goto out;
     }
     if (cb) cb(from + 0.1f * (to - from), "Reading the game's code…");
-    if (nso_load(main_file, main_size, &main_nso, why, sizeof(why)) || nso_load(sdk_file, sdk_size, &sdk_nso, why, sizeof(why))) {
+    if (load_code(main_file, main_size, &main_nso, why, sizeof(why)) || nso_load(sdk_file, sdk_size, &sdk_nso, why, sizeof(why))) {
         snprintf(err, errn, "The game's code could not be loaded: %s", why);
         goto out;
     }
@@ -932,6 +941,75 @@ bool dlc_add_many(const char *const *nsp_paths, int npaths, const char *keys_pat
                        nsiblings, cb, out, err, errn);
 }
 
+bool dlc_none(const char *folder, const char *game_dir, bool *done, char *err, size_t errn) {
+    *done = false;
+    char exefs[300], part[300], nocompat[300], nocompat_part[300], kept[300], kept_nc[300], ini_path[300], aside[300];
+    snprintf(exefs, sizeof(exefs), "%s/exefs.nsp", folder);
+    snprintf(part, sizeof(part), "%s/exefs.nsp.part", folder);
+    snprintf(aside, sizeof(aside), "%s/exefs.nsp.undo", folder);
+    snprintf(nocompat, sizeof(nocompat), "%s/" COMPAT_ORIGINAL, game_dir);
+    snprintf(nocompat_part, sizeof(nocompat_part), "%s/" COMPAT_ORIGINAL ".part", game_dir);
+    snprintf(kept, sizeof(kept), "%s/" DLC_KEPT_IMAGE, game_dir);
+    snprintf(kept_nc, sizeof(kept_nc), "%s/exefs-nocompat-nodlc.nsp", game_dir);
+    snprintf(ini_path, sizeof(ini_path), "%s/game.ini", game_dir);
+    char *ini = read_text(VFS_SD, ini_path, 16384), list[DLC_IDS_TEXT] = "";
+    bool has_dlc = ini && ini_get(ini, "dlc", list, sizeof(list)) && list[0];
+    if (has_dlc || exists(kept, NULL)) {
+        free(ini);
+        return true;
+    }
+    if (!ini) ini = strdup("");
+    int none[1] = {0};
+    DlcResult res;
+    memset(&res, 0, sizeof(res));
+    uint8_t digest[32], digest_nc[32];
+    char why[300];
+    if (!patch_image(exefs, part, none, 0, digest, &res, NULL, 0, 1, why, sizeof(why))) {
+        app_log("DLC: no add-on content answers built in: %s", why);
+        free(ini);
+        return true;
+    }
+    bool have_nocompat = exists(nocompat, NULL);
+    if (have_nocompat && !patch_image(nocompat, nocompat_part, none, 0, digest_nc, &res, NULL, 0, 1, why, sizeof(why))) {
+        vfs_delete(VFS_SD, part);
+        app_log("DLC: no add-on content answers built in: %s", why);
+        free(ini);
+        return true;
+    }
+    char old_key[17] = "", new_key[17] = "";
+    compat_image_key(exefs, old_key);
+    mkdirs(VFS_SD, game_dir);
+    vfs_delete(VFS_SD, aside);
+    if (vfs_rename(VFS_SD, exefs, kept) != 0 || vfs_rename(VFS_SD, part, exefs) != 0) {
+        if (!exists(exefs, NULL)) vfs_rename(VFS_SD, kept, exefs);
+        vfs_delete(VFS_SD, part);
+        vfs_delete(VFS_SD, nocompat_part);
+        free(ini);
+        snprintf(err, errn, "The new game image could not be moved into place.");
+        return false;
+    }
+    if (have_nocompat && vfs_rename(VFS_SD, nocompat, kept_nc) == 0) vfs_rename(VFS_SD, nocompat_part, nocompat);
+    else vfs_delete(VFS_SD, nocompat_part);
+    static const char *RECORDS[][2] = {{"compat.ini", "compat-nodlc.ini"}, {"compat.json", "compat-nodlc.json"}};
+    for (int i = 0; i < 2; i++) {
+        char from[300], to[300];
+        snprintf(from, sizeof(from), "%s/%s", game_dir, RECORDS[i][0]);
+        snprintf(to, sizeof(to), "%s/%s", game_dir, RECORDS[i][1]);
+        char *t = read_text(VFS_SD, from, 64 * 1024);
+        if (t) write_text(VFS_SD, to, t);
+        free(t);
+    }
+    if (compat_image_key(exefs, new_key) && old_key[0]) compat_rekey(game_dir, old_key, new_key);
+    char hex[65];
+    hexs(digest, 32, hex);
+    ini_set(&ini, "exefs_sha256", hex);
+    if (!write_text(VFS_SD, ini_path, ini)) app_log("DLC: game.ini could not be written");
+    free(ini);
+    *done = true;
+    app_log("DLC: none built in, so the game's add-on content questions answer none (%d sdk instructions)", res.changed);
+    return true;
+}
+
 bool dlc_remove(const char *folder, const char *game_dir, char *err, size_t errn) {
     char exefs[300], kept[300], aside[300], ini_path[300], romfs[300];
     snprintf(exefs, sizeof(exefs), "%s/exefs.nsp", folder);
@@ -985,5 +1063,8 @@ bool dlc_remove(const char *folder, const char *game_dir, char *err, size_t errn
         free(ini);
     }
     app_log("DLC removed: %s is the image without add-on content again", exefs);
+    bool none = false;
+    char e2[300];
+    if (!dlc_none(folder, game_dir, &none, e2, sizeof(e2))) app_log("DLC: %s", e2);
     return true;
 }

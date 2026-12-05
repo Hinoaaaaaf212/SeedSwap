@@ -6,8 +6,8 @@
 // {graphics,movie,audio,misc}_config, four 64-bit words in the block rtld's argument page points to
 // (+0xb8, +0xc0, +0xc8, +0xd0). A hosted game runs as Seedsow, which has no record, so they are 0.
 // The fix adds code to the sdk that ORs the game's own words into the block at the start of the sdk's
-// nnosInitialize (x1 = the argument page), before nnCompatThin or the game reads them. It must build
-// the same code as the PC tool (preview/compat_words_test.sh compares them).
+// nnosInitialize (x1, or r1 in a 32-bit game, = the argument page), before nnCompatThin or the game
+// reads them. It must build the same code as the PC tool (preview/compat_words_test.sh compares them).
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>

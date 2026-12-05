@@ -53,7 +53,8 @@ struct Nup {
     const uint8_t *dirs, *files, *children, *names;
     NupTitle titles[MAX_TITLES];
     uint64_t blob_off[MAX_TITLES], blob_size[MAX_TITLES];
-    int count, base, newest;
+    int count, base, newest, upgrade;
+    uint32_t repaired;
     // a read cache for the many small files
     uint8_t *cache;
     uint64_t cache_at, cache_len;
@@ -117,6 +118,25 @@ void nup_close(Nup *n) {
     free(n);
 }
 
+static void repair_counts(Nup *n) {
+    uint32_t wrong[64], nw = 0;
+    for (uint32_t d = 0; d < n->ndirs; d++) {
+        const uint8_t *e = dir_at(n, d);
+        uint64_t first = rd32(e + 8), ends = first + rd32(e + 12);
+        uint64_t next = d + 1 < n->ndirs ? rd32(dir_at(n, d + 1) + 8) : n->nchildren;
+        if (ends == next || (d + 1 == n->ndirs && ends <= next)) continue;
+        if (rd32(e + 12) || next < first || d + 1 == n->ndirs || nw == 64) return;
+        wrong[nw++] = d;
+    }
+    for (uint32_t k = 0; k < nw; k++) {
+        uint8_t *e = n->toc + (dir_at(n, wrong[k]) - n->toc);
+        wr32(e + 12, rd32(dir_at(n, wrong[k] + 1) + 8) - rd32(e + 8));
+    }
+    n->repaired = nw;
+}
+
+uint32_t nup_repaired(const Nup *n) { return n->repaired; }
+
 Nup *nup_open(NupReadFn read, void *user, uint64_t size, char *err, size_t errn) {
     uint8_t h[0x80];
     if (size < sizeof(h) || read(user, 0, h, sizeof(h)) || !nup_is_header(h, sizeof(h))) {
@@ -172,6 +192,7 @@ Nup *nup_open(NupReadFn read, void *user, uint64_t size, char *err, size_t errn)
         goto bad;
     }
     n->names = t + names_off;
+    repair_counts(n);
     // every entry in bounds
     for (uint32_t i = 0; i < n->ndirs; i++) {
         const uint8_t *e = dir_at(n, i);
@@ -251,8 +272,24 @@ Nup *nup_open(NupReadFn read, void *user, uint64_t size, char *err, size_t errn)
         fail(err, errn, "The .nup's folders do not form a proper tree: the dump is damaged.");
         goto bad;
     }
+    n->upgrade = -1;
+    for (int i = 0; i < n->count; i++) {
+        const NupTitle *x = &n->titles[i];
+        if (x->update || x->addon || x->title_id >> 56 != 0x04 || !(x->title_id & 0xfff) || (x->title_id & 0xfff) >= 0x10)
+            continue;
+        uint64_t pack = ((x->title_id & 0x00fffffffffff000ull) | 0x0100000000000000ull) + 0x1000 + (x->title_id & 0xfff);
+        for (int k = 0; k < n->count; k++)
+            if (n->titles[k].addon && n->titles[k].title_id == pack && n->upgrade < 0) {
+                n->base = i;
+                n->upgrade = k;
+            }
+    }
     for (int i = 0; i < n->count; i++)
         if (!n->titles[i].update && !n->titles[i].addon && (n->titles[i].title_id & 0xfff) == 0 && n->base < 0) n->base = i;
+    for (int i = 0; i < n->count; i++)
+        if (!n->titles[i].update && !n->titles[i].addon && n->titles[i].title_id >> 56 == 0x04 &&
+            (n->titles[i].title_id & 0xfff) < 0x10 && n->base < 0)
+            n->base = i;
     // Updates without their game (nup pack marks them standalone): an update's tree is the whole game as the
     // console mounts it, so the newest update is the game, under the game's own ID.
     for (int i = 0; n->base < 0 && i < n->count; i++) {
@@ -289,6 +326,7 @@ bad:
 
 const NupTitle *nup_base(const Nup *n) { return n->base >= 0 ? &n->titles[n->base] : NULL; }
 const NupTitle *nup_newest(const Nup *n) { return n->newest >= 0 ? &n->titles[n->newest] : NULL; }
+const NupTitle *nup_upgrade(const Nup *n) { return n->upgrade >= 0 ? &n->titles[n->upgrade] : NULL; }
 
 int nup_addon_count(const Nup *n) {
     int k = 0;
@@ -601,6 +639,7 @@ bool nup_exefs(Nup *n, const NupTitle *t, uint64_t program_id, StageExefs *out, 
 
 typedef struct {
     uint32_t *dir, *dir_parent, *dir_meta;   // per folder of the image (BFS order, dir[0] = the romfs folder)
+    uint32_t *dir2;
     uint32_t nd;
     uint32_t *file, *file_parent, *file_meta;  // per file
     uint64_t *file_off;                          // in the data
@@ -617,6 +656,7 @@ static void build_free(Build *b) {
     free(b->dir);
     free(b->dir_parent);
     free(b->dir_meta);
+    free(b->dir2);
     free(b->file);
     free(b->file_parent);
     free(b->file_meta);
@@ -653,31 +693,56 @@ static int cmp_data(const void *a, const void *b) {
     return *(const uint32_t *)a < *(const uint32_t *)b ? -1 : 1;
 }
 
+static bool same_name(const Nup *n, const uint8_t *x, const uint8_t *y) {
+    return rd32(x + 4) == rd32(y + 4) && !memcmp(n->names + rd32(x), n->names + rd32(y), rd32(x + 4));
+}
+
 static bool build_plan(Nup *n, const NupTitle *t, Build *b, char *err, size_t errn) {
     memset(b, 0, sizeof(*b));
     uint64_t cap_f = n->nchildren + 1;
     b->dir = malloc(4 * (size_t)n->ndirs);
     b->dir_parent = malloc(4 * (size_t)n->ndirs);
     b->dir_meta = malloc(4 * (size_t)n->ndirs);
+    b->dir2 = malloc(4 * (size_t)n->ndirs);
     b->file = malloc(4 * (size_t)cap_f);
     b->file_parent = malloc(4 * (size_t)cap_f);
-    if (!b->dir || !b->dir_parent || !b->dir_meta || !b->file || !b->file_parent) goto nomem;
-    // folders breadth first, each folder's files together, in the .nup's order
+    if (!b->dir || !b->dir_parent || !b->dir_meta || !b->dir2 || !b->file || !b->file_parent) goto nomem;
+    const NupTitle *over = t->addon ? NULL : nup_upgrade(n);
     b->dir[0] = t->romfs;
+    b->dir2[0] = over ? over->romfs : NONE;
     b->dir_parent[0] = 0;
     b->nd = 1;
     for (uint32_t i = 0; i < b->nd; i++) {
-        const uint8_t *d = dir_at(n, b->dir[i]);
-        for (uint32_t k = 0; k < rd32(d + 12); k++) {
-            uint32_t v = child_at(n, (uint64_t)rd32(d + 8) + k);
-            if (v < n->ndirs) {
-                if (b->nd >= n->ndirs || !rd32(dir_at(n, v) + 4)) return fail(err, errn, "The .nup's game data folders are damaged.");
-                b->dir_parent[b->nd] = i;
-                b->dir[b->nd++] = v;
-            } else {
-                if (b->nf >= cap_f) return fail(err, errn, "The .nup's game data folders are damaged.");
-                b->file_parent[b->nf] = i;
-                b->file[b->nf++] = v - n->ndirs;
+        uint32_t d0 = b->nd, f0 = b->nf;
+        for (int side = 0; side < 2; side++) {
+            uint32_t src = side ? b->dir2[i] : b->dir[i];
+            if (src == NONE) continue;
+            const uint8_t *d = dir_at(n, src);
+            for (uint32_t k = 0; k < rd32(d + 12); k++) {
+                uint32_t v = child_at(n, (uint64_t)rd32(d + 8) + k), j = NONE;
+                if (v < n->ndirs) {
+                    if (!rd32(dir_at(n, v) + 4)) return fail(err, errn, "The .nup's game data folders are damaged.");
+                    for (uint32_t q = d0; side && q < b->nd && j == NONE; q++)
+                        if (b->dir2[q] == NONE && same_name(n, dir_at(n, b->dir[q]), dir_at(n, v))) j = q;
+                    if (j != NONE) {
+                        b->dir2[j] = v;
+                        continue;
+                    }
+                    if (b->nd >= n->ndirs) return fail(err, errn, "The .nup's game data folders are damaged.");
+                    b->dir_parent[b->nd] = i;
+                    b->dir2[b->nd] = NONE;
+                    b->dir[b->nd++] = v;
+                } else {
+                    for (uint32_t q = f0; side && q < b->nf && j == NONE; q++)
+                        if (same_name(n, file_at(n, b->file[q]), file_at(n, v - n->ndirs))) j = q;
+                    if (j != NONE) {
+                        b->file[j] = v - n->ndirs;
+                        continue;
+                    }
+                    if (b->nf >= cap_f) return fail(err, errn, "The .nup's game data folders are damaged.");
+                    b->file_parent[b->nf] = i;
+                    b->file[b->nf++] = v - n->ndirs;
+                }
             }
         }
     }

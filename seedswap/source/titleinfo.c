@@ -177,7 +177,6 @@ uint32_t titleinfo_parse_store_languages(const char *html, uint64_t id) {
 
     json_tokener *tok = json_tokener_new();
     if (!tok) return 0;
-    json_tokener_set_flags(tok, JSON_TOKENER_STRICT);
     json_object *page = json_tokener_parse_ex(tok, start, (int)(end - start));
     json_tokener_free(tok);
 

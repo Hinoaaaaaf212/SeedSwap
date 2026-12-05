@@ -577,6 +577,11 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
         snprintf(line, sizeof(line), "Nintendo's settings for this game couldn't be read (%s).", words_why);
         append(res->warnings, sizeof(res->warnings), " ", line);
     } else if (words_state == CW_NONE) app_log("convert %s: Nintendo's settings: %s", id, words_why);
+    FixRecord abort_fix;
+    if (fixes_abort_log(mods, nmods, &abort_fix, &changed))
+        app_log("convert %s: aborts noted in the save (%s)", id, abort_fix.note);
+    else
+        app_log("convert %s: aborts not noted: %s", id, abort_fix.reason);
     for (int i = 0; i < nmods; i++) {
         if (!(changed >> i & 1)) continue;
         unsigned segments = nsos[i].size[0] != text_before[i] ? 1u : 0u;  // which segments the fixes touched
@@ -605,7 +610,7 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
         char line[200];
         if (fixes[i].status == FIX_APPLIED) {
             res->fixes_applied++;
-            device_fix |= !strcmp(fixes[i].id, "mk8dx-device-save");
+            device_fix |= !strcmp(fixes[i].id, "mk8dx-device-save") || !strcmp(fixes[i].id, "device-save");
             snprintf(line, sizeof(line), "%s (%d changes%s)", fixes[i].title, fixes[i].count,
                      fixes[i].build_note[0] || fixes[i].any_game ? "" : "; this build is new to the fix");
             app_log("convert %s: fix %s applied, %d changes, build %s%s", id, fixes[i].id, fixes[i].count, fixes[i].build,
@@ -699,6 +704,12 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
         if (!nup_romfs(d.nup, nt, part_romfs, scaled, &rr, err, errn)) goto done;
         app_log("convert %s: romfs.bin %llu bytes from the .nup's %s tree, every file checked", id,
                 (unsigned long long)rr.size, nt->update ? "update" : "base game");
+        if (nup_upgrade(d.nup))
+            app_log("convert %s: the Switch 2 Edition upgrade pack %016llx laid over the game's files", id,
+                    (unsigned long long)nup_upgrade(d.nup)->title_id);
+        if (nup_repaired(d.nup))
+            app_log("convert %s: %u folder(s) in the .nup's table had a file count of 0, put right", id,
+                    nup_repaired(d.nup));
     } else {
         if (!stage_romfs(&base, have_patch ? &patch : NULL, part_romfs, scaled, &rr, err, errn)) goto done;
         app_log("convert %s: romfs.bin %llu bytes, %d levels checked, %s, %llu restarts of compressed reads", id,
@@ -856,6 +867,9 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
         } else snprintf(res->compat, sizeof(res->compat), "not applied: %s", e2);
     } else snprintf(res->compat, sizeof(res->compat), "not applied, the patcher file isn't on the SD card");
     dlc_again(old_dlc, keys_path, folder, gdir, c->program_id, version_code, res);
+    bool no_dlc = false;
+    char e3[300];
+    if (!dlc_none(folder, gdir, &no_dlc, e3, sizeof(e3))) app_log("convert %s: %s", id, e3);
 
     snprintf(res->id, sizeof(res->id), "%s", id);
     snprintf(res->name, sizeof(res->name), "%s", name);

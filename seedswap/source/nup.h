@@ -50,6 +50,11 @@ void nup_close(Nup *n);
 void nup_set_reader(Nup *n, NupReadFn read, void *user);
 const NupTitle *nup_base(const Nup *n);     // the base game's tree; NULL when the .nup holds add-on content only
 const NupTitle *nup_newest(const Nup *n);   // the update's tree when there is one, else the base game's (or NULL)
+// A Switch 2 Edition's upgrade pack: add-on content 01<id+0x1000>00N of the game's program 04<id>00N, whose files
+// are laid over the game's in its RomFS image. NULL when the .nup has none.
+const NupTitle *nup_upgrade(const Nup *n);
+// Folders whose count of children was written as 0 and put right when the .nup was opened.
+uint32_t nup_repaired(const Nup *n);
 int nup_addon_count(const Nup *n);
 const NupTitle *nup_addon(const Nup *n, int i);
 // The game's name from the base game's record, else another title's ("" when none has one).

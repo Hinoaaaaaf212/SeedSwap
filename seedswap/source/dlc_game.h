@@ -46,3 +46,7 @@ bool dlc_add_many(const char *const *nsp_paths, int npaths, const char *keys_pat
                   const char *game_dir, uint64_t program_id, int64_t version_code, const char *const *siblings,
                   int nsiblings, ProgressFn cb, DlcResult *out, char *err, size_t errn);
 bool dlc_remove(const char *folder, const char *game_dir, char *err, size_t errn);
+// A game with no add-on content built in: the same four sdk bodies with none, so it doesn't see the host's add-on
+// content. The image without them is kept as DLC_KEPT_IMAGE, as for the first add-on. True with *done false when the
+// game never asks for add-on content (or its code doesn't fit), or has some built in.
+bool dlc_none(const char *folder, const char *game_dir, bool *done, char *err, size_t errn);

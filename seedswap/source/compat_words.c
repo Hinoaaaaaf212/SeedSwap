@@ -486,7 +486,9 @@ int cw_for_game(uint64_t program_id, uint64_t app_id, uint64_t version, CompatWo
 
 // ---- the code (pc/fixes/compat_words.py build_cave)
 
-enum { X1 = 1, X9 = 9, X10 = 10, X11 = 11, HEAD_WORDS = 10, MAX_WORDS = HEAD_WORDS + 4 * 7 + 2 };
+enum { X1 = 1, X9 = 9, X10 = 10, X11 = 11, HEAD_WORDS = 10 };
+enum { R1 = 1, R2 = 2, R3 = 3, R12 = 12, HEAD32_WORDS = 21, MAX_WORDS = HEAD32_WORDS + 2 * CW_FIELDS * 5 + 3 };
+enum { A32_EQ = 0x0, A32_NE = 0x1, A32_HI = 0x8, A32_AL = 0xE };
 
 static uint32_t ldr64(int rt, int rn, uint32_t off) { return 0xF9400000u | (off / 8) << 10 | (uint32_t)rn << 5 | (uint32_t)rt; }
 static uint32_t str64(int rt, int rn, uint32_t off) { return 0xF9000000u | (off / 8) << 10 | (uint32_t)rn << 5 | (uint32_t)rt; }
@@ -573,6 +575,104 @@ static int build_cave(uint32_t cave, uint32_t hook, uint32_t displaced, const ui
     return n;
 }
 
+static uint32_t a32_ldr(int rt, int rn, uint32_t off) { return 0xE5900000u | (uint32_t)rn << 16 | (uint32_t)rt << 12 | off; }
+static uint32_t a32_str(int rt, int rn, uint32_t off) { return 0xE5800000u | (uint32_t)rn << 16 | (uint32_t)rt << 12 | off; }
+static uint32_t a32_cmp_imm(int rn, uint32_t imm12) { return 0xE3500000u | (uint32_t)rn << 16 | imm12; }
+static uint32_t a32_tst_imm(int rn, uint32_t imm12) { return 0xE3100000u | (uint32_t)rn << 16 | imm12; }
+static uint32_t a32_movw(int rd, uint32_t v) { return 0xE3000000u | (v >> 12 & 0xF) << 16 | (uint32_t)rd << 12 | (v & 0xFFF); }
+static uint32_t a32_movt(int rd, uint32_t v) { return 0xE3400000u | (v >> 12 & 0xF) << 16 | (uint32_t)rd << 12 | (v & 0xFFF); }
+
+static bool branch32_ok(int64_t from, int64_t to) {
+    int64_t d = to - (from + 8);
+    return !(d & 3) && d >= -(1ll << 25) && d < (1ll << 25);
+}
+
+static uint32_t branch32(uint32_t from, uint32_t to, uint32_t cond, bool link) {
+    return cond << 28 | (link ? 0x0B000000u : 0x0A000000u) | (((to - from - 8) >> 2) & 0xFFFFFF);
+}
+
+static bool relocate32(uint32_t w, uint32_t from, uint32_t to, uint32_t *out) {
+    uint32_t rn = w >> 16 & 0xF, rd = w >> 12 & 0xF, rm = w & 0xF;
+    if (w >> 28 == 0xF) return false;
+    if ((w & 0x0E000000u) == 0x0A000000u) {
+        int64_t off = w & 0xFFFFFF;
+        if (off & 0x800000) off -= 1 << 24;
+        int64_t target = (int64_t)from + 8 + off * 4;
+        if (!branch32_ok(to, target)) return false;
+        *out = branch32(to, (uint32_t)target, w >> 28, w & 0x01000000u);
+        return true;
+    }
+    bool reg = !(w & 0x02000000u);
+    switch (w >> 26 & 3) {
+    case 0:
+        if (rn == 15 || rd == 15 || (reg && (rm == 15 || ((w & 0x10) && (w >> 8 & 0xF) == 15)))) return false;
+        break;
+    case 1:
+        if (rn == 15 || rd == 15 || (!reg && rm == 15)) return false;
+        break;
+    case 2:
+        if (rn == 15 || (w & 0x8000)) return false;
+        break;
+    default:
+        if ((w & 0x0E000000u) == 0x0C000000u && rn == 15) return false;
+        break;
+    }
+    *out = w;
+    return true;
+}
+
+static int skip32(uint32_t *w, int n, uint32_t cave, uint32_t out_at, uint32_t cond) {
+    w[n] = branch32(cave + 4u * (uint32_t)n, out_at, cond, false);
+    return n + 1;
+}
+
+static int build_cave32(uint32_t cave, uint32_t hook, uint32_t displaced, const uint64_t words[CW_FIELDS], uint32_t *w,
+                        bool *ok) {
+    uint32_t body[2 * CW_FIELDS * 5];
+    int nb = 0;
+    for (int i = 0; i < CW_FIELDS; i++) {
+        for (int h = 0; h < 2; h++) {
+            uint32_t v = (uint32_t)(words[i] >> (32 * h)), off = FIELD_OFFSETS[i] + 4u * (uint32_t)h;
+            if (!v) continue;
+            body[nb++] = a32_ldr(R3, R12, off);
+            body[nb++] = a32_movw(R2, v & 0xFFFF);
+            if (v >> 16) body[nb++] = a32_movt(R2, v >> 16);
+            body[nb++] = 0xE1800000u | R3 << 16 | R3 << 12 | R2;
+            body[nb++] = a32_str(R3, R12, off);
+        }
+    }
+    uint32_t out_at = cave + 4u * (uint32_t)(HEAD32_WORDS + nb);
+    int n = 0;
+    w[n++] = 0xE92D000Cu;
+    w[n++] = a32_cmp_imm(R1, 0);
+    n = skip32(w, n, cave, out_at, A32_EQ);
+    w[n++] = a32_tst_imm(R1, 3);
+    n = skip32(w, n, cave, out_at, A32_NE);
+    w[n++] = a32_ldr(R12, R1, 0);
+    w[n++] = a32_cmp_imm(R12, 0xA01);
+    n = skip32(w, n, cave, out_at, A32_NE);
+    w[n++] = a32_ldr(R12, R1, 4);
+    w[n++] = a32_cmp_imm(R12, 1);
+    n = skip32(w, n, cave, out_at, A32_NE);
+    w[n++] = a32_ldr(R12, R1, 12);
+    w[n++] = a32_cmp_imm(R12, 0);
+    n = skip32(w, n, cave, out_at, A32_NE);
+    w[n++] = a32_ldr(R12, R1, 8);
+    w[n++] = a32_tst_imm(R12, 7);
+    n = skip32(w, n, cave, out_at, A32_NE);
+    w[n++] = 0xE0400000u | R12 << 16 | R3 << 12 | R1;
+    w[n++] = a32_movw(R2, PAGE_LIMIT);
+    w[n++] = 0xE1500000u | R3 << 16 | R2;
+    n = skip32(w, n, cave, out_at, A32_HI);
+    memcpy(w + n, body, sizeof(uint32_t) * (size_t)nb);
+    n += nb;
+    w[n++] = 0xE8BD000Cu;
+    *ok = relocate32(displaced, hook, out_at + 4, &w[n]);
+    n++;
+    w[n++] = branch32(out_at + 8, hook + 4, A32_AL, false);
+    return n;
+}
+
 static bool not_placed(FixRecord *r, const char *why) {
     r->status = FIX_NOT_PLACED;
     r->count = 0;
@@ -635,7 +735,7 @@ bool cw_apply(FixModule *mods, int count, const CompatWords *cw, FixRecord *r, u
         for (int i = 0; i < 16; i++) snprintf(r->build + 2 * i, 3, "%02x", main->build_id[i]);
     }
     if (!main) return not_placed(r, "the game has no main module");
-    if (nso_is32(main)) return not_placed(r, "not done for 32-bit games yet");
+    bool is32 = nso_is32(main);
     bool any = false;
     for (int i = 0; i < CW_FIELDS; i++) any |= cw->words[i] != 0;
     if (!any) return not_placed(r, "the record has no application-layer settings");
@@ -646,11 +746,12 @@ bool cw_apply(FixModule *mods, int count, const CompatWords *cw, FixRecord *r, u
     uint32_t at = (uint32_t)hook, displaced = rd32(sdk->image + at);
     uint32_t cave = (sdk->size[0] + 15) & ~15u, words[MAX_WORDS];
     bool moved;
-    int n = build_cave(cave, at, displaced, cw->words, words, &moved);
+    int n = is32 ? build_cave32(cave, at, displaced, cw->words, words, &moved)
+                 : build_cave(cave, at, displaced, cw->words, words, &moved);
     if (!moved) return not_placed(r, "nnosInitialize starts with a PC-relative instruction that the fix does not move");
-    if ((uint64_t)cave + 4u * (uint64_t)n > sdk->mem[1] || !branch_ok(at, cave))
+    if ((uint64_t)cave + 4u * (uint64_t)n > sdk->mem[1] || !(is32 ? branch32_ok(at, cave) : branch_ok(at, cave)))
         return not_placed(r, "the sdk has too few free bytes after its code for the fix");
-    uint32_t jump = branch(at, cave, false);
+    uint32_t jump = is32 ? branch32(at, cave, A32_AL, false) : branch(at, cave, false);
     char what[120], list[100];
     cw_describe(cw->words, list, sizeof(list));
     snprintf(what, sizeof(what), "nnosInitialize: first instruction -> b compat_words (%s)", list);

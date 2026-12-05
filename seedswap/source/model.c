@@ -481,6 +481,31 @@ static void host_note(const char *fmt, ...) {
     snprintf(last, sizeof(last), "%s", line);
 }
 
+static void log_abort_record(const Library *L, const Host *h, const void *rec, size_t n) {
+    uint64_t tick = 0;
+    char what[600];
+    if (!fixes_abort_text(rec, n, &tick, what, sizeof(what))) return;
+    char path[SS_PATH_MAX + 32], key[48];
+    snprintf(path, sizeof(path), "%s/abort-seen.txt", SS_CONFIG);
+    snprintf(key, sizeof(key), "%s %llx", h->hex, (unsigned long long)tick);
+    char *seen = read_text(VFS_SD, path, 4096);
+    bool old = seen && strstr(seen, key);
+    if (!old) {
+        const char *name = h->active_id;
+        for (int i = 0; i < L->count; i++)
+            if (!strcmp(L->games[i].id, h->active_id) && L->games[i].name[0]) name = L->games[i].name;
+        app_log("%s closed in %s with %s", name[0] ? name : "A game", h->name, what);
+        size_t keep = seen ? strlen(seen) : 0;
+        char *text = malloc(keep + sizeof(key) + 2);
+        if (text) {
+            snprintf(text, keep + sizeof(key) + 2, "%s%s\n", keep < 3000 && seen ? seen : "", key);
+            write_text(VFS_SD, path, text);
+            free(text);
+        }
+    }
+    free(seen);
+}
+
 void lib_load(Library *L) {
     lib_free(L);
     mkdirs(VFS_SD, GAMES_DIR);
@@ -687,6 +712,17 @@ void lib_load(Library *L) {
         for (int i = 0; L->play_user_set && i < nu; i++)
             if (!memcmp(users[i].b, L->play_user.b, 16)) L->hs.list[hi].user_save = true;
     }
+    for (int hi = 0; L->play_user_set && hi < L->hs.count; hi++) {
+        if (!L->hs.list[hi].user_save) continue;
+        save_set_title(L->hs.list[hi].id);
+        if (save_mount(&L->play_user, false) != 0) continue;
+        void *rec = NULL;
+        size_t n = 0;
+        bool have = read_blob(VFS_SAVE, "/" FIX_ABORT_FILE, 4096, &rec, &n);
+        save_unmount();
+        if (have) log_abort_record(L, &L->hs.list[hi], rec, n);
+        free(rec);
+    }
     save_set_title(H->id);
     L->play_user_has_save = H->user_save;
     if (L->play_user_has_save && save_mount(&L->play_user, false) == 0) {
@@ -716,6 +752,10 @@ bool lib_game_files(const Library *L, int idx, char *exefs, size_t en, char *rom
     else snprintf(dir, sizeof(dir), "%s/%s", GAMES_DIR, g->id);
     snprintf(exefs, en, "%s/exefs.nsp", dir);
     snprintf(romfs, rn, "%s/romfs.bin", dir);
+    char kept[SS_PATH_MAX + 64];
+    snprintf(kept, sizeof(kept), "%s/%s/" DLC_KEPT_IMAGE, GAMES_DIR, g->id);
+    bool d = false;
+    if (!g->dlc[0] && vfs_stat(VFS_SD, kept, &d, NULL) == 0 && !d) snprintf(exefs, en, "%s", kept);
     return true;
 }
 

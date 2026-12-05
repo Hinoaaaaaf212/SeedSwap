@@ -324,9 +324,10 @@ static bool not_placed(FixRecord *r, const char *why) {
 }
 
 #define DEVICE "_ZN2nn2fs19MountDeviceSaveDataEPKc"
+#define MK8DX 0x0100152000022000ull
 #define ACCOUNT_PREFIX "_ZN2nn2fs13MountSaveDataEPKc"
 
-static bool mk8_64(NsoImage *main, FixRecord *r) {
+static bool device_64(NsoImage *main, FixRecord *r, const char *dev_name, const char *acc_name) {
     Mod m;
     if (!mod_open(main, &m)) return not_placed(r, "main's symbols cannot be read");
     long dev[4];
@@ -352,23 +353,24 @@ static bool mk8_64(NsoImage *main, FixRecord *r) {
     if (first == UINT32_MAX) return not_placed(r, "no MountSaveData call follows the device mount");
     if (!string_arg64(main, first, &account))
         return not_placed(r, "the code before the account mount does not form its name the expected way");
-    if (strcmp(device.text, "CommonSave") || strcmp(account.text, "UserSave"))
-        return not_placed(r, "the mount names are not CommonSave and UserSave");
+    if (dev_name ? strcmp(device.text, dev_name) || strcmp(account.text, acc_name) : !strcmp(device.text, account.text))
+        return not_placed(r, dev_name ? "the mount names are not the ones the fix expects" : "both mounts have one name");
     char what[120];
     if (device.address >> 12 != account.address >> 12) {
         uint32_t old = rd32(main->image + device.adrp);
-        snprintf(what, sizeof(what), "adrp x%u: the page of \"CommonSave\" -> the page of \"UserSave\"", device.reg);
+        snprintf(what, sizeof(what), "adrp x%u: the page of \"%.24s\" -> the page of \"%.24s\"", device.reg, device.text,
+                 account.text);
         change(r, "main", device.adrp, old, set_adrp(old, device.adrp, account.address), what);
     }
     uint32_t old = rd32(main->image + device.add);
-    snprintf(what, sizeof(what), "add x%u, x%u, #%#x (\"CommonSave\") -> #%#x (\"UserSave\")", device.reg, device.reg,
-             (unsigned)(device.address & 0xFFF), (unsigned)(account.address & 0xFFF));
+    snprintf(what, sizeof(what), "add x%u, x%u, #%#x (\"%.24s\") -> #%#x (\"%.24s\")", device.reg, device.reg,
+             (unsigned)(device.address & 0xFFF), device.text, (unsigned)(account.address & 0xFFF), account.text);
     change(r, "main", device.add, old, set_imm12(old, (uint32_t)(account.address & 0xFFF)), what);
     change(r, "main", call, rd32(main->image + call), 0x2A1F03E0u, "bl nn::fs::MountDeviceSaveData -> mov w0, wzr");
     return true;
 }
 
-static bool mk8_32(NsoImage *main, FixRecord *r) {
+static bool device_32(NsoImage *main, FixRecord *r, const char *dev_name, const char *acc_name) {
     Mod m;
     if (!mod_open(main, &m)) return not_placed(r, "main's symbols cannot be read");
     long dev[4];
@@ -392,11 +394,13 @@ static bool mk8_32(NsoImage *main, FixRecord *r) {
     if (first == UINT32_MAX) return not_placed(r, "no MountSaveData call follows the device mount");
     if (!string_arg32(main, first, &account))
         return not_placed(r, "the code before the account mount does not form its name the expected way");
-    if (strcmp(device.text, "CommonSave") || strcmp(account.text, "UserSave"))
-        return not_placed(r, "the mount names are not CommonSave and UserSave");
+    if (dev_name ? strcmp(device.text, dev_name) || strcmp(account.text, acc_name) : !strcmp(device.text, account.text))
+        return not_placed(r, dev_name ? "the mount names are not the ones the fix expects" : "both mounts have one name");
+    char what[120];
     change(r, "main", call, rd32(main->image + call), 0xE3A00000u, "bl nn::fs::MountDeviceSaveData -> mov r0, #0");
-    change(r, "main", device.literal, device.value, device.value + account.address - device.address,
-           "the literal that forms the address of \"CommonSave\" now forms \"UserSave\"");
+    snprintf(what, sizeof(what), "the literal that forms the address of \"%.24s\" now forms \"%.24s\"", device.text,
+             account.text);
+    change(r, "main", device.literal, device.value, device.value + account.address - device.address, what);
     return true;
 }
 
@@ -768,6 +772,347 @@ static bool smo_apply(FixModule *mods, int count, NsoImage *main, NsoImage *sdk,
     return true;
 }
 
+#define AL_INIT_OBSERVER "_ZN2nn4diag34InitializeApplicationAbortObserverEv"
+#define AL_RECORD 0x138u
+#define AL_FRAME 0x180u
+#define AL_REC_AT 0x40u
+#define AL_FRAMES 32u
+
+typedef struct {
+    uint32_t w[160];
+    int n;
+    uint32_t base;
+    int fix_at[24], fix_to[24], nfix;
+} AlCode;
+
+static uint32_t al_at(const AlCode *c) { return c->base + 4u * (uint32_t)c->n; }
+static void al_put(AlCode *c, uint32_t w) {
+    if (c->n < (int)(sizeof(c->w) / sizeof(c->w[0]))) c->w[c->n] = w;
+    c->n++;
+}
+static void al_mov32(AlCode *c, int rd, uint32_t v) {
+    al_put(c, 0x52800000u | (v & 0xFFFF) << 5 | (uint32_t)rd);
+    if (v >> 16) al_put(c, 0x72A00000u | (v >> 16) << 5 | (uint32_t)rd);
+}
+static void al_mov64(AlCode *c, int rd, uint64_t v) {
+    al_put(c, 0xD2800000u | (uint32_t)(v & 0xFFFF) << 5 | (uint32_t)rd);
+    for (uint32_t hw = 1; hw < 4; hw++)
+        if ((v >> (16 * hw)) & 0xFFFF) al_put(c, 0xF2800000u | hw << 21 | (uint32_t)((v >> (16 * hw)) & 0xFFFF) << 5 | (uint32_t)rd);
+}
+static uint32_t al_adr(uint32_t at, uint32_t target, int rd) {
+    uint32_t d = (target - at) & 0x1FFFFF;
+    return 0x10000000u | (d & 3) << 29 | (d >> 2) << 5 | (uint32_t)rd;
+}
+static uint32_t al_cond(uint32_t at, uint32_t target, uint32_t cond) {
+    return 0x54000000u | (((target - at) >> 2) & 0x7FFFF) << 5 | cond;
+}
+static void al_label_use(AlCode *c, int label) {
+    if (c->nfix < 24) c->fix_at[c->nfix] = c->n, c->fix_to[c->nfix] = label;
+    c->nfix++;
+}
+
+typedef struct {
+    uint32_t hook, displaced, got, cave;
+    uint64_t nnmain, main_size, sdk_size;
+    long set_auto_abort, delete_file, create_file, open_file, write_file, close_file, commit;
+    bool create3;
+    char mount[16];
+} AlPlan;
+
+static bool al_pc_relative(uint32_t w) {
+    return (w & 0x1F000000u) == 0x10000000u || (w & 0x7C000000u) == 0x14000000u || (w & 0xFF000010u) == 0x54000000u ||
+           (w & 0x7E000000u) == 0x34000000u || (w & 0x7E000000u) == 0x36000000u || (w & 0x3B000000u) == 0x18000000u ||
+           (w & 0xFE1F0000u) == 0xD61F0000u;
+}
+
+static bool al_build(const AlPlan *p, AlCode *c) {
+    memset(c, 0, sizeof(*c));
+    c->base = p->cave;
+    enum { L_LOOP, L_STORE, L_WALKED, L_SKIP, L_PATH, L_MOUNT, L_END, L_COUNT };
+    int label[L_COUNT];
+    for (int i = 0; i < L_COUNT; i++) label[i] = -1;
+    al_put(c, 0xA9800000u | ((uint32_t)(-(int32_t)AL_FRAME / 8) & 0x7F) << 15 | 30u << 10 | 31u << 5 | 29u);
+    al_put(c, 0x910003FDu);
+    al_put(c, 0xA9000000u | (0x10u / 8) << 15 | 20u << 10 | 31u << 5 | 19u);
+    al_put(c, 0xAA0003F3u);
+    al_put(c, 0x91000000u | AL_REC_AT << 10 | 31u << 5 | 20u);
+    al_mov32(c, 9, 0x42415353u);
+    al_put(c, 0xB9000000u | 0u << 10 | 20u << 5 | 9u);
+    al_mov32(c, 9, 1);
+    al_put(c, 0xB9000000u | 1u << 10 | 20u << 5 | 9u);
+    al_put(c, set_adrp(0x90000009u, al_at(c), 0));
+    al_put(c, 0xF9000000u | 1u << 10 | 20u << 5 | 9u);
+    al_put(c, set_adrp(0x9000000Au, al_at(c), p->got));
+    al_put(c, 0xF9400000u | ((p->got & 0xFFF) / 8) << 10 | 10u << 5 | 10u);
+    al_mov64(c, 11, p->nnmain);
+    al_put(c, 0xCB000000u | 11u << 16 | 10u << 5 | 10u);
+    al_put(c, 0xF9000000u | 2u << 10 | 20u << 5 | 10u);
+    al_put(c, 0xB9400000u | (0x30u / 4) << 10 | 19u << 5 | 11u);
+    al_put(c, 0xB9000000u | (0x18u / 4) << 10 | 20u << 5 | 11u);
+    al_put(c, 0xB9400000u | (0x28u / 4) << 10 | 19u << 5 | 11u);
+    al_put(c, 0xB9000000u | (0x1Cu / 4) << 10 | 20u << 5 | 11u);
+    al_mov32(c, 11, (uint32_t)(p->main_size > 0xFFFFFFFFu ? 0xFFFFFFFFu : p->main_size));
+    al_put(c, 0xB9000000u | (0x20u / 4) << 10 | 20u << 5 | 11u);
+    al_mov32(c, 11, (uint32_t)(p->sdk_size > 0xFFFFFFFFu ? 0xFFFFFFFFu : p->sdk_size));
+    al_put(c, 0xB9000000u | (0x24u / 4) << 10 | 20u << 5 | 11u);
+    al_put(c, 0xB9400000u | 0u << 10 | 19u << 5 | 11u);
+    al_put(c, 0xB9000000u | (0x2Cu / 4) << 10 | 20u << 5 | 11u);
+    al_put(c, 0xD53BE020u | 11u);
+    al_put(c, 0xF9000000u | (0x30u / 8) << 10 | 20u << 5 | 11u);
+    al_put(c, 0xF94003ECu);
+    al_put(c, 0xF94007EDu);
+    al_put(c, 0x52800000u | 14u);
+    al_put(c, 0x910003E9u);
+    al_put(c, al_adr(al_at(c), p->cave, 15));
+    al_label_use(c, L_END);
+    al_put(c, 0x10000010u);
+    label[L_LOOP] = c->n;
+    al_put(c, 0xEB0F01BFu);
+    al_label_use(c, L_STORE);
+    al_put(c, 0x54000003u);
+    al_put(c, 0xEB1001BFu);
+    al_label_use(c, L_SKIP);
+    al_put(c, 0x54000003u);
+    label[L_STORE] = c->n;
+    al_put(c, 0x91000000u | 0x38u << 10 | 20u << 5 | 17u);
+    al_put(c, 0xF8207800u | 14u << 16 | 17u << 5 | 13u);
+    al_put(c, 0x11000400u | 14u << 5 | 14u);
+    al_put(c, 0x7100001Fu | AL_FRAMES << 10 | 14u << 5);
+    al_label_use(c, L_WALKED);
+    al_put(c, 0x54000002u);
+    al_label_use(c, L_WALKED);
+    al_put(c, 0xB400000Cu);
+    al_put(c, 0xF240081Fu | 12u << 5);
+    al_label_use(c, L_WALKED);
+    al_put(c, 0x54000001u);
+    al_put(c, 0xEB09019Fu);
+    al_label_use(c, L_WALKED);
+    al_put(c, 0x54000009u);
+    al_put(c, 0xCB09018Au);
+    al_put(c, 0xF140015Fu | 0x40u << 10);
+    al_label_use(c, L_WALKED);
+    al_put(c, 0x54000002u);
+    al_put(c, 0xA9400000u | 13u << 10 | 12u << 5 | 17u);
+    al_put(c, 0xAA0C03E9u);
+    al_put(c, 0xAA1103ECu);
+    al_put(c, branch64(al_at(c), p->cave + 4u * (uint32_t)label[L_LOOP], false));
+    label[L_WALKED] = c->n;
+    al_put(c, 0xB9000000u | (0x28u / 4) << 10 | 20u << 5 | 14u);
+    al_put(c, 0x52800000u);
+    al_put(c, branch64(al_at(c), (uint32_t)p->set_auto_abort, true));
+    al_label_use(c, L_PATH);
+    al_put(c, 0x10000000u);
+    al_put(c, branch64(al_at(c), (uint32_t)p->delete_file, true));
+    al_label_use(c, L_PATH);
+    al_put(c, 0x10000000u);
+    al_mov32(c, 1, AL_RECORD);
+    if (p->create3) al_put(c, 0x52800002u);
+    al_put(c, branch64(al_at(c), (uint32_t)p->create_file, true));
+    al_label_use(c, L_SKIP);
+    al_put(c, 0x35000000u);
+    al_put(c, 0x91000000u | 0x20u << 10 | 31u << 5 | 0u);
+    al_label_use(c, L_PATH);
+    al_put(c, 0x10000001u);
+    al_put(c, 0x528000C2u);
+    al_put(c, branch64(al_at(c), (uint32_t)p->open_file, true));
+    al_label_use(c, L_SKIP);
+    al_put(c, 0x35000000u);
+    al_put(c, 0x52800029u);
+    al_put(c, 0xB9000000u | (0x28u / 4) << 10 | 31u << 5 | 9u);
+    al_put(c, 0xF9400000u | (0x20u / 8) << 10 | 31u << 5 | 0u);
+    al_put(c, 0xD2800001u);
+    al_put(c, 0xAA1403E2u);
+    al_mov32(c, 3, AL_RECORD);
+    al_put(c, 0x91000000u | 0x28u << 10 | 31u << 5 | 4u);
+    al_put(c, branch64(al_at(c), (uint32_t)p->write_file, true));
+    al_put(c, 0xF9400000u | (0x20u / 8) << 10 | 31u << 5 | 0u);
+    al_put(c, branch64(al_at(c), (uint32_t)p->close_file, true));
+    al_label_use(c, L_MOUNT);
+    al_put(c, 0x10000000u);
+    al_put(c, branch64(al_at(c), (uint32_t)p->commit, true));
+    label[L_SKIP] = c->n;
+    al_put(c, 0xAA1303E0u);
+    al_put(c, 0xA9400000u | (0x10u / 8) << 15 | 20u << 10 | 31u << 5 | 19u);
+    al_put(c, 0xA8C00000u | (AL_FRAME / 8) << 15 | 30u << 10 | 31u << 5 | 29u);
+    al_put(c, p->displaced);
+    al_put(c, branch64(al_at(c), p->hook + 4, false));
+    label[L_END] = c->n;
+    label[L_PATH] = c->n;
+    char path[40];
+    int plen = snprintf(path, sizeof(path), "%s:/" FIX_ABORT_FILE, p->mount) + 1;
+    int pwords = (plen + 3) / 4;
+    label[L_MOUNT] = c->n + pwords;
+    int mwords = ((int)strlen(p->mount) + 1 + 3) / 4;
+    uint8_t text[64] = {0};
+    memcpy(text, path, (size_t)plen);
+    memcpy(text + 4 * pwords, p->mount, strlen(p->mount) + 1);
+    for (int i = 0; i < pwords + mwords; i++) al_put(c, rd32(text + 4 * i));
+    if (c->n > (int)(sizeof(c->w) / sizeof(c->w[0])) || c->nfix > 24) return false;
+    for (int i = 0; i < c->nfix; i++) {
+        int at = c->fix_at[i], to = label[c->fix_to[i]];
+        uint32_t from = c->base + 4u * (uint32_t)at, target = c->base + 4u * (uint32_t)to, w = c->w[at];
+        if ((w & 0x9F000000u) == 0x10000000u) c->w[at] = al_adr(from, target, (int)(w & 31));
+        else if ((w & 0xFF000010u) == 0x54000000u) c->w[at] = al_cond(from, target, w & 0xF);
+        else c->w[at] = (w & 0xFF00001Fu) | (((target - from) >> 2) & 0x7FFFF) << 5;
+    }
+    return true;
+}
+
+static bool al_find(FixModule *mods, int count, AlPlan *p, NsoImage **sdk_out, FixRecord *r) {
+    NsoImage *main = NULL, *sdk = NULL;
+    for (int i = 0; i < count; i++) {
+        if (!strcmp(mods[i].name, "main")) main = mods[i].nso;
+        if (!strcmp(mods[i].name, "sdk")) sdk = mods[i].nso;
+    }
+    if (!main || !sdk) return not_placed(r, "the game has no main or no sdk module");
+    if (nso_is32(sdk)) return not_placed(r, "not done for 32-bit games yet");
+    memset(p, 0, sizeof(*p));
+    *sdk_out = sdk;
+    long long init = fixes_defined(sdk, AL_INIT_OBSERVER);
+    if (init < 0 || (init & 3) || (uint64_t)init + 64 > sdk->size[0])
+        return not_placed(r, "the sdk has no application abort observer");
+    uint64_t observer = 0;
+    for (uint32_t at = (uint32_t)init; at + 8 <= (uint32_t)init + 64; at += 4) {
+        uint32_t a = rd32(sdk->image + at), b = rd32(sdk->image + at + 4);
+        if ((a & 0x9F00001Fu) == 0x90000001u && (b & 0xFFC003FFu) == 0x91000021u) {
+            observer = adrp_target(a, at) + ((b >> 10) & 0xFFF);
+            break;
+        }
+    }
+    if (!observer || (observer & 3) || observer + 8 > sdk->size[0]) return not_placed(r, "the abort observer is not found");
+    p->hook = (uint32_t)observer;
+    p->displaced = rd32(sdk->image + p->hook);
+    if (al_pc_relative(p->displaced)) return not_placed(r, "the abort observer starts with a PC-relative instruction");
+    static const char *const NAMES[][2] = {
+        {"_ZN2nn2fs19SetEnabledAutoAbortEb", NULL},
+        {"_ZN2nn2fs10DeleteFileEPKc", NULL},
+        {"_ZN2nn2fs10CreateFileEPKcl", "_ZN2nn2fs10CreateFileEPKcli"},
+        {"_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci", NULL},
+        {"_ZN2nn2fs9WriteFileENS0_10FileHandleElPKvmRKNS0_11WriteOptionE", NULL},
+        {"_ZN2nn2fs9CloseFileENS0_10FileHandleE", NULL},
+        {"_ZN2nn2fs6CommitEPKc", "_ZN2nn2fs14CommitSaveDataEPKc"},
+    };
+    long *slots[] = {&p->set_auto_abort, &p->delete_file, &p->create_file, &p->open_file, &p->write_file, &p->close_file, &p->commit};
+    for (int i = 0; i < 7; i++) {
+        long long at = fixes_defined(sdk, NAMES[i][0]);
+        if (at < 0 && NAMES[i][1]) {
+            at = fixes_defined(sdk, NAMES[i][1]);
+            if (i == 2) p->create3 = at >= 0;
+        }
+        if (at < 0 || (at & 3) || (uint64_t)at >= sdk->size[0]) {
+            char why[160];
+            snprintf(why, sizeof(why), "the sdk does not have %s", NAMES[i][0]);
+            return not_placed(r, why);
+        }
+        *slots[i] = (long)at;
+    }
+    long long nnmain = fixes_defined(main, "nnMain");
+    if (nnmain < 0) return not_placed(r, "main does not export nnMain");
+    p->nnmain = (uint64_t)nnmain;
+    p->main_size = main->image_size;
+    p->sdk_size = sdk->image_size;
+    Mod sm;
+    if (!mod_open(sdk, &sm)) return not_placed(r, "the sdk's symbols cannot be read");
+    int nr = 0;
+    Reloc *rel = relocs(&sm, &nr);
+    for (int i = 0; rel && i < nr && !p->got; i++)
+        if (rel[i].symbol && rel[i].symbol < sm.count && !sym_value(&sm, rel[i].symbol) &&
+            !strcmp(sym_name(&sm, rel[i].symbol), "nnMain") && !(rel[i].offset & 7) && rel[i].offset < sdk->image_size)
+            p->got = (uint32_t)rel[i].offset;
+    free(rel);
+    if (!p->got) return not_placed(r, "the sdk does not import nnMain");
+    Mod mm;
+    if (!mod_open(main, &mm)) return not_placed(r, "main's symbols cannot be read");
+    long acc[16];
+    int na = stubs_of(&mm, ACCOUNT_PREFIX, true, acc, 16);
+    uint32_t first = UINT32_MAX;
+    for (int i = 0; i < na; i++) {
+        uint32_t c[8];
+        int n = calls64(main, acc[i], 0, main->size[0], c, 8);
+        for (int k = 0; k < n; k++)
+            if (c[k] < first) first = c[k];
+    }
+    StringArg name;
+    if (first == UINT32_MAX || !string_arg64(main, first, &name))
+        return not_placed(r, "main does not mount its save by a name SeedSwap can read");
+    size_t len = strlen(name.text);
+    if (!len || len >= sizeof(p->mount)) return not_placed(r, "the save's mount name is too long");
+    for (size_t i = 0; i < len; i++)
+        if (!((name.text[i] >= 'a' && name.text[i] <= 'z') || (name.text[i] >= 'A' && name.text[i] <= 'Z') ||
+              (name.text[i] >= '0' && name.text[i] <= '9') || name.text[i] == '_'))
+            return not_placed(r, "the save's mount name has characters SeedSwap does not expect");
+    memcpy(p->mount, name.text, len + 1);
+    p->cave = (sdk->size[0] + 15) & ~15u;
+    return true;
+}
+
+bool fixes_abort_log(FixModule *mods, int count, FixRecord *r, unsigned *changed) {
+    memset(r, 0, sizeof(*r));
+    snprintf(r->id, sizeof(r->id), FIX_ABORT_LOG);
+    snprintf(r->title, sizeof(r->title), "Where the game stopped is noted in its save when it closes with an error");
+    r->any_game = true;
+    AlPlan p;
+    NsoImage *sdk = NULL;
+    AlCode c;
+    if (!al_find(mods, count, &p, &sdk, r)) return false;
+    if (!al_build(&p, &c)) return not_placed(r, "the added code does not fit its buffer");
+    uint64_t end = (uint64_t)p.cave + 4u * (uint64_t)c.n;
+    if (end > sdk->mem[1] || end > sdk->image_size) return not_placed(r, "no room after the sdk's code");
+    for (int i = 0; i < c.n; i++) {
+        uint32_t w = c.w[i], at = p.cave + 4u * (uint32_t)i;
+        int64_t target = -1;
+        if ((w & 0x7C000000u) == 0x14000000u) target = branch_target64(w, at);
+        if (target >= 0 && !((uint64_t)target >= p.cave && (uint64_t)target < end) && target != p.hook + 4 &&
+            target != p.set_auto_abort && target != p.delete_file && target != p.create_file && target != p.open_file &&
+            target != p.write_file && target != p.close_file && target != p.commit)
+            return not_placed(r, "the added code would branch somewhere unexpected");
+    }
+    memset(sdk->image + sdk->size[0], 0, p.cave - sdk->size[0]);
+    for (int i = 0; i < c.n; i++) wr32(sdk->image + p.cave + 4u * (uint32_t)i, c.w[i]);
+    sdk->size[0] = (uint32_t)end;
+    char what[120];
+    snprintf(what, sizeof(what), "the application abort observer first notes the abort in %s:/" FIX_ABORT_FILE, p.mount);
+    change(r, "sdk", p.hook, p.displaced, branch64(p.hook, p.cave, false), what);
+    wr32(sdk->image + p.hook, r->changes[0].new_word);
+    r->cave_start = p.cave;
+    r->cave_size = 4u * (uint32_t)c.n;
+    snprintf(r->note, sizeof(r->note), "observer sdk+%#x, nnMain through sdk+%#x, save mount %s", p.hook, p.got, p.mount);
+    r->status = FIX_APPLIED;
+    for (int i = 0; i < count; i++)
+        if (mods[i].nso == sdk) *changed |= 1u << i;
+    return true;
+}
+
+bool fixes_abort_text(const uint8_t *rec, size_t n, uint64_t *tick, char *out, size_t outn) {
+    if (n < AL_RECORD || rd32(rec) != 0x42415353u || rd32(rec + 4) != 1 || !outn) return false;
+    uint64_t sdk = rd64(rec + 8), main = rd64(rec + 0x10), main_size = rd32(rec + 0x20), sdk_size = rd32(rec + 0x24);
+    uint32_t result = rd32(rec + 0x18), line = rd32(rec + 0x1c), frames = rd32(rec + 0x28);
+    *tick = rd64(rec + 0x30);
+    size_t k;
+    if (result) k = (size_t)snprintf(out, outn, "error %04u-%04u", 2000 + (result & 0x1FF), (result >> 9) & 0x1FFF);
+    else k = (size_t)snprintf(out, outn, "an abort with no error code");
+    if (line && k < outn) k += (size_t)snprintf(out + k, outn - k, " (line %u)", line);
+    for (uint32_t i = 0; i < frames && i < AL_FRAMES; i++) {
+        uint64_t a = rd64(rec + 0x38 + 8 * i);
+        if (a < main || a >= main + main_size || k >= outn) continue;
+        k += (size_t)snprintf(out + k, outn - k, ", in main+%#llx", (unsigned long long)(a - main - 4));
+        break;
+    }
+    int shown = 0;
+    for (uint32_t i = 0; i < frames && i < AL_FRAMES && shown < 10 && k < outn; i++) {
+        uint64_t a = rd64(rec + 0x38 + 8 * i);
+        const char *sep = shown ? " " : "; return addresses: ";
+        if (a >= main && a < main + main_size)
+            k += (size_t)snprintf(out + k, outn - k, "%smain+%#llx", sep, (unsigned long long)(a - main));
+        else if (a >= sdk && a < sdk + sdk_size)
+            k += (size_t)snprintf(out + k, outn - k, "%ssdk+%#llx", sep, (unsigned long long)(a - sdk));
+        else
+            k += (size_t)snprintf(out + k, outn - k, "%s%#llx", sep, (unsigned long long)a);
+        shown++;
+    }
+    return true;
+}
+
 // ---- checks for other games' saves (issue 17)
 // nn::fs::IsSaveDataExisting(ApplicationId, ...) asks FS whether another game's save is there (a demo's, for a
 // bonus). The game's own NPDM lets it open that save; a host's doesn't, and FS refuses (2002-6400) as soon as such
@@ -835,36 +1180,72 @@ bool fixes_checks_other_saves(const NsoImage *main) {
     return false;
 }
 
-static bool fix_other_saves(NsoImage *main, const uint64_t *owners, int nowners, FixRecord *r) {
-    long stubs[MAX_SAVE_STUBS];
-    int ns = save_check_stubs(main, stubs, MAX_SAVE_STUBS);
-    if (ns < 0) return not_placed(r, "main's symbols cannot be read");
+static bool calls_zero(NsoImage *main, const long *stubs, int ns, FixRecord *r, const char *call, const char *means) {
     bool wide = !nso_is32(main);
     long zero = -2;
+    char what[120];
     for (int i = 0; i < ns; i++) {
         Site s[FIX_MAX_CHANGES];
         int n = branches_to(main, wide, stubs[i], s, FIX_MAX_CHANGES);
-        if (r->count + n > FIX_MAX_CHANGES) return not_placed(r, "main checks for other games' saves in more places than the fix handles");
+        if (r->count + n > FIX_MAX_CHANGES) {
+            snprintf(what, sizeof(what), "main calls %s in more places than the fix handles", call);
+            return not_placed(r, what);
+        }
         for (int k = 0; k < n; k++) {
             uint32_t old = rd32(main->image + s[k].at), now;
             if (s[k].link) {
                 now = wide ? 0x52800000u : 0xE3A00000u;
-                change(r, "main", s[k].at, old, now, wide ? "bl nn::fs::IsSaveDataExisting -> mov w0, #0 (no save)"
-                                                          : "bl nn::fs::IsSaveDataExisting -> mov r0, #0 (no save)");
+                snprintf(what, sizeof(what), "bl %s -> mov %s, #0 (%s)", call, wide ? "w0" : "r0", means);
+                change(r, "main", s[k].at, old, now, what);
                 continue;
             }
             if (zero == -2) zero = return_zero(main, wide);
             int64_t off = zero - (int64_t)s[k].at;
-            if (zero < 0 || (wide ? off < -(1ll << 27) || off >= 1ll << 27 : off - 8 < -(1ll << 25) || off - 8 >= 1ll << 25))
-                return not_placed(r, "a tail call to nn::fs::IsSaveDataExisting has no \"return 0\" in reach to go to");
+            if (zero < 0 || (wide ? off < -(1ll << 27) || off >= 1ll << 27 : off - 8 < -(1ll << 25) || off - 8 >= 1ll << 25)) {
+                snprintf(what, sizeof(what), "a tail call to %s has no \"return 0\" in reach to go to", call);
+                return not_placed(r, what);
+            }
             now = wide ? branch64(s[k].at, (uint32_t)zero, false) : 0xEA000000u | (uint32_t)(((off - 8) >> 2) & 0xFFFFFF);
-            change(r, "main", s[k].at, old, now, "b nn::fs::IsSaveDataExisting -> b to a \"return 0\" in main (no save)");
+            snprintf(what, sizeof(what), "b %s -> b to a \"return 0\" in main (%s)", call, means);
+            change(r, "main", s[k].at, old, now, what);
         }
     }
+    return true;
+}
+
+static bool fix_other_saves(NsoImage *main, const uint64_t *owners, int nowners, FixRecord *r) {
+    long stubs[MAX_SAVE_STUBS];
+    int ns = save_check_stubs(main, stubs, MAX_SAVE_STUBS);
+    if (ns < 0) return not_placed(r, "main's symbols cannot be read");
+    if (!calls_zero(main, stubs, ns, r, "nn::fs::IsSaveDataExisting", "no save")) return false;
     if (!r->count) return not_placed(r, "main does not call nn::fs::IsSaveDataExisting for another game");
     size_t k = (size_t)snprintf(r->note, sizeof(r->note), "other games' saves it may check: ");
     for (int i = 0; i < nowners && k + 20 < sizeof(r->note); i++)
         k += (size_t)snprintf(r->note + k, sizeof(r->note) - k, "%s%016llx", i ? ", " : "", (unsigned long long)owners[i]);
+    return true;
+}
+
+static int play_stats_stubs(const NsoImage *main, long *out, int max) {
+    Mod m;
+    if (!mod_open(main, &m)) return -1;
+    return stubs_of(&m, FIX_PLAY_STATS, true, out, max);
+}
+
+bool fixes_asks_play_statistics(const NsoImage *main) {
+    long stubs[4];
+    int ns = play_stats_stubs(main, stubs, 4);
+    Site s;
+    for (int i = 0; i < ns; i++)
+        if (branches_to(main, !nso_is32(main), stubs[i], &s, 1)) return true;
+    return false;
+}
+
+static bool play_statistics(NsoImage *main, FixRecord *r) {
+    long stubs[4];
+    int ns = play_stats_stubs(main, stubs, 4);
+    if (ns < 0) return not_placed(r, "main's symbols cannot be read");
+    if (!calls_zero(main, stubs, ns, r, "nn::pdm::QueryApplicationPlayStatistics", "none played")) return false;
+    if (!r->count) return not_placed(r, "main does not ask for play statistics");
     return true;
 }
 
@@ -963,6 +1344,9 @@ static const FixDef FIXES[] = {
     {"other-game-saves", "Checks for other games' saves (a demo's) answer \"no save\"", 0,
      {{"060f827bd2b38703e9ea11e3210d89bc", "Pikmin 4 1.1.1: main+0x21311f8, runs on a console with it (issue 17)"},
       {"d467f5ad367bbee88c51f8c468143cf2", "Pikmin 3 Deluxe 1.1.3 and 1.2.0: main+0x5490 and main+0xe5f4a0"}}},
+    {"play-statistics", "Play statistics asked of other games (a Switch 2 Edition's Switch 1 game) answer \"none\"", 0,
+     {{NULL, NULL}}},
+    {"device-save", "The device save (shared by all users) goes in the account save", 0, {{NULL, NULL}}},
     {"md2-cache-storage", "Minecraft Dungeons II: no cache storage, offline login", 0x0100a7c01b792000ull,
      {{MD2_BUILD, "1.1.3.0: runs on a console with these two changes (issue 17)"}}},
     {"mk8dx-device-save", "Mario Kart 8 Deluxe: device save redirected to the account save", 0x0100152000022000ull,
@@ -991,7 +1375,12 @@ int fixes_apply(uint64_t program_id, const uint64_t *other_saves, int nother, Fi
     for (size_t k = 0; k < sizeof(FIXES) / sizeof(FIXES[0]) && n < max; k++) {
         const FixDef *d = &FIXES[k];
         bool any = !d->program;
-        if (any ? nother <= 0 || !main || !fixes_checks_other_saves(main) : d->program != program_id) continue;
+        bool wanted = !any ? d->program == program_id
+                    : !main ? false
+                    : !strcmp(d->id, "play-statistics") ? fixes_asks_play_statistics(main)
+                    : !strcmp(d->id, "device-save") ? program_id != MK8DX && fixes_imports(main, DEVICE)
+                    : nother > 0 && fixes_checks_other_saves(main);
+        if (!wanted) continue;
         FixRecord *r = &out[n++];
         memset(r, 0, sizeof(*r));
         snprintf(r->id, sizeof(r->id), "%s", d->id);
@@ -1014,8 +1403,12 @@ int fixes_apply(uint64_t program_id, const uint64_t *other_saves, int nother, Fi
         memcpy(saved, main->image, (size_t)main->image_size);
         bool ok;
         if (!strcmp(d->id, "other-game-saves")) ok = fix_other_saves(main, other_saves, nother, r);
+        else if (!strcmp(d->id, "play-statistics")) ok = play_statistics(main, r);
         else if (!strcmp(d->id, "md2-cache-storage")) ok = md2(main, r->build, r);
-        else if (!strcmp(d->id, "mk8dx-device-save")) ok = nso_is32(main) ? mk8_32(main, r) : mk8_64(main, r);
+        else if (!strcmp(d->id, "mk8dx-device-save"))
+            ok = nso_is32(main) ? device_32(main, r, "CommonSave", "UserSave") : device_64(main, r, "CommonSave", "UserSave");
+        else if (!strcmp(d->id, "device-save"))
+            ok = nso_is32(main) ? device_32(main, r, NULL, NULL) : device_64(main, r, NULL, NULL);
         else if (!strcmp(d->id, "oot-temporary-storage")) ok = temp_storage(main, r);
         else ok = sdk ? smo_apply(modules, count, main, sdk, r) : not_placed(r, "the game has no sdk module");
         if (ok) {

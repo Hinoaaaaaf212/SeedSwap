@@ -1542,9 +1542,10 @@ static bool find_donor(const uint8_t *game, size_t gn, uint64_t room, Donor *d, 
         else if (!npdm_host_ok(npdm, n, id, info, in, w, sizeof(w))) snprintf(ry, sizeof(ry), "%s", w);
         else if (!acid_range(npdm, n, &off, &size) || off != goff)
             snprintf(ry, sizeof(ry), "its ACID sits at 0x%x (size %u), the game's at 0x%x (size %u)", off, size, goff, gsize);
-        else if (!(size <= gsize ||
-                   ((((uint64_t)off + size + 3) & ~3ull) + aci_size <= (uint64_t)gn + room &&
-                    (((uint64_t)off + size + 3) & ~3ull) + aci_size <= 0x4000u + STAGE_NPDM_PAD)))
+        else if (same ? size != gsize
+                      : !(size < gsize ||
+                          ((((uint64_t)off + size + 3) & ~3ull) + aci_size <= (uint64_t)gn + room &&
+                           (((uint64_t)off + size + 3) & ~3ull) + aci_size <= 0x4000u + STAGE_NPDM_PAD)))
             snprintf(ry, sizeof(ry), "its ACID is %u bytes against the game's %u, in %llu bytes of room", size, gsize,
                      (unsigned long long)room);
         else {
@@ -1554,7 +1555,7 @@ static bool find_donor(const uint8_t *game, size_t gn, uint64_t room, Donor *d, 
                 if (pol[j2].level == POLICY_BLOCKER || strstr(pol[j2].text, "could not be read"))
                     snprintf(ry, sizeof(ry), "policy: %s", pol[j2].text);
         }
-        if (ry[0]) app_log("HOME: host %s not used: %s", ents[i].name, ry);
+        if (ry[0] && !same) app_log("HOME: host %s not used: %s", ents[i].name, ry);
         ok = ry[0] == 0;
         if (ok) {
             d->id = id;
@@ -1615,78 +1616,176 @@ static int donor_npdm(Nca *n, uint8_t h[0xc00], Deltas *ds, const Donor *d, char
         goto done;
     }
     uint32_t new_size = (uint32_t)size;
-    // The host's ACID replaces the game's, so the game's own ACI0 (what it asks to be allowed) does not fit it:
-    // take the host's ACI0 as well, with the game's program ID, exactly as running the game in place of the host
-    // does. The META header is the host's, with the game's process fields and the new ACI0 and ACID places.
-    uint32_t aci = rd32(old + 0x70), aci_size = rd32(old + 0x74);
-    uint32_t daci = rd32(d->npdm + 0x70), daci_size = rd32(d->npdm + 0x74);
-    if (aci < 0x40 || (uint64_t)aci + aci_size > size || memcmp(old + aci, "ACI0", 4) || daci < 0x40 ||
-        (uint64_t)daci + daci_size > d->n || memcmp(d->npdm + daci, "ACI0", 4)) {
-        snprintf(err, errn, "%s", layout);
-        goto done;
-    }
-    uint8_t *aci_buf = malloc(daci_size ? (size_t)daci_size : 1);
-    uint8_t *aci_packed = malloc(daci_size ? (size_t)daci_size : 1);
-    if (!aci_buf || !aci_packed) {
-        free(aci_buf);
-        free(aci_packed);
-        snprintf(err, errn, "Not enough memory.");
-        goto done;
-    }
-    memcpy(aci_buf, d->npdm + daci, daci_size);
-    wr64(aci_buf + 0x10, rd64(h + 0x210) ? rd64(h + 0x210) : rd64(old + aci + 0x10));
-    uint32_t aci_new = aci_pack(aci_buf, daci_size, aci_packed, daci_size);
-    free(aci_buf);
-    if (!aci_new) {
-        free(aci_packed);
-        snprintf(err, errn, "%s", layout);
-        goto done;
-    }
-    uint32_t aci_off = (off + dlen + 0xfu) & ~0xfu;
-    new_size = aci_off + aci_new;
-    uint64_t avail = size + room;
-    if (new_size > size && (uint64_t)new_size > avail) {
-        aci_off = (off + dlen + 3u) & ~3u;
+    if (dlen == len) {
+        cur = malloc((size_t)size);
+        if (!cur) {
+            snprintf(err, errn, "Not enough memory.");
+            goto done;
+        }
+        memcpy(cur, old, (size_t)size);
+        memcpy(cur + off, d->npdm + off, len);
+        // The META header goes with the ACID: the host's, with the game's process fields and the game's own ACI0
+        // and ACID places. A Switch 2 game keeps its own memory for graphics (0x10: Bananza 48 MiB, Pokopia 64), which
+        // no ACID holds: Pokopia's and Bananza's are the same past the key (dumps/npdm-compare).
+        uint8_t *meta = NULL;
+        if (!npdm_for_game(d->npdm, d->n, old, (size_t)size, true, &meta)) {
+            snprintf(err, errn, "Not enough memory.");
+            goto done;
+        }
+        memcpy(cur, meta, 0x70);
+        free(meta);
+        // The game's own ACI0 stays, but its kernel version and the like must match the new ACID (npdm_fit_acid)
+        char fit[200];
+        int fitted = npdm_fit_acid(cur, (size_t)size, fit, sizeof(fit));
+        if (fitted < 0) {
+            snprintf(err, errn, "%s", layout);
+            goto done;
+        }
+        if (fitted) app_log("HOME: main.npdm made to fit %s's signature: %s", d->name, fit);
+        if (!memcmp(cur, old, (size_t)size)) {
+            r = 0;
+            goto done;
+        }
+        old_slot = old;
+    } else if (dlen > len) {
+        // The host's ACID is larger: pack the game's ACI0 after it. The META header is the host's, with the game's
+        // process fields and the new ACI0 and ACID places.
+        uint32_t aci = rd32(old + 0x70), aci_size = rd32(old + 0x74);
+        if (aci < 0x40 || (uint64_t)aci + aci_size > size || memcmp(old + aci, "ACI0", 4)) {
+            snprintf(err, errn, "%s", layout);
+            goto done;
+        }
+        uint8_t *aci_packed = malloc(aci_size ? (size_t)aci_size : 1);
+        if (!aci_packed) {
+            snprintf(err, errn, "Not enough memory.");
+            goto done;
+        }
+        uint32_t aci_new = aci_pack(old + aci, aci_size, aci_packed, aci_size);
+        if (!aci_new) {
+            free(aci_packed);
+            snprintf(err, errn, "%s", layout);
+            goto done;
+        }
+        uint32_t aci_off = (off + dlen + 0xfu) & ~0xfu;
         new_size = aci_off + aci_new;
-    }
-    if ((new_size > size && (uint64_t)new_size > avail) || new_size > 0x4000u + STAGE_NPDM_PAD) {
+        uint64_t avail = size + room;
+        if ((uint64_t)new_size > avail) {
+            aci_off = (off + dlen + 3u) & ~3u;
+            new_size = aci_off + aci_new;
+        }
+        if ((uint64_t)new_size > avail || new_size > 0x4000u + STAGE_NPDM_PAD) {
+            free(aci_packed);
+            snprintf(err, errn, "The game's main.npdm has no room for %s's larger signature (%u bytes needed, %llu "
+                     "available).", d->name, (unsigned)new_size, (unsigned long long)avail);
+            goto done;
+        }
+        cur = calloc(1, new_size);
+        if (!cur) {
+            free(aci_packed);
+            snprintf(err, errn, "Not enough memory.");
+            goto done;
+        }
+        uint8_t *meta = NULL;
+        if (!npdm_for_game(d->npdm, d->n, old, (size_t)size, true, &meta)) {
+            free(aci_packed);
+            snprintf(err, errn, "Not enough memory.");
+            goto done;
+        }
+        memcpy(cur, meta, 0x70);
+        free(meta);
+        wr32(cur + 0x70, aci_off);
+        wr32(cur + 0x74, aci_new);
+        wr32(cur + 0x78, off);
+        wr32(cur + 0x7c, dlen);
+        memcpy(cur + off, d->npdm + doff, dlen);
+        memcpy(cur + aci_off, aci_packed, aci_new);
         free(aci_packed);
-        snprintf(err, errn, "The game's main.npdm has no room for %s's signature (%u bytes needed, %llu available).",
-                 d->name, (unsigned)new_size, (unsigned long long)avail);
-        goto done;
-    }
-    cur = calloc(1, new_size);
-    if (!cur) {
+        char fit[200];
+        int fitted = npdm_fit_acid(cur, (size_t)new_size, fit, sizeof(fit));
+        if (fitted < 0) {
+            snprintf(err, errn, "%s", layout);
+            goto done;
+        }
+        if (fitted) app_log("HOME: main.npdm made to fit %s's signature: %s", d->name, fit);
+        old_slot = malloc((size_t)new_size);
+        if (!old_slot || !nca_section_read(n, &s, at, old_slot, (size_t)new_size)) {
+            snprintf(err, errn, "The game's code section can't be read.");
+            goto done;
+        }
+    } else {
+        // The host's ACID is smaller, so the game's own ACI0 (what it asks to be allowed) does not fit it:
+        // take the host's ACI0 as well, with the game's program ID, exactly as running the game in place of the host
+        // does. The META header is the host's, with the game's process fields and the new ACI0 and ACID places.
+        uint32_t aci = rd32(old + 0x70), aci_size = rd32(old + 0x74);
+        uint32_t daci = rd32(d->npdm + 0x70), daci_size = rd32(d->npdm + 0x74);
+        if (aci < 0x40 || (uint64_t)aci + aci_size > size || memcmp(old + aci, "ACI0", 4) || daci < 0x40 ||
+            (uint64_t)daci + daci_size > d->n || memcmp(d->npdm + daci, "ACI0", 4)) {
+            snprintf(err, errn, "%s", layout);
+            goto done;
+        }
+        uint8_t *aci_buf = malloc(daci_size ? (size_t)daci_size : 1);
+        uint8_t *aci_packed = malloc(daci_size ? (size_t)daci_size : 1);
+        if (!aci_buf || !aci_packed) {
+            free(aci_buf);
+            free(aci_packed);
+            snprintf(err, errn, "Not enough memory.");
+            goto done;
+        }
+        memcpy(aci_buf, d->npdm + daci, daci_size);
+        wr64(aci_buf + 0x10, rd64(h + 0x210) ? rd64(h + 0x210) : rd64(old + aci + 0x10));
+        uint32_t aci_new = aci_pack(aci_buf, daci_size, aci_packed, daci_size);
+        free(aci_buf);
+        if (!aci_new) {
+            free(aci_packed);
+            snprintf(err, errn, "%s", layout);
+            goto done;
+        }
+        uint32_t aci_off = (off + dlen + 0xfu) & ~0xfu;
+        new_size = aci_off + aci_new;
+        uint64_t avail = size + room;
+        if (new_size > size && (uint64_t)new_size > avail) {
+            aci_off = (off + dlen + 3u) & ~3u;
+            new_size = aci_off + aci_new;
+        }
+        if ((new_size > size && (uint64_t)new_size > avail) || new_size > 0x4000u + STAGE_NPDM_PAD) {
+            free(aci_packed);
+            snprintf(err, errn, "The game's main.npdm has no room for %s's signature (%u bytes needed, %llu available).",
+                     d->name, (unsigned)new_size, (unsigned long long)avail);
+            goto done;
+        }
+        cur = calloc(1, new_size);
+        if (!cur) {
+            free(aci_packed);
+            snprintf(err, errn, "Not enough memory.");
+            goto done;
+        }
+        uint8_t *meta = NULL;
+        if (!npdm_for_game(d->npdm, d->n, old, (size_t)size, true, &meta)) {
+            free(aci_packed);
+            snprintf(err, errn, "Not enough memory.");
+            goto done;
+        }
+        memcpy(cur, meta, 0x70);
+        free(meta);
+        wr32(cur + 0x70, aci_off);
+        wr32(cur + 0x74, aci_new);
+        wr32(cur + 0x78, off);
+        wr32(cur + 0x7c, dlen);
+        memcpy(cur + off, d->npdm + doff, dlen);
+        memcpy(cur + aci_off, aci_packed, aci_new);
         free(aci_packed);
-        snprintf(err, errn, "Not enough memory.");
-        goto done;
-    }
-    uint8_t *meta = NULL;
-    if (!npdm_for_game(d->npdm, d->n, old, (size_t)size, true, &meta)) {
-        free(aci_packed);
-        snprintf(err, errn, "Not enough memory.");
-        goto done;
-    }
-    memcpy(cur, meta, 0x70);
-    free(meta);
-    wr32(cur + 0x70, aci_off);
-    wr32(cur + 0x74, aci_new);
-    wr32(cur + 0x78, off);
-    wr32(cur + 0x7c, dlen);
-    memcpy(cur + off, d->npdm + doff, dlen);
-    memcpy(cur + aci_off, aci_packed, aci_new);
-    free(aci_packed);
-    char fit[200];
-    int fitted = npdm_fit_acid(cur, (size_t)new_size, fit, sizeof(fit));
-    if (fitted < 0) {
-        snprintf(err, errn, "%s", layout);
-        goto done;
-    }
-    if (fitted) app_log("HOME: main.npdm made to fit %s's signature: %s", d->name, fit);
-    old_slot = malloc((size_t)new_size);
-    if (!old_slot || !nca_section_read(n, &s, at, old_slot, (size_t)new_size)) {
-        snprintf(err, errn, "The game's code section can't be read.");
-        goto done;
+        char fit[200];
+        int fitted = npdm_fit_acid(cur, (size_t)new_size, fit, sizeof(fit));
+        if (fitted < 0) {
+            snprintf(err, errn, "%s", layout);
+            goto done;
+        }
+        if (fitted) app_log("HOME: main.npdm made to fit %s's signature: %s", d->name, fit);
+        old_slot = malloc((size_t)new_size);
+        if (!old_slot || !nca_section_read(n, &s, at, old_slot, (size_t)new_size)) {
+            snprintf(err, errn, "The game's code section can't be read.");
+            goto done;
+        }
     }
     uint8_t *fs = h + 0x400 + 0x200 * s.index;
     uint32_t bs = rd32(fs + 0x28), layers = rd32(fs + 0x2c);

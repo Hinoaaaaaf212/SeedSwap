@@ -48,6 +48,10 @@ int fixes_apply(uint64_t program_id, const uint64_t *other_saves, int nother, Fi
 #define FIX_SAVE_EXISTING "_ZN2nn2fs18IsSaveDataExistingE"
 // Whether main calls one of them (for the warning when the fix can't be placed).
 bool fixes_checks_other_saves(const NsoImage *main);
+// nn::pdm::QueryApplicationPlayStatistics (both overloads): refused for other titles in a host's place, and the
+// sdk aborts. A Switch 2 Edition asks it of its Switch 1 game.
+#define FIX_PLAY_STATS "_ZN2nn3pdm30QueryApplicationPlayStatisticsE"
+bool fixes_asks_play_statistics(const NsoImage *main);
 // nn::fs::MountTemporaryStorage, and whether main still calls it: a host has no temporary storage
 #define FIX_TEMP_MOUNT "_ZN2nn2fs21MountTemporaryStorageEPKc"
 bool fixes_mounts_temp_storage(const NsoImage *main);
@@ -55,3 +59,7 @@ bool fixes_mounts_temp_storage(const NsoImage *main);
 long long fixes_defined(const NsoImage *nso, const char *name);
 // Whether main imports a symbol (for the permission sentences).
 bool fixes_imports(const NsoImage *nso, const char *name);
+#define FIX_ABORT_LOG "abort-log"
+#define FIX_ABORT_FILE "seedswap-abort.bin"
+bool fixes_abort_log(FixModule *mods, int count, FixRecord *r, unsigned *changed);
+bool fixes_abort_text(const uint8_t *rec, size_t n, uint64_t *tick, char *out, size_t outn);
