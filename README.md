@@ -67,6 +67,8 @@ yourself, see `seedswap/README.md`.
 - **GPL-2.0:** `seedswap/source/vendor/zstd-zbic/`, Zstandard with Atmosphère's changes (its `NOTICE`).
 - **Ubuntu font licence:** `seedswap/source/font_data.c` and `seedswap/assets/fonts/`
   (`licenses/UBUNTU-FONT-LICENCE.txt`).
+- **Built into the NRO from the toolchain:** json-c, MIT (`licenses/JSON-C-LICENCE.txt`), and zlib
+  (`licenses/ZLIB-LICENCE.txt`).
 
 ## Credits
 

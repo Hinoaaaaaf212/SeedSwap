@@ -7,8 +7,8 @@
 //   table: "TOC" 1, u32 titles, u32 folders, u32 0, u64 files, u64 names offset, u64 names size (in the table), u64 0
 //     titles, 0x40 each: u64 title ID, u32 root, exefs and romfs folder, u32 version, u8 kind (0 the game, 1 an
 //       update, 2 add-on content), u8 flags, u16 0, u32 0, u64 offset and u32 size of its record: fields of u16
-//       type, u16 0, u32 length and the value (1 = main.npdm, 2 = control.nacp, 4 = display version, 5 = the
-//       game's name, 7 = the build ID, 8 = the dump's name, 9 = names by language)
+//       type, u16 0, u32 length and the value (1 = main.npdm, 2 = control.nacp, 3 = icon, 4 = display version,
+//       5 = name, 6 = publisher, 7 = build ID, 8 = dump name, 9 = localized names, 10 = localized icons)
 //     add-on content (a Switch 2 Edition upgrade pack, DLC) has no code: exefs folder 0xFFFFFFFF
 //     folders, 0x18 each: u32 name offset and length, u32 first child and child count, u64 0
 //     files, 0x50 each: u32 name offset and length, u64 size, u64 offset in the dump, u64 stored size, SHA-256 (of
@@ -57,10 +57,23 @@ void nup_name(const Nup *n, char *out, size_t outn);
 // The name in one title's record: field 5, else a localized name (field 9: American, British, any English, the
 // first), else the names in its control data (field 2, pkg_nacp_names).
 void nup_record_name(const uint8_t *rec, uint64_t size, char *out, size_t outn);
-// The newest tree's display version: its record's field 4, else its version number.
-void nup_display_version(const Nup *n, char *out, size_t outn);
-// The publisher in the base or newest record's control data (field 2, pkg_nacp_names), "" when there is none.
-void nup_publisher(const Nup *n, char *out, size_t outn);
+typedef struct {
+    const uint8_t *data;
+    uint32_t size;
+} NupField;
+
+typedef struct {
+    uint8_t *record;
+    NupField nacp, version, name, publisher, icon, names, icons;
+} NupControl;
+
+// The fields borrow out->record. Free it after use. False if a record could not be read.
+bool nup_control(const Nup *n, const NupTitle *t, NupControl *out);
+void nup_field_text(NupField field, char *out, size_t outn);
+// A display-name fallback from field 9, using the library's existing language preference.
+NupField nup_preferred_name(NupField list);
+// Match a complete BCP-47 tag (len bytes), or its optional alias.
+NupField nup_localized(NupField list, const char *tag, size_t len, const char *alias);
 // The code files of a tree, each checked against its SHA-256; main.npdm must name program_id.
 bool nup_exefs(Nup *n, const NupTitle *t, uint64_t program_id, StageExefs *out, char *err, size_t errn);
 // The RomFS image of a tree's romfs folder: its size (for the free-space check), and the image written to path on
