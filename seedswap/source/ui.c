@@ -51,7 +51,7 @@ typedef enum { DLG_NONE, DLG_CONFIRM, DLG_MESSAGE, DLG_PROGRESS, DLG_CHOOSE, DLG
 typedef enum {
     ACT_NONE, ACT_SWITCH, ACT_BACKUP, ACT_RESTORE, ACT_COMPAT, ACT_COMPAT_REVERT, ACT_DLC_ADD, ACT_DLC_REMOVE, ACT_CONVERT,
     ACT_DELETE_DUMPS, ACT_SET_USER, ACT_ADD_HOST, ACT_MOVE, ACT_HOME_ADD, ACT_HOME_REMOVE, ACT_HOME_DLC, ACT_HOME_UPDATE_PROMPT,
-    ACT_HOME_RESTORE_LIST, ACT_MODS_APPLY, ACT_DELETE_GAME, ACT_ADOPT, ACT_LINK
+    ACT_HOME_RESTORE_LIST, ACT_HOME_REPAIR, ACT_MODS_APPLY, ACT_DELETE_GAME, ACT_ADOPT, ACT_LINK
 } Action;
 
 #define DEL_MAX 104   // a game's base and update, or up to AOC_MAX_ADD_ONS DLC dumps
@@ -502,7 +502,7 @@ static void draw_dialog(void) {
                : U.dlg == DLG_HOMESTYLE ? 58 * hs_rows() + 40
                : U.dlg == DLG_ICONS ? 58 * (U.icon_count < HOST_ROWS ? U.icon_count : HOST_ROWS) + 40
                : U.dlg == DLG_HOME_PICK ? 58 * (U.home_pick_count < HOST_ROWS ? U.home_pick_count : HOST_ROWS) + 40
-               : U.dlg == DLG_HOME_ACTION ? 58 * 4 + 40
+               : U.dlg == DLG_HOME_ACTION ? 58 * 5 + 40
                : U.dlg == DLG_LINK ? 58 * (U.link_rows < HOST_ROWS ? U.link_rows : HOST_ROWS) + 40
                : text_h(FONT_BODY, w - pad * 2, U.dlg_body);
     if (body_h > 400 && U.dlg != DLG_USERS) body_h = 400;
@@ -657,10 +657,12 @@ static void draw_dialog(void) {
         if (U.home_dlc_n) snprintf(dlc, sizeof(dlc), "%d new DLC dump%s on the SD card.", U.home_dlc_n,
                                    U.home_dlc_n == 1 ? "" : "s");
         else snprintf(dlc, sizeof(dlc), "No new DLC for it on the SD card.");
-        const char *labels[4] = {"Remove from HOME", "Hide the update notice", "Change the icon", "Add DLC"};
-        const char *subs[4] = {"Its save there is kept.", "HOME stops asking to update it.",
-                               "Download one or pick a picture.", dlc};
-        for (int i = 0; i < 4; i++) {
+        const char *labels[5] = {"Remove from HOME", "Hide the update notice", "Change the icon", "Add DLC",
+                                 "Repair the HOME entry"};
+        const char *subs[5] = {"Its save there is kept.", "HOME stops asking to update it.",
+                               "Download one or pick a picture.", dlc,
+                               "Clears a corrupted-data flag without reinstalling."};
+        for (int i = 0; i < 5; i++) {
             Rect row = {r.x + pad, y + 32 + 58 * i, w - pad * 2, 52};
             card_row(row, i == U.home_action_sel, false);
             gfx_text_ellipsis(FONT_BODY_BOLD, row.x + 16, row.y + 4, row.w - 32, C_TEXT, labels[i]);
@@ -756,6 +758,7 @@ static void draw_dialog(void) {
                        : U.act == ACT_HOME_REMOVE ? "Remove" : U.act == ACT_HOME_DLC ? "Add"
                        : U.act == ACT_HOME_UPDATE_PROMPT ? "Hide"
                        : U.act == ACT_HOME_RESTORE_LIST ? "Undo"
+                       : U.act == ACT_HOME_REPAIR ? "Repair"
                        : U.act == ACT_DELETE_DUMPS || U.act == ACT_DELETE_GAME ? "Delete"
                        : U.act == ACT_SET_USER ? "Choose"
                        : U.act == ACT_ADD_HOST ? "Set up" : U.act == ACT_MOVE ? "Move"
@@ -1348,6 +1351,15 @@ static void run_action(void) {
         if (undone >= 0) message(C_ACCENT, "Update notices back", "HOME offers updates again for the games "
                                  "SeedSwap hid them for (%d).", undone);
         else message(C_BAD, "Not changed", "%s", err);
+        break;
+    }
+    case ACT_HOME_REPAIR: {
+        begin_progress("Repairing the HOME entry");
+        bool ok = home_repair_record(U.home.app_id, err, sizeof(err));
+        reload();
+        if (ok) message(C_GOOD, "HOME entry repaired", "%s's HOME record was refreshed without touching its files.",
+                        U.home.name);
+        else message(C_BAD, "Not repaired", "%s", err);
         break;
     }
     case ACT_MODS_APPLY: if (row_kaihen(U.act_arg)) {
@@ -3445,10 +3457,18 @@ bool ui_input(uint64_t b) {
     }
     if (U.dlg == DLG_HOME_ACTION) {
         int dy = (b & BTN_DOWN ? 1 : 0) - (b & BTN_UP ? 1 : 0);
-        if (dy) U.home_action_sel = (U.home_action_sel + dy + 4) % 4;
+        if (dy) U.home_action_sel = (U.home_action_sel + dy + 5) % 5;
         if ((b & BTN_A) && U.home_action_sel == 2) home_icon_open();
         else if ((b & BTN_A) && U.home_action_sel == 3) home_dlc_offer();
-        else if (b & BTN_A) {
+        else if ((b & BTN_A) && U.home_action_sel == 4) {
+            U.act = ACT_HOME_REPAIR;
+            U.dlg = DLG_CONFIRM;
+            U.dlg_color = C_ACCENT;
+            snprintf(U.dlg_title, sizeof(U.dlg_title), "Repair %s on HOME?", U.home.name);
+            snprintf(U.dlg_body, sizeof(U.dlg_body), "Deletes and re-adds the HOME record without touching the "
+                     "installed game files or save. Use this if HOME asks to check for corrupted data after "
+                     "starting the game before SeedSwap.");
+        } else if (b & BTN_A) {
             bool rm = U.home_action_sel == 0;
             U.act = rm ? ACT_HOME_REMOVE : ACT_HOME_UPDATE_PROMPT;
             U.dlg = DLG_CONFIRM;

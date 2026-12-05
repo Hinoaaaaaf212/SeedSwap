@@ -2819,3 +2819,40 @@ bool home_updates_hidden(void) {
     vl_path(p, sizeof(p), "changes.ini");
     return vfs_stat(VFS_SD, p, NULL, NULL) == 0;
 }
+
+bool home_repair_record(uint64_t app, char *err, size_t errn) {
+    char path[200];
+    snprintf(path, sizeof(path), "%s/%016llx.ini", HOME_DIR, (unsigned long long)app);
+    char *t = read_text(VFS_SD, path, 64 * 1024);
+    HomeInstall in;
+    if (!t || !parse_install(t, &in) || !in.complete) {
+        free(t);
+        snprintf(err, errn, "No completed SeedSwap HOME install for %016llx.", (unsigned long long)app);
+        return false;
+    }
+    int nl = 0;
+    uint8_t *listed = ini_keys(t, &nl);
+    free(t);
+    if (!listed || !nl) {
+        free(listed);
+        snprintf(err, errn, "No content list keys recorded for %016llx.", (unsigned long long)app);
+        return false;
+    }
+    bool ok = open_where(in.where, err, errn);
+    if (ok) {
+        if (home_record_exists(app) == 1 && home_record_delete(app)) {
+            snprintf(err, errn, "The old HOME entry could not be removed (%s).", home_last_error());
+            ok = false;
+        } else if (home_record_push(app, (const uint8_t (*)[16])listed, nl)) {
+            snprintf(err, errn, "The HOME entry could not be added again (%s).", home_last_error());
+            ok = false;
+        } else {
+            home_launch_version(app, in.version);
+            home_control_invalidate(app);
+            app_log("HOME: repaired record for %016llx (%d meta key(s))", (unsigned long long)app, nl);
+        }
+        home_close();
+    }
+    free(listed);
+    return ok;
+}
