@@ -51,8 +51,8 @@ typedef enum { DLG_NONE, DLG_CONFIRM, DLG_MESSAGE, DLG_PROGRESS, DLG_CHOOSE, DLG
 typedef enum {
     ACT_NONE, ACT_SWITCH, ACT_BACKUP, ACT_RESTORE, ACT_COMPAT, ACT_COMPAT_REVERT, ACT_DLC_ADD, ACT_DLC_REMOVE, ACT_CONVERT,
     ACT_DELETE_DUMPS, ACT_SET_USER, ACT_ADD_HOST, ACT_MOVE, ACT_HOME_ADD, ACT_HOME_REMOVE, ACT_HOME_MOVE,
-    ACT_HOME_CLEAN, ACT_HOME_DLC, ACT_HOME_UPDATE_PROMPT, ACT_HOME_RESTORE_LIST, ACT_MODS_APPLY, ACT_DELETE_GAME,
-    ACT_ADOPT, ACT_LINK
+    ACT_HOME_CLEAN, ACT_HOME_DLC, ACT_HOME_UPDATE_PROMPT, ACT_HOME_RESTORE_LIST, ACT_HOME_REPAIR, ACT_MODS_APPLY,
+    ACT_DELETE_GAME, ACT_ADOPT, ACT_LINK
 } Action;
 
 #define DEL_MAX 104   // a game's base and update, or up to AOC_MAX_ADD_ONS DLC dumps
@@ -509,10 +509,10 @@ static void draw_dialog(void) {
                : U.dlg == DLG_HOMESTYLE ? 58 * hs_rows() + 40
                : U.dlg == DLG_ICONS ? 58 * (U.icon_count < HOST_ROWS ? U.icon_count : HOST_ROWS) + 40
                : U.dlg == DLG_HOME_PICK ? 58 * (U.home_pick_count < HOST_ROWS ? U.home_pick_count : HOST_ROWS) + 40
-               : U.dlg == DLG_HOME_ACTION ? 58 * 6 + 40
+               : U.dlg == DLG_HOME_ACTION ? 58 * 7 + 40
                : U.dlg == DLG_LINK ? 58 * (U.link_rows < HOST_ROWS ? U.link_rows : HOST_ROWS) + 40
                : text_h(FONT_BODY, w - pad * 2, U.dlg_body);
-    if (body_h > 400 && U.dlg != DLG_USERS) body_h = 400;
+    if (body_h > 400 && U.dlg != DLG_USERS && U.dlg != DLG_HOME_ACTION) body_h = 400;
     int h = pad + 44 + body_h + (U.dlg == DLG_PROGRESS ? 24 : 100);
     Rect r = {(SCREEN_W - w) / 2, (SCREEN_H - h) / 2, w, h};
     gfx_round((Rect){r.x - 1, r.y - 1, r.w + 2, r.h + 2}, 20, RGBA(255, 255, 255, 28));
@@ -678,13 +678,14 @@ static void draw_dialog(void) {
             snprintf(move_sub, sizeof(move_sub), "Only the part on HOME moves; its game files stay in the library.");
         else
             snprintf(move_sub, sizeof(move_sub), "Its installed files are copied there, then removed from the other storage.");
-        const char *labels[6] = {"Remove from HOME", "Hide the update notice", "Change the icon", "Add DLC",
+        const char *labels[7] = {"Remove from HOME", "Hide the update notice", "Change the icon", "Add DLC",
                                  broken ? "Repair the install" : to_nand ? "Move to system memory" : "Move to the SD card",
-                                 "Delete the leftover files"};
-        const char *subs[6] = {"Its save there is kept.", "HOME stops asking to update it.",
+                                 "Delete the leftover files", "Repair the HOME entry"};
+        const char *subs[7] = {"Its save there is kept.", "HOME stops asking to update it.",
                                "Download one or pick a picture.", dlc, move_sub,
-                               "The dump files and library copy this install doesn't need."};
-        for (int i = 0; i < 6; i++) {
+                               "The dump files and library copy this install doesn't need.",
+                               "For when HOME says its data is corrupted."};
+        for (int i = 0; i < 7; i++) {
             Rect row = {r.x + pad, y + 32 + 58 * i, w - pad * 2, 52};
             card_row(row, i == U.home_action_sel, false);
             gfx_text_ellipsis(FONT_BODY_BOLD, row.x + 16, row.y + 4, row.w - 32, C_TEXT, labels[i]);
@@ -780,6 +781,7 @@ static void draw_dialog(void) {
                        : U.act == ACT_HOME_REMOVE ? "Remove" : U.act == ACT_HOME_DLC ? "Add"
                        : U.act == ACT_HOME_UPDATE_PROMPT ? "Hide"
                        : U.act == ACT_HOME_RESTORE_LIST ? "Undo"
+                       : U.act == ACT_HOME_REPAIR ? "Repair"
                        : U.act == ACT_DELETE_DUMPS || U.act == ACT_DELETE_GAME || U.act == ACT_HOME_CLEAN ? "Delete"
                        : U.act == ACT_SET_USER ? "Choose"
                        : U.act == ACT_ADD_HOST ? "Set up" : U.act == ACT_MOVE ? "Move"
@@ -1466,6 +1468,15 @@ static void run_action(void) {
         if (undone >= 0) message(C_ACCENT, "Update notices back", "HOME offers updates again for the games "
                                  "SeedSwap hid them for (%d).", undone);
         else message(C_BAD, "Not changed", "%s", err);
+        break;
+    }
+    case ACT_HOME_REPAIR: {
+        begin_progress("Repairing the HOME entry");
+        bool ok = home_repair_record(U.home.app_id, err, sizeof(err));
+        reload();
+        if (ok) message(C_GOOD, "HOME entry repaired", "%s's HOME record was refreshed without touching its files.",
+                        U.home.name);
+        else message(C_BAD, "Not repaired", "%s", err);
         break;
     }
     case ACT_MODS_APPLY: if (row_kaihen(U.act_arg)) {
@@ -3637,10 +3648,18 @@ bool ui_input(uint64_t b) {
     }
     if (U.dlg == DLG_HOME_ACTION) {
         int dy = (b & BTN_DOWN ? 1 : 0) - (b & BTN_UP ? 1 : 0);
-        if (dy) U.home_action_sel = (U.home_action_sel + dy + 6) % 6;
+        if (dy) U.home_action_sel = (U.home_action_sel + dy + 7) % 7;
         if ((b & BTN_A) && U.home_action_sel == 2) home_icon_open();
         else if ((b & BTN_A) && U.home_action_sel == 3) home_dlc_offer();
         else if ((b & BTN_A) && U.home_action_sel == 5) home_clean_open();
+        else if ((b & BTN_A) && U.home_action_sel == 6) {
+            U.act = ACT_HOME_REPAIR;
+            U.dlg = DLG_CONFIRM;
+            U.dlg_color = C_ACCENT;
+            snprintf(U.dlg_title, sizeof(U.dlg_title), "Repair %s on HOME?", U.home.name);
+            snprintf(U.dlg_body, sizeof(U.dlg_body), "Its HOME entry is made again. Its files and save "
+                     "stay. Use this when HOME says the game's data is corrupted.");
+        }
         else if ((b & BTN_A) && U.home_action_sel == 4) {
             bool broken = home_broken(&U.home), code_only = home_code_only(&U.home);
             HomeWhere to = broken ? HOME_NAND : U.home.where == HOME_NAND ? HOME_SD : HOME_NAND;

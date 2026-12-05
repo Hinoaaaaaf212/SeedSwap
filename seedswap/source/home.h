@@ -104,6 +104,9 @@ bool home_move(uint64_t app, HomeWhere to, ProgressFn cb, HomeInstall *out, char
 // signature was lost). False with err.
 bool home_move_full(uint64_t app, HomeWhere to, const char *exefs, const char *romfs, const char *keys_path,
                     bool force, ProgressFn cb, HomeInstall *out, char *err, size_t errn);
+// Deletes and re-pushes the ns application record for a completed SeedSwap HOME install, clearing a
+// "Corrupted data" flag (e.g. if the game was tapped before signature patches were active) without touching its NCAs.
+bool home_repair_record(uint64_t app, char *err, size_t errn);
 // The console's version list says `version` is the newest for app, so HOME offers no update. The list is backed
 // up (SS_CONFIG/version-list/) and what changed is kept, so home_show_updates can undo it.
 bool home_hide_update(uint64_t app, uint32_t version, char *err, size_t errn);
