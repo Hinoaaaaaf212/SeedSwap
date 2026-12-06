@@ -109,6 +109,7 @@ bool nca_section_read(Nca *n, const NcaSection *s, uint64_t off, void *buf, size
 
 const uint8_t *pkg_romfs_file(const uint8_t *img, size_t size, const char *name, size_t *len);
 #define NACP_SIZE 0x4000
+#define NACP_VIDEO_CAPTURE 0x3035
 #define NACP_TITLES_FORMAT 0x3215
 #define NACP_LANGUAGE_COUNT 18
 #define NACP_PLAIN_TITLES 16
@@ -118,6 +119,8 @@ typedef struct { const char *icon, *tag, *alias; } PkgNacpLanguage;
 extern const PkgNacpLanguage pkg_nacp_languages[NACP_LANGUAGE_COUNT];
 void pkg_copy_text(char *out, size_t outn, const char *in, size_t len);
 const PkgNacpTitle *pkg_nacp_titles(const uint8_t *nacp, size_t len, PkgNacpTitle **unpacked, int *count);
+bool pkg_nacp_has_storage(const uint8_t *nacp);
+void pkg_nacp_copy_storage(uint8_t *out, const uint8_t *nacp);
 int pkg_nacp_names(const uint8_t *nacp, size_t len, char *name, size_t namen, char *publisher, size_t pubn);
 bool pkg_name_made_up(const uint8_t *nacp);
 void pkg_name_words(const char *in, size_t len, char *out, size_t cap);

@@ -681,6 +681,21 @@ void pkg_copy_text(char *out, size_t outn, const char *in, size_t len) {
     while (k && out[k - 1] == ' ') out[--k] = 0;
 }
 
+enum {
+    SAVE_SIZES = 0x3080, SAVE_BYTES = 0x30a0 - SAVE_SIZES,
+    STORAGE_LIMITS = 0x3148, LIMIT_BYTES = 0x318a - STORAGE_LIMITS
+};
+
+bool pkg_nacp_has_storage(const uint8_t *nacp) {
+    static const uint8_t zero[LIMIT_BYTES];
+    return memcmp(nacp + SAVE_SIZES, zero, SAVE_BYTES) || memcmp(nacp + STORAGE_LIMITS, zero, LIMIT_BYTES);
+}
+
+void pkg_nacp_copy_storage(uint8_t *out, const uint8_t *nacp) {
+    memcpy(out + SAVE_SIZES, nacp + SAVE_SIZES, SAVE_BYTES);
+    memcpy(out + STORAGE_LIMITS, nacp + STORAGE_LIMITS, LIMIT_BYTES);
+}
+
 const PkgNacpTitle *pkg_nacp_titles(const uint8_t *nacp, size_t len, PkgNacpTitle **unpacked, int *count) {
     *unpacked = NULL;
     *count = 0;

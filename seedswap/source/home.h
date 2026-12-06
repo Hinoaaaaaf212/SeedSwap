@@ -35,6 +35,7 @@ typedef enum {
 typedef struct {
     HomeWhere where;
     HomeFiles files;
+    bool keep_save_sizes;
     bool stub_package;
     const char *exefs, *romfs;
     uint32_t store_languages;

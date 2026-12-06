@@ -16,7 +16,7 @@ typedef struct {
 } NupHomeStyle;
 
 bool nupkg_build(const char *nup_path, const NupHomeStyle *style, char *out_path, size_t outn,
-                 ProgressFn cb, char *err, size_t errn);
+                 bool *has_nacp, ProgressFn cb, char *err, size_t errn);
 bool nupkg_control_nca(const StagePfsFile *f, int n, uint64_t id, uint8_t **out, size_t *size);
 bool nupkg_stub_program(const uint8_t *code, size_t code_n, uint64_t program_id, uint8_t **out, size_t *out_n,
                         char *err, size_t errn);
