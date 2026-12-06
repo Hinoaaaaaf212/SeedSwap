@@ -111,9 +111,12 @@ typedef struct {
     const uint8_t *icon;
     size_t icon_n;
     bool icon_used, icon_kept;
+    int next_subsdk;
     HomeTarget t;
 } Job;
 
+static bool exefs_file(Nca *n, NcaSection *s, const char *name, uint64_t *at, uint64_t *size, uint64_t *room,
+                       uint64_t *size_at);
 static bool exefs_npdm(Nca *n, uint8_t **out, size_t *size, uint64_t *room);
 static bool find_donor(const uint8_t *game, size_t gn, uint64_t room, Donor *d, char *why, size_t whyn);
 
@@ -367,7 +370,19 @@ static bool job_open(const char *base_path, const char *update_path, const char 
             char why[300];
             bool opened = nca_open(it->pkg, it->entry, &n, e2, sizeof(e2));
             bool read = opened && exefs_npdm(&n, &npdm, &nn, &room);
-            if (opened) nca_close(&n);
+            if (opened) {
+                for (int slot = 0; slot < 10; slot++) {
+                    char sn[16];
+                    snprintf(sn, sizeof(sn), "subsdk%d", slot);
+                    NcaSection ss;
+                    uint64_t sat = 0, ssz = 0;
+                    if (!exefs_file(&n, &ss, sn, &sat, &ssz, NULL, NULL)) {
+                        if (slot > j->next_subsdk) j->next_subsdk = slot;
+                        break;
+                    }
+                }
+                nca_close(&n);
+            }
             bool s2 = (it->program_id >> 56) == 0x04;
             if (read && npdm_acid_key_bits(npdm, nn) == 3072) s2 = true;
             if (!read && s2) {
@@ -2660,6 +2675,31 @@ bool home_install(const char *base_path, const char *update_path, const char *ke
     j->info.complete = true;
     j->info.icon = !icon ? 0 : j->icon_used && !j->icon_kept ? 1 : -1;
     if (out) *out = j->info;
+    // Direct HOME installs of Switch 2 titles get standin.nso as exefs/subsdk9 when present on SD
+    // so services outside the donor's signed ACID (2021-0008) work cleanly.
+    if ((app >> 56) == 0x04) {
+        char ssrc[160], edir[128], sdst[160];
+        snprintf(ssrc, sizeof(ssrc), "%s/system/standin.nso", SS_ROOT);
+        void *sbuf = NULL;
+        size_t slen = 0;
+        if (!read_blob(VFS_SD, ssrc, 512 * 1024, &sbuf, &slen))
+            read_blob(VFS_SD, "/nx2-flow/standin.nso", 512 * 1024, &sbuf, &slen);
+        if (sbuf && slen) {
+            snprintf(edir, sizeof(edir), "/kaihen/contents/%016llx/exefs", (unsigned long long)app);
+            snprintf(sdst, sizeof(sdst), "%s/subsdk%d", edir, j->next_subsdk);
+            mkdirs(VFS_SD, edir);
+            if (vfs_stat(VFS_SD, sdst, NULL, NULL) == 0) vfs_delete(VFS_SD, sdst);
+            if (vfs_create(VFS_SD, sdst, (int64_t)slen) == 0) {
+                VfsFile *sf = vfs_open(VFS_SD, sdst, true);
+                if (sf) {
+                    if (vfs_write(sf, 0, sbuf, slen) == 0 && vfs_flush(sf) == 0)
+                        app_log("HOME: %016llx: standin.nso -> exefs/subsdk%d (%zu bytes)", (unsigned long long)app, j->next_subsdk, slen);
+                    vfs_close(sf);
+                }
+            }
+            free(sbuf);
+        }
+    }
     app_log("HOME: installed %016llx", (unsigned long long)app);
     ok = true;
 close:

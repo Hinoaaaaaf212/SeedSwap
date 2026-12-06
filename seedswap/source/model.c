@@ -166,6 +166,36 @@ static void host_follow(const Host *h) {
     }
 }
 
+static void host_set_standin(const Host *h, bool on) {
+    char dst[160];
+    snprintf(dst, sizeof(dst), "%s/exefs/subsdk9", h->dir);
+    if (!on) {
+        vfs_delete(VFS_SD, dst);
+        return;
+    }
+    if ((h->id >> 56) != 0x04) return;
+    char src[160];
+    snprintf(src, sizeof(src), "%s/system/standin.nso", SS_ROOT);
+    void *buf = NULL;
+    size_t got = 0;
+    if (!read_blob(VFS_SD, src, 512 * 1024, &buf, &got))
+        read_blob(VFS_SD, "/nx2-flow/standin.nso", 512 * 1024, &buf, &got);
+    if (!buf || !got) return;
+    char edir[160];
+    snprintf(edir, sizeof(edir), "%s/exefs", h->dir);
+    mkdirs(VFS_SD, edir);
+    if (vfs_stat(VFS_SD, dst, NULL, NULL) == 0) vfs_delete(VFS_SD, dst);
+    if (vfs_create(VFS_SD, dst, (int64_t)got) == 0) {
+        VfsFile *out = vfs_open(VFS_SD, dst, true);
+        if (out) {
+            if (vfs_write(out, 0, buf, got) == 0 && vfs_flush(out) == 0)
+                app_log("host %s: standin.nso -> exefs/subsdk9 (%zu bytes)", h->hex, got);
+            vfs_close(out);
+        }
+    }
+    free(buf);
+}
+
 // What kaiHEN needs beside a game's files in a host's folder: romfs.replace, so the game's image is the whole
 // RomFS, and exefs/main.npdm, the host's NPDM with the game's process fields. Without the host's NPDM the
 // game runs with the host's own fields. A kaiHEN before level 3 reads neither file.
@@ -182,6 +212,7 @@ static void host_dress(const Host *h) {
     free(host);
     free(game);
     free(made);
+    host_set_standin(h, true);
 }
 
 // A host back to itself: SeedSwap's two files go, the host's own loose mods come back.
@@ -189,6 +220,7 @@ static void host_undress(const Host *h) {
     char err[200];
     klfs_set_replace(h->dir, false);
     klfs_set_npdm(h->dir, NULL, 0);
+    host_set_standin(h, false);
     klfs_park_own(h->dir, false, err, sizeof(err));
 }
 
