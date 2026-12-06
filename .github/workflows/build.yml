@@ -1,6 +1,3 @@
-# Builds SeedSwap from seedswap/ with ouncebrew/ounce-devkit (the toolchain image, pinned) and checks it
-# against SHA256SUMS.txt, so a run proves it is byte for byte the tested build. A v* tag makes a release
-# with seedswap.nro.
 name: build
 
 on:
@@ -56,11 +53,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # A tag with a hyphen (v1.4.0-experimental) is a pre-release and never becomes Latest.
           extra=() note=""
           case "$GITHUB_REF_NAME" in *-*) extra=(--prerelease --latest=false)
             note="Experimental: a test build, not yet run on a console. The latest release is the stable one. " ;; esac
-          # A tag moved to a newer commit: replace the file of its existing release, keep its notes.
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" seedswap.nro --clobber --repo "$GITHUB_REPOSITORY"
             exit 0

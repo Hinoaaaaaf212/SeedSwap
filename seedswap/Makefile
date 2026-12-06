@@ -1,12 +1,9 @@
-# SeedSwap NRO for kaiHEN (Seedsow game switcher). Build in WSL's ounce-devkit
-# image (as WSL root, which is in the docker group):
-#   docker run --rm -v "$PWD:/work" -w /work ounce-devkit:latest make
 ifeq ($(strip $(DEVKITPRO)),)
 $(error "Please set DEVKITPRO in your environment")
 endif
 
 TARGET := seedswap
-VERSION := 1.6.1
+VERSION := 1.6.2
 ADD_TO_HOME := 1
 BUILD := build
 PREFIX := $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-
@@ -33,21 +30,15 @@ HEADERS := $(wildcard source/*.h) $(wildcard source/compat/*.h)
 $(BUILD)/%.o: source/%.c $(HEADERS) | $(BUILD)
 	$(PREFIX)gcc $(CFLAGS) -c $< -o $@
 
-# the patch engine (source/compat): plain C, the same files the PC tests build. -O3: the interpreter
-# runs about a billion instructions for a big game.
 $(BUILD)/compat_%.o: source/compat/%.c $(HEADERS) | $(BUILD)
 	$(PREFIX)gcc $(CFLAGS) -O3 -c $< -o $@
 
-# the signature patch plugin, built beforehand with plugin/build.sh
 $(BUILD)/sigplugin.o: source/sigplugin.S plugin/seedswap-sig.nso | $(BUILD)
 	$(PREFIX)gcc $(ARCH) -c $< -o $@
 
-# third-party decoder: no -Werror
 $(BUILD)/stb_impl.o: source/stb_impl.c source/stb_cfg.h | $(BUILD)
 	$(PREFIX)gcc $(filter-out -Werror,$(CFLAGS)) -w -c $< -o $@
 
-# Atmosphere's zstd with ZBIC for Switch 2 code files (third-party: no -Werror); every symbol but zbic_decompress
-# made local, so it does not clash with the zstd library
 $(BUILD)/zbic.o: source/zbic.c source/vendor/zstd-zbic/zstd.inc | $(BUILD)
 	$(PREFIX)gcc $(filter-out -Werror,$(CFLAGS)) -w -c $< -o $@.full
 	$(PREFIX)objcopy --keep-global-symbol=zbic_decompress $@.full $@

@@ -1,14 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// SeedSwap's signature patch plugin for kaiHEN: SD:/kaihen/plugins/seedswap-sig.nso.
-//
-// kaiHEN starts it before HEN's homebrew can run and lists its service as "seedswap-sig" (sigcmd.h). It patches
-// FS through RO's private ro:dmnt session (libkaihen's kaihen/patch.h), which needs FS's process handle.
-// SeedSwap gives a copy each time it starts (SIGCMD_GIVE_FS_PROCESS), from HEN on kaiHEN 20261201.1 and newer;
-// on 20261201 the Seedsow launcher does. The first one counts. The plugin doesn't ask HEN itself: a homebrew
-// session comes through RO, which waits for HEN while HEN may be waiting for RO (at startup, during a launch,
-// while R is held), and then neither answers again. The patches (sig.h) go in when FS's process is there if
-// SeedSwap's choice (SIGCMD_SETTING) is on, and SeedSwap turns them on or off with SIGCMD_SET.
-// The plugin never exits: RO restores the patches of a session that closes.
 #include <stdio.h>
 #include <string.h>
 #include <switch.h>
@@ -19,13 +9,13 @@
 #include "sigcmd.h"
 
 u32 __nx_applet_type = AppletType_None;
-size_t __nx_heap_size = 0x200000;   // a multiple of 2 MiB, or the runtime aborts
+size_t __nx_heap_size = 0x200000;
 void __appInit(void) {}
 void __appExit(void) {}
 
 #define FS_PROGRAM 0x0400000000000000ULL
 #define MAX_SESSIONS 8
-#define MAX_PATCHES 48   // SIG_SITES words and the programs' caves (24 in the known FS)
+#define MAX_PATCHES 48
 #define MESSAGE_SIZE 0x100
 
 static Service g_ro;
@@ -40,7 +30,6 @@ static OuncehenCodePatch g_patches[MAX_PATCHES];
 static FsFileSystem g_sd;
 static bool g_sd_open;
 
-// ---- RO, for sig.c
 static int ro_read(void *ctx, uint64_t address, void *out, size_t size) {
     (void)ctx;
     return (int)ouncehenReadFsCode(&g_ro, g_fs, address, out, size);
@@ -70,8 +59,6 @@ static int ro_remove(void *ctx, int id) {
 
 static const SigOps OPS = {NULL, ro_read, ro_install, ro_remove};
 
-// FS's text: its static code mapping that can run. kaiHEN's LayeredFS may have made the last page readable,
-// a mapping of its own; it counts too.
 static Result find_text(u64 *base, u64 *size) {
     u64 address = 0;
     for (int i = 0; i < 4096; i++) {
@@ -94,7 +81,6 @@ static Result find_text(u64 *base, u64 *size) {
     return MAKERESULT(Module_Libnx, LibnxError_NotFound);
 }
 
-// ---- the SD card: the kept choice and the status file
 static char *read_sd(const char *path, char *buf, size_t n) {
     char p[FS_MAX_PATH] = {0};
     snprintf(p, sizeof(p), "%s", path);
@@ -113,7 +99,7 @@ static void write_sd(const char *path, const char *text) {
     char p[FS_MAX_PATH] = {0};
     snprintf(p, sizeof(p), "%s", path);
     size_t n = strlen(text);
-    fsFsCreateFile(&g_sd, p, 0, 0);   // fails when it's there already
+    fsFsCreateFile(&g_sd, p, 0, 0);
     FsFile f;
     if (R_FAILED(fsFsOpenFile(&g_sd, p, FsOpenMode_Write, &f))) return;
     if (R_SUCCEEDED(fsFileSetSize(&f, (s64)n))) fsFileWrite(&f, 0, text, n, FsWriteOption_Flush);
@@ -131,7 +117,6 @@ static void write_status(void) {
     write_sd(SIGCMD_STATUS_FILE, t);
 }
 
-// Brings FS to the kept choice, once FS's process is there.
 static Result apply(void) {
     if (g_fs == INVALID_HANDLE) return 0;
     if (!g_ro_open) return g_result = g_ro_result;
@@ -143,19 +128,16 @@ static Result apply(void) {
             write_status();
             return g_result = rc;
         }
-        sig_locate(&g_sig, &OPS, base, size);   // keeps what it found, and why the rest wasn't
+        sig_locate(&g_sig, &OPS, base, size);
         g_located = true;
     }
     g_result = (Result)sig_set(&g_sig, &OPS, g_want ? SIG_ALL : 0);
-    // what wasn't found stays out (the status file says so); without these, games on HOME don't start
     if (!g_result && g_want && (g_sig.on & SIGCMD_NEEDED) != SIGCMD_NEEDED)
         g_result = (Result)(g_sig.result ? g_sig.result : SIG_ERR_NOT_FOUND);
     write_status();
     return g_result;
 }
 
-// FS's process, from SeedSwap or the launcher: the first one counts. *kept: the plugin keeps h (else the caller
-// closes it).
 static Result take_fs(Handle h, bool *kept) {
     *kept = false;
     u64 program = 0;
@@ -167,7 +149,6 @@ static Result take_fs(Handle h, bool *kept) {
     return apply();
 }
 
-// SIGCMD_GET_STATUS's answer
 static SigCmdStatus status_now(void) {
     SigCmdStatus st = {0};
     st.version = SIGCMD_VERSION;
@@ -178,7 +159,6 @@ static SigCmdStatus status_now(void) {
     return st;
 }
 
-// ---- the service: HEN's control session (a session for each program that opens the plugin) and those sessions
 static Handle g_control = INVALID_HANDLE;
 static Handle g_sessions[MAX_SESSIONS];
 
@@ -224,7 +204,6 @@ static Request parse(void *msg) {
     return r;
 }
 
-// closes the handles a request carried, except a kept one
 static void close_handles(const Request *r, Handle keep) {
     for (u32 i = 0; i < r->hipc.meta.num_copy_handles; i++)
         if (r->hipc.data.copy_handles[i] != keep) svcCloseHandle(r->hipc.data.copy_handles[i]);
@@ -249,7 +228,7 @@ static void serve_control(void) {
     if (R_SUCCEEDED(rc)) write_reply(msg, 0, NULL, 0, &client, 1);
     else write_reply(msg, rc, NULL, 0, NULL, 0);
     send_reply(g_control);
-    if (client != INVALID_HANDLE) svcCloseHandle(client);   // HEN has its copy
+    if (client != INVALID_HANDLE) svcCloseHandle(client);
 }
 
 static void close_session(int i) {
@@ -265,7 +244,7 @@ static void serve_session(int i) {
         close_session(i);
         return;
     }
-    if (r.valid && r.hipc.meta.type == CmifCommandType_Control && r.command == 3) {   // QueryPointerBufferSize
+    if (r.valid && r.hipc.meta.type == CmifCommandType_Control && r.command == 3) {
         close_handles(&r, INVALID_HANDLE);
         const u16 none = 0;
         write_reply(msg, 0, &none, sizeof(none), NULL, 0);
@@ -312,7 +291,7 @@ static void serve(void) {
                 hs[n] = g_sessions[i];
                 who[n++] = i;
             }
-        if (!n) {   // nothing left to serve; the patches stay while the plugin runs
+        if (!n) {
             svcSleepThread(INT64_MAX);
             continue;
         }
@@ -323,7 +302,7 @@ static void serve(void) {
             continue;
         }
         if (rc == KERNELRESULT(ConnectionClosed)) {
-            if (who[index] < 0) g_control = INVALID_HANDLE;   // HEN's end is gone; the runtime owns this one
+            if (who[index] < 0) g_control = INVALID_HANDLE;
             else close_session(who[index]);
             continue;
         }

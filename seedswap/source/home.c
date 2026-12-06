@@ -19,6 +19,9 @@
 #define MAX_ITEMS 96
 #define MAX_METAS 2
 #define MAX_CODEINFO 8
+#define MAX_CONSOLE 512
+#define STORAGE_NAND 4
+#define STORAGE_SD 5
 #define CHUNK (4u << 20)
 #define CODEINFO_ENTRY (0x20 + 0x1a4)
 #define CONTROL_MAX (64u << 20)
@@ -65,20 +68,20 @@ typedef struct {
     int entry;
     uint8_t id[16];
     uint64_t size;
-    bool convert;      // title key into the key area
-    bool cartridge;    // the cartridge mark is cleared
+    bool convert;
+    bool cartridge;
     bool plain;
-    bool program;      // a Program NCA
-    bool donor_sig;    // this program takes the donor host's signed ACID and signature
+    bool program;
+    bool donor_sig;
     uint64_t program_id;
 } Item;
 
 typedef struct {
-    uint8_t key[16];   // ncm's content meta key: id, version, type, install type 0
+    uint8_t key[16];
     uint32_t version;
-    uint8_t *cnmt;     // the packaged content list, as in the dump
+    uint8_t *cnmt;
     size_t cnmt_size;
-    int item;          // the Meta NCA's item
+    int item;
 } Meta;
 
 typedef struct {
@@ -86,7 +89,6 @@ typedef struct {
     uint8_t entry[CODEINFO_ENTRY];
 } CodeInfo;
 
-// A Switch 2 host whose own signed NPDM and code data SeedSwap keeps (SD:/seedswap/hosts/<id>/).
 typedef struct {
     uint64_t id;
     char name[64];
@@ -102,27 +104,25 @@ typedef struct {
     int meta_count;
     Item items[MAX_ITEMS];
     int item_count;
-    uint64_t programs[MAX_CODEINFO];   // programs that get a code info file
+    uint64_t programs[MAX_CODEINFO];
     int program_count;
     CodeInfo infos[MAX_CODEINFO];
     int info_count;
     HomeInstall info;
-    Donor donor;       // a Switch 2 game stored in clear: whose signature it starts with (npdm NULL: none needed)
+    Donor donor;
     const uint8_t *icon;
     size_t icon_n;
     bool icon_used, icon_kept;
     HomeTarget t;
+    uint8_t console[MAX_CONSOLE][24];
+    int console_n;
+    bool keep[MAX_CONSOLE];
 } Job;
 
 static bool exefs_npdm(Nca *n, uint8_t **out, size_t *size, uint64_t *room);
-static bool find_donor(const uint8_t *game, size_t gn, uint64_t room, Donor *d, char *why, size_t whyn);
+static bool find_donor(const uint8_t *game, size_t gn, uint64_t room, bool s1, Donor *d, char *why, size_t whyn);
+static bool job_target(Job *j, const HomeTarget *t, char *err, size_t errn);
 
-// Games on HOME need signature patches: FS then opens an NCA whose header fails its signature check, and a
-// Switch 2 game dumped in the Switch 1 format with the content attributes Switch 2 content has. They come from
-// the HEN of ouncebrew/kaihen#34, or from SeedSwap's plugin (plat_signature_source). SeedSwap hands the plugin
-// FS's process from HEN when it starts (kaiHEN 20261201.1 and newer); on 20261201 the Seedsow launcher does.
-// SeedSwap puts the plugin on the SD card here when it isn't there or is another build; kaiHEN starts it at its
-// next start.
 static bool patches_ready(char *err, size_t errn) {
     if (klfs_level() < 1) {
         snprintf(err, errn, "Games on HOME need kaiHEN's LayeredFS, which isn't on now.");
@@ -134,7 +134,7 @@ static bool patches_ready(char *err, size_t errn) {
         snprintf(err, errn, "Games on HOME need kaiHEN 20261201.1 or newer.");
         return false;
     }
-    int put = plat_signature_plugin_install();   // also replaces an older build of the plugin
+    int put = plat_signature_plugin_install();
     if (put >= 0) app_log("HOME: signature patch plugin %s SD:" SIGCMD_PLUGIN_FILE, put ? "put on" : "already on");
     else app_log("ERROR HOME: SD:" SIGCMD_PLUGIN_FILE " could not be written: %s", vfs_last_error());
     bool old_hen = src == SIGSRC_PLUGIN_OLD_HEN || plat_hen_protocol() < 14;
@@ -176,7 +176,6 @@ static void job_close(Job *j) {
     memset(j, 0, sizeof(*j));
 }
 
-// The packaged content list (.cnmt) inside a Meta NCA, malloc'd.
 static uint8_t *cnmt_read(Pkg *p, int entry, size_t *size) {
     Nca n;
     char err[240];
@@ -233,7 +232,6 @@ static int add_item(Job *j, Pkg *p, int entry, const uint8_t id[16], char *err, 
     return j->item_count++;
 }
 
-// A content list of the dump (by title and type) with its NCAs added to the job.
 static bool add_meta(Job *j, Pkg *p, const PkgMeta *want, char *err, size_t errn) {
     for (int e = 0; e < p->count; e++) {
         const PkgEntry *pe = &p->entries[e];
@@ -267,7 +265,7 @@ static bool add_meta(Job *j, Pkg *p, const PkgMeta *want, char *err, size_t errn
         if ((m->item = add_item(j, p, e, id, err, errn)) < 0) return false;
         for (unsigned r = 0; r < records; r++) {
             const uint8_t *rec = c + 0x20 + ext + 0x38 * r;
-            if (rec[0x36] == 6) continue;   // delta fragments: only for updating an older install
+            if (rec[0x36] == 6) continue;
             PkgContent pc = {0};
             memcpy(pc.id, rec + 0x20, 16);
             int entry = pkg_content_entry(p, &pc);
@@ -354,10 +352,6 @@ static bool job_open(const char *base_path, const char *update_path, const char 
             return false;
         }
         if (!it->program || !(it->convert || it->cartridge || it->plain)) continue;
-        // Loader checks every program's header signature with the key in main.npdm (retail Loader always does):
-        // a Switch 2 game in clear has none that holds, so it starts with a host's signature and ACID.
-        // Ask the NPDM, not the title ID: a Switch 1 game shipped with its Switch 2 Edition keeps a 01... ID
-        // but still loads as a 64-bit Switch 2 program, and a dump signature cannot hold for that either.
         if (it->plain) {
             Nca n;
             memset(&n, 0, sizeof(n));
@@ -366,27 +360,22 @@ static bool job_open(const char *base_path, const char *update_path, const char 
             uint64_t room = 0;
             char why[300];
             bool opened = nca_open(it->pkg, it->entry, &n, e2, sizeof(e2));
-            bool sig_blank = false;
-            if (opened && it->plain) {
-                sig_blank = true;
-                for (int k = 0; k < 0x100; k++)
-                    if (n.header[0x100 + k]) { sig_blank = false; break; }
-            }
             bool read = opened && exefs_npdm(&n, &npdm, &nn, &room);
+            bool own_sig = read && npdm_signs_header(npdm, nn, n.header);
             if (opened) nca_close(&n);
             bool s2 = (it->program_id >> 56) == 0x04;
             if (read && npdm_acid_key_bits(npdm, nn) == 3072) s2 = true;
-            bool need_donor = s2 || (it->plain && sig_blank);
-            if (!read && need_donor) {
+            if (!read && s2) {
                 free(npdm);
                 snprintf(err, errn, "The game's main.npdm can't be read.");
                 job_close(j);
                 return false;
             }
-            if (need_donor) {
+            if (s2 || (read && !own_sig)) {
                 it->donor_sig = true;
                 if (!j->donor.npdm) {
-                    bool found = find_donor(npdm, nn, room, &j->donor, why, sizeof(why));
+                    if (!s2) app_log("HOME: %016llx: the dump's signature does not hold", (unsigned long long)it->program_id);
+                    bool found = find_donor(npdm, nn, room, !s2, &j->donor, why, sizeof(why));
                     if (!found) {
                         free(npdm);
                         snprintf(err, errn, "%s", why);
@@ -408,8 +397,6 @@ static bool job_open(const char *base_path, const char *update_path, const char 
     return true;
 }
 
-// ---- SeedSwap's list of its installs
-
 static void ini_path(uint64_t app, char *out, size_t n) {
     snprintf(out, n, "%s/%016llx.ini", HOME_DIR, (unsigned long long)app);
 }
@@ -418,7 +405,6 @@ static void old_codeinfo_path(uint64_t program, char *out, size_t n) {
     snprintf(out, n, HOME_OLD_CODEINFO_DIR "/%016llx.bin", (unsigned long long)program);
 }
 
-// The control data a new icon replaced, so home_set_icon can put the dump's icon back: HOME_DIR/<app>/<content>.nca
 static void kept_dir(uint64_t app, char *out, size_t n) {
     snprintf(out, n, "%s/%016llx", HOME_DIR, (unsigned long long)app);
 }
@@ -438,7 +424,7 @@ static bool write_whole(const char *path, const void *data, size_t n) {
 }
 
 static bool write_ini(const Job *j, bool complete) {
-    size_t cap = 1024 + (size_t)(j->item_count + j->meta_count + j->program_count) * 48;
+    size_t cap = 1024 + (size_t)(j->item_count + j->meta_count + j->program_count) * 48 + (size_t)j->console_n * 128;
     char *t = malloc(cap), line[64];
     if (!t) return false;
     const HomeInstall *in = &j->info;
@@ -464,11 +450,39 @@ static bool write_ini(const Job *j, bool complete) {
         snprintf(line, sizeof(line), "codeinfo=%016llx\n", (unsigned long long)j->programs[i]);
         strcat(t, line);
     }
+    for (int i = 0; i < j->console_n; i++) {
+        char h[49];
+        hex(j->console[i], 24, h);
+        snprintf(line, sizeof(line), "console=%s\n", h);
+        strcat(t, line);
+        if (!j->keep[i]) continue;
+        snprintf(line, sizeof(line), "beside=%s\n", h);
+        strcat(t, line);
+    }
     char path[96];
     ini_path(in->app_id, path, sizeof(path));
     bool ok = mkdirs(VFS_SD, HOME_DIR) && write_text(VFS_SD, path, t);
     free(t);
     return ok;
+}
+
+static uint8_t *ini_records(const char *t, const char *name, int *n) {
+    size_t nl = strlen(name);
+    int cap = 0;
+    for (const char *l = t; l && *l; l = strchr(l, '\n') ? strchr(l, '\n') + 1 : NULL) cap += !strncmp(l, name, nl);
+    uint8_t *r = malloc(24 * (size_t)(cap + 1));
+    *n = 0;
+    for (const char *l = t; r && l && *l; l = strchr(l, '\n') ? strchr(l, '\n') + 1 : NULL)
+        if (!strncmp(l, name, nl) && unhex(l + nl, r + 24 * *n, 24)) (*n)++;
+    return r;
+}
+
+static int push_entry(uint64_t app, const uint8_t *keys, int n, const char *ini) {
+    int nb = 0;
+    uint8_t *b = ini ? ini_records(ini, "beside=", &nb) : NULL;
+    int r = home_record_push_with(app, (const uint8_t (*)[16])keys, n, (const uint8_t (*)[24])b, nb);
+    free(b);
+    return r;
 }
 
 static bool parse_install(const char *text, HomeInstall *out) {
@@ -595,7 +609,14 @@ bool home_move(uint64_t app, HomeWhere to, ProgressFn cb, HomeInstall *out, char
         goto done;
     }
     if (out && !parse_install(t, out)) memset(out, 0, sizeof(*out));
-    if (home_open(to) == 0) home_control_invalidate(app);
+    if (home_open(to) == 0) {
+        int nb = 0;
+        free(ini_records(t, "beside=", &nb));
+        if (nb && (home_record_delete(app) || push_entry(app, (const uint8_t *)keys, nk, t)))
+            app_log("ERROR HOME: %016llx: the console's own update or DLC is off its HOME entry (%s)",
+                    (unsigned long long)app, home_last_error());
+        home_control_invalidate(app);
+    }
     app_log("HOME: moved %016llx to %s", (unsigned long long)app, home_where_name(to));
     moved = true;
 done:
@@ -607,9 +628,6 @@ done:
     return moved;
 }
 
-// A package of the content already installed, for a full move: a PFS0 with each NCA as <id>.nca. A Program NCA
-// is made again from the library copy's ExeFS as a small stub, so home_install can read the title's content
-// lists and rebuild the whole game, and so a Switch 2 game's host signature is found and applied.
 static bool move_package(uint64_t app, const uint8_t (*contents)[16], int ncontents, const uint8_t *code,
                          size_t code_n, char *out, size_t outn, const char *keys_path, ProgressFn cb,
                          char *err, size_t errn) {
@@ -750,8 +768,6 @@ done:
     return ok;
 }
 
-// The library ExeFS with room after main.npdm for a larger host ACID (stage_image's npdm pad), so a Switch 2
-// game whose library copy was made before that padding can still take a bigger host signature.
 static bool exefs_with_room(const uint8_t *pfs, size_t n, uint8_t **out, size_t *out_n, char *err, size_t errn) {
     Pfs0Entry e[STAGE_MAX_FILES + 2];
     size_t needed = 0;
@@ -903,18 +919,23 @@ bool home_move_full(uint64_t app, HomeWhere to, const char *exefs, const char *r
     return ok;
 }
 
-// Undoes an install as listed in its ini text (each line "key=", "content=", "codeinfo="). Goes on past
-// failures; false (first failure in err) if any step failed.
 static bool undo(uint64_t app, const char *text, bool record, char *err, size_t errn) {
     bool ok = true;
     err[0] = 0;
 #define FAIL(...) do { if (ok) snprintf(err, errn, __VA_ARGS__); ok = false; } while (0)
     if (record && home_record_exists(app) == 1 && home_record_delete(app))
         FAIL("The HOME entry could not be removed (%s).", home_last_error());
+    int nc = 0;
+    uint8_t *c = record ? ini_records(text, "console=", &nc) : NULL;
+    if (nc && home_record_push_with(app, NULL, 0, (const uint8_t (*)[24])c, nc))
+        FAIL("The game's own HOME entry could not be put back (%s).", home_last_error());
+    else if (nc)
+        app_log("HOME: %016llx: the console's own HOME entry put back (%d part%s)", (unsigned long long)app, nc,
+                nc == 1 ? "" : "s");
+    free(c);
     for (const char *l = text; l && *l; l = strchr(l, '\n') ? strchr(l, '\n') + 1 : NULL) {
         uint8_t id[16];
         if (!strncmp(l, "key=", 4) && unhex(l + 4, id, 16)) {
-            // not there when the install stopped before it, or the console's Data Management deleted the game
             if (home_meta_remove(id)) app_log("HOME: content list %.32s not removed (%s)", l + 4, home_last_error());
         } else if (!strncmp(l, "content=", 8) && unhex(l + 8, id, 16)) {
             if (home_content_has(id) && home_content_delete(id)) FAIL("Game data could not be removed (%s).", home_last_error());
@@ -977,7 +998,7 @@ bool home_remove(uint64_t app, char *err, size_t errn) {
         return false;
     }
     bool ok = undo(app, t, true, err, errn);
-    if (ok && home_control_invalidate(app)) {}   // the entry is gone; a stale name cache does no harm
+    if (ok && home_control_invalidate(app)) {}
     home_close();
     free(t);
     if (ok && vfs_delete(VFS_SD, path)) {
@@ -988,10 +1009,6 @@ bool home_remove(uint64_t app, char *err, size_t errn) {
     return ok;
 }
 
-// ---- installing
-
-// The header as it goes on the SD card: a title key moves into the key area (standard crypto), the
-// cartridge mark is cleared. 1 = changed, 0 = as in the dump, -1 = error.
 static int fix_header(const Nca *n, uint8_t h[0xc00], char *err, size_t errn) {
     int changed = 0;
     static const uint8_t zero[16];
@@ -1018,35 +1035,15 @@ static int fix_header(const Nca *n, uint8_t h[0xc00], char *err, size_t errn) {
     return changed;
 }
 
-// ---- the control data of games on HOME
-// Started from HOME, a game syncs its BCAT data (Nintendo's data delivery) before it loads; where the service
-// can't be reached that waits for a time-out (Odyssey: 74 s on the logo). A hosted game runs as its host, which
-// has no BCAT, and never waits. So the installed control data says the game has none: control.nacp's delivery
-// cache storage size (0x30a0) and passphrase (0x3100, 0x41 bytes) are zeroed.
-// Some dumps carry control data their repacker made up (NSP Box: "original control not preserved"), with every
-// save size 0. From HOME such a game asks for its save (EnsureSaveData), none is made, and its save mount fails
-// with 2002-1002 (Bananza: "closed because an error occurred" 2 s in). A hosted game uses its host's save, so the
-// host route never shows it. So control data with no save of any kind gets an account save of 256 MiB with a
-// 128 MiB journal (more than Pokopia's 198 + 99 MiB, in which hosted Bananza runs), and temporary storage of
-// 128 MiB when it has none: Ocarina of Time (.nup, control data made up by nupkg.c) mounts temporary storage
-// (nn::fs::MountTemporaryStorage) 2 s in and closed with 2002-1002 while its size was 0 (erptdump, 2026-11-30).
-// Temporary storage exists only while the game runs, so a game that never mounts it loses nothing.
-// Such control data also names the game after its folder in every language, with no publisher; HOME then shows
-// "DonkeyKongBananza". Those names get spaces between their words (pkg_name_words): "Donkey Kong Bananza".
-// It also leaves video capture (0x3035) at 0, "off": holding the capture button then saves no clip (Switch 1 games
-// clip fine, user 2026-11-30; the console's error reports of 2026-11-28 say AcpVideoCapture 0 for Bananza from HOME,
-// 2 for Pokopia). Made-up control data with 0 there gets 2, "on", as most games have it.
-// The RomFS hash tree, the section's master hash and the header's section hash follow. The changed blocks go into
-// the copied bytes as XOR deltas: the section is AES-CTR (or plain), so stored ^ old ^ new is the new stored data.
 #define MAX_DELTAS 16
-#define NACP_VIDEO_CAPTURE 0x3035  // 0 off, 1 the game turns it on, 2 on
-#define NACP_SAVE_USER 0x3080      // account save size, then its journal size
-#define NACP_SAVE_DEVICE 0x3090    // device save size, then its journal size
+#define NACP_VIDEO_CAPTURE 0x3035
+#define NACP_SAVE_USER 0x3080
+#define NACP_SAVE_DEVICE 0x3090
 #define NACP_BCAT_SIZE 0x30a0
 #define NACP_BCAT_PASS 0x3100
 #define NACP_BCAT_PASS_LEN 0x41
 #define NACP_SAVE_USER_MAX 0x3148
-#define NACP_TEMP_SIZE 0x3168      // temporary storage size
+#define NACP_TEMP_SIZE 0x3168
 #define NACP_CACHE_SIZE 0x3170
 #define MADE_UP_SAVE (256ull << 20)
 #define MADE_UP_JOURNAL (128ull << 20)
@@ -1055,11 +1052,13 @@ static int fix_header(const Nca *n, uint8_t h[0xc00], char *err, size_t errn) {
 #define CONTROL_SAVE 2
 #define CONTROL_NAME 4
 #define CONTROL_CLIPS 8
+#define CONTROL_LANGS 16
+#define NACP_LANGS 0x302c
 
 typedef struct {
-    uint64_t off;   // in the NCA
+    uint64_t off;
     size_t len;
-    uint8_t *x;     // old ^ new
+    uint8_t *x;
 } Delta;
 
 typedef struct {
@@ -1093,8 +1092,6 @@ static void deltas_apply(const Deltas *ds, uint64_t off, uint8_t *buf, size_t le
     }
 }
 
-// The hash of one block as the tree stores it: a short last block hashed zero-padded or as it is, whichever
-// the stored hash of the old block says (-1: the old block matches neither).
 static int block_mode(const uint8_t *piece, size_t len, size_t bs, const uint8_t want[32]) {
     uint8_t got[32];
     fsha256(piece, len, got);
@@ -1130,8 +1127,6 @@ static void block_hash(const uint8_t *piece, size_t len, size_t bs, int mode, ui
     fsha256_final(&c, out);
 }
 
-// Control data's section 0: a RomFS under a hash tree, with its levels (the data level last). False for a layout
-// this does not handle.
 typedef struct {
     NcaSection s;
     int levels;
@@ -1156,7 +1151,6 @@ static bool tree_open(Nca *n, Tree *t) {
     return t->size[t->levels - 1] <= 64u * 1024 * 1024;
 }
 
-// The RomFS image (the data level), malloc'd; NULL when it can't be read.
 static uint8_t *tree_data(Nca *n, const Tree *t) {
     int d = t->levels - 1;
     uint8_t *img = malloc((size_t)t->size[d]);
@@ -1167,12 +1161,16 @@ static uint8_t *tree_data(Nca *n, const Tree *t) {
     return img;
 }
 
-// What a control.nacp (at least 0x4000 bytes) needs: CONTROL_NO_BCAT | CONTROL_SAVE | CONTROL_NAME | CONTROL_CLIPS
-// (BCAT taken out, an account save given, made-up names spaced, clips allowed). name gets the new name when it
-// has none yet (at least 0x200 bytes).
+static uint32_t g_store_languages, g_languages;
+
 static int nacp_what(const uint8_t *nacp, char *name) {
     static const uint8_t zero[NACP_BCAT_PASS_LEN];
     int what = 0;
+    const uint32_t known = (1u << NACP_LANGUAGE_COUNT) - 1, plain = (1u << NACP_PLAIN_TITLES) - 1;
+    uint32_t have = rd32(nacp + NACP_LANGS);
+    g_languages = (g_store_languages & known) && (!(have & known) || pkg_name_made_up(nacp)) ? g_store_languages & known
+                  : !(have & known) ? plain : have;
+    if (g_languages != have) what |= CONTROL_LANGS;
     if (rd64(nacp + NACP_BCAT_SIZE) || memcmp(nacp + NACP_BCAT_PASS, zero, NACP_BCAT_PASS_LEN)) what |= CONTROL_NO_BCAT;
     if (!rd64(nacp + NACP_SAVE_USER) && !rd64(nacp + NACP_SAVE_USER + 8) && !rd64(nacp + NACP_SAVE_DEVICE) &&
         !rd64(nacp + NACP_SAVE_USER_MAX) && !rd64(nacp + NACP_CACHE_SIZE))
@@ -1193,7 +1191,6 @@ static int nacp_what(const uint8_t *nacp, char *name) {
     return what;
 }
 
-// Makes those changes in c, the NACP (only the bytes they touch need be there).
 static void nacp_apply(uint8_t *c, int what) {
     if (what & CONTROL_NO_BCAT) {
         wr64(c + NACP_BCAT_SIZE, 0);
@@ -1205,6 +1202,7 @@ static void nacp_apply(uint8_t *c, int what) {
         if (!rd64(c + NACP_TEMP_SIZE)) wr64(c + NACP_TEMP_SIZE, MADE_UP_TEMP);
     }
     if (what & CONTROL_CLIPS) c[NACP_VIDEO_CAPTURE] = 2;
+    if (what & CONTROL_LANGS) wr32(c + NACP_LANGS, g_languages);
     if (what & CONTROL_NAME) {
         for (int i = 0; i < 16; i++) {
             char words[0x200];
@@ -1216,8 +1214,6 @@ static void nacp_apply(uint8_t *c, int what) {
     }
 }
 
-// nacp_what's changes made in place, as deltas and the section's new master hash in h. Returns what they change;
-// 0: nothing to change, or a layout this does not handle (the NCA is then copied as it is).
 static int control_fix(Nca *n, uint8_t h[0xc00], Deltas *ds, char *name) {
     Tree t;
     if (!tree_open(n, &t)) return 0;
@@ -1234,9 +1230,9 @@ static int control_fix(Nca *n, uint8_t h[0xc00], Deltas *ds, char *name) {
         return 0;
     }
     uint64_t at = (uint64_t)(nacp - img);
-    uint64_t lo = at + (what & CONTROL_NAME ? 0 : what & CONTROL_CLIPS ? NACP_VIDEO_CAPTURE : NACP_SAVE_USER);
+    uint64_t lo = at + (what & CONTROL_NAME ? 0 : what & CONTROL_LANGS ? NACP_LANGS
+                        : what & CONTROL_CLIPS ? NACP_VIDEO_CAPTURE : NACP_SAVE_USER);
     uint64_t hi = at + (what & CONTROL_SAVE ? NACP_TEMP_SIZE + 8 : NACP_BCAT_PASS + NACP_BCAT_PASS_LEN);
-    // level by level from the data up: the changed block range [b0, b1] of level i, old and new
     uint64_t b0 = lo / bs[data], b1 = (hi - 1) / bs[data];
     uint64_t start = b0 * bs[data], end = (b1 + 1) * bs[data] < size[data] ? (b1 + 1) * bs[data] : size[data];
     uint8_t *old = malloc((size_t)(end - start)), *cur = malloc((size_t)(end - start));
@@ -1244,14 +1240,13 @@ static int control_fix(Nca *n, uint8_t h[0xc00], Deltas *ds, char *name) {
     if (ok) {
         memcpy(old, img + start, (size_t)(end - start));
         memcpy(cur, old, (size_t)(end - start));
-        nacp_apply(cur + (at - start), what);   // control.nacp in cur (only [lo, hi) of it is inside)
+        nacp_apply(cur + (at - start), what);
     }
     free(img);
     uint8_t *fs = h + 0x400 + 0x200 * s.index;
     for (int i = data; ok; i--) {
         ok = delta_add(ds, s.start + off[i] + start, old, cur, (size_t)(end - start));
         if (!ok) break;
-        // the parent's bytes that hold this range's hashes
         uint64_t hs = b0 * 32, he = (b1 + 1) * 32;
         uint8_t *pold = NULL, *pcur = NULL;
         uint64_t pstart = 0, pend = 0;
@@ -1303,9 +1298,6 @@ static int control_fix(Nca *n, uint8_t h[0xc00], Deltas *ds, char *name) {
 
 #define CONTROL_FILES 32
 
-// The control data made again in clear (nupkg_control_nca) with icon as each of its icon_<language>.dat, and its
-// control.nacp changed as control_fix changes it (*what, name). NULL with why when it can't be: the dump's control
-// data is used then.
 static uint8_t *control_icon(Nca *n, const uint8_t *icon, size_t icon_n, size_t *size, int *what, char *name, char *why,
                              size_t whyn) {
     *what = 0;
@@ -1366,8 +1358,6 @@ done:
     return out;
 }
 
-// The control data as home_install puts it on the card without a new icon (h: its header after fix_header), kept
-// for home_set_icon.
 static void control_keep(Nca *n, const uint8_t h[0xc00], const uint8_t header_key[32], uint64_t app,
                          const uint8_t id[16]) {
     char dir[SS_PATH_MAX + 32], path[SS_PATH_MAX + 80];
@@ -1392,17 +1382,6 @@ static void control_keep(Nca *n, const uint8_t h[0xc00], const uint8_t header_ke
                 path);
 }
 
-// ---- Switch 2 games stored in clear: a Switch 2 host's signature
-// Loader starts a program only when the code data FS gives it (a PSS signature from 0, the header's hash at
-// 0x180, flag 1 at 0x1a0) verifies under the key in the ACID of the program's main.npdm, and that ACID must be
-// Nintendo's. A Switch 2 game dumped in clear has neither for this console: its header was never signed with
-// the key its NPDM names. A Switch 2 host SeedSwap knows has both (its NPDM and code data, captured when it
-// started; hosts.c), and a Switch 2 game ACID allows the whole 0x04 application range. So the installed game's
-// main.npdm gets the host's ACID, keeping its own process fields (META, ACI0: program ID, saves, services),
-// and the loader hands Loader the host's code data for it (codeinfo/<id>.bin). The game's ACI0 must lie inside
-// the host's ACID (stage_policy). When the host's ACID is larger, donor_npdm rebuilds the NPDM with the host's
-// ACID and the game's ACI0 packed after it; stage_image leaves STAGE_NPDM_PAD bytes after main.npdm for that.
-
 static bool hex_id(const char *s, uint64_t *id) {
     uint64_t v = 0;
     for (int i = 0; i < 16; i++) {
@@ -1415,9 +1394,6 @@ static bool hex_id(const char *s, uint64_t *id) {
     return true;
 }
 
-// A file in a Program NCA's ExeFS: its section, where its bytes are in that section and its size.
-// room (optional): the bytes from `at` to the next file, or to the section's data end.
-// size_at (optional): where the PFS0 entry's size field is.
 static bool exefs_file(Nca *n, NcaSection *s, const char *name, uint64_t *at, uint64_t *size,
                        uint64_t *room, uint64_t *size_at) {
     if (!nca_section(n, 1, 0, s) || s->sparse || (s->encryption != 1 && s->encryption != 3) || s->hash_type != 2)
@@ -1463,7 +1439,6 @@ static bool exefs_file(Nca *n, NcaSection *s, const char *name, uint64_t *at, ui
     return ok && found;
 }
 
-// room (optional): the bytes main.npdm may grow to.
 static bool exefs_npdm(Nca *n, uint8_t **out, size_t *size, uint64_t *room) {
     NcaSection s;
     uint64_t at, sz;
@@ -1478,7 +1453,6 @@ static bool exefs_npdm(Nca *n, uint8_t **out, size_t *size, uint64_t *room) {
     return true;
 }
 
-// The ACID's place in an NPDM (META 0x78/0x7c), when it lies inside.
 static bool acid_range(const uint8_t *npdm, size_t n, uint32_t *off, uint32_t *size) {
     if (n < 0x80) return false;
     *off = rd32(npdm + 0x78);
@@ -1486,7 +1460,6 @@ static bool acid_range(const uint8_t *npdm, size_t n, uint32_t *off, uint32_t *s
     return *off >= 0x80 && *size && (uint64_t)*off + *size <= n;
 }
 
-// The ACI0's three sections packed tightly (4-byte aligned), so a larger host ACID still fits in the NPDM.
 static uint32_t aci_pack(const uint8_t *aci, uint32_t n, uint8_t *out, uint32_t outn) {
     if (n < 0x40 || outn < 0x40 || memcmp(aci, "ACI0", 4)) return 0;
     uint32_t fo = rd32(aci + 0x20), fs = rd32(aci + 0x24);
@@ -1515,10 +1488,7 @@ static uint32_t aci_pack(const uint8_t *aci, uint32_t n, uint8_t *out, uint32_t 
     return o;
 }
 
-// A Switch 2 host SeedSwap knows whose signed ACID covers the game's NPDM. The donor's ACID replaces the
-// game's, so any size works: equal is a straight swap, smaller shortens the NPDM, larger needs room to grow
-// (donor_npdm moves the game's ACI0 after it). False with a sentence in why.
-static bool find_donor(const uint8_t *game, size_t gn, uint64_t room, Donor *d, char *why, size_t whyn) {
+static bool find_donor(const uint8_t *game, size_t gn, uint64_t room, bool s1, Donor *d, char *why, size_t whyn) {
     memset(d, 0, sizeof(*d));
     VfsEntry *ents = NULL;
     int count = 0, seen = 0;
@@ -1527,15 +1497,13 @@ static bool find_donor(const uint8_t *game, size_t gn, uint64_t room, Donor *d, 
         snprintf(why, whyn, "The game's main.npdm is damaged.");
         return false;
     }
-    uint32_t gbits = npdm_acid_key_bits(game, gn);
-    bool want_s2 = gbits == 3072 || (npdm_program(game, gn) >> 56) == 0x04;
     if (vfs_list(VFS_SD, HOSTS_DIR, &ents, &count) != 0) count = 0;
     uint64_t aci_size = rd32(game + 0x74);
     for (int k = 0; k < 2 * count && !d->npdm; k++) {
         int i = k % count;
         bool same = k < count;
         uint64_t id;
-        if (!ents[i].is_dir || !hex_id(ents[i].name, &id) || (want_s2 && (id >> 56) != 0x04)) continue;
+        if (!ents[i].is_dir || !hex_id(ents[i].name, &id) || (id >> 56) != (s1 ? 0x01 : 0x04)) continue;
         char p[160], w[200] = "", ry[240] = "";
         uint8_t *npdm = NULL, *info = NULL;
         size_t n = 0, in = 0;
@@ -1546,8 +1514,8 @@ static bool find_donor(const uint8_t *game, size_t gn, uint64_t room, Donor *d, 
         ok = ok && read_blob(VFS_SD, p, 0x1000, (void **)&info, &in) && in == 0x1a4;
         if (ok && same) seen++;
         if (!ok) snprintf(ry, sizeof(ry), "its main.npdm or codeinfo.bin could not be read");
-        else if (npdm_acid_key_bits(npdm, n) != gbits)
-            snprintf(ry, sizeof(ry), "its ACID key is not RSA-%u (%u bits)", gbits, npdm_acid_key_bits(npdm, n));
+        else if (npdm_acid_key_bits(npdm, n) != (s1 ? 2048u : 3072u))
+            snprintf(ry, sizeof(ry), "its ACID key is not RSA-%u (%u bits)", s1 ? 2048u : 3072u, npdm_acid_key_bits(npdm, n));
         else if (!npdm_host_ok(npdm, n, id, info, in, w, sizeof(w))) snprintf(ry, sizeof(ry), "%s", w);
         else if (!acid_range(npdm, n, &off, &size) || off != goff)
             snprintf(ry, sizeof(ry), "its ACID sits at 0x%x (size %u), the game's at 0x%x (size %u)", off, size, goff, gsize);
@@ -1595,6 +1563,14 @@ static bool find_donor(const uint8_t *game, size_t gn, uint64_t room, Donor *d, 
                 covers ? "" : " -- Loader will refuse the launch");
         return true;
     }
+    if (s1) {
+        snprintf(why, whyn, seen ? "This dump has no Nintendo signature for the game's code, and none of the Switch 1 "
+                                   "hosts SeedSwap knows can sign for it."
+                                 : "This dump has no Nintendo signature for the game's code (a .nup never has one), so "
+                                   "it needs a Switch 1 game installed on this console to sign it. Add one in Hosts (-), "
+                                   "start it once and try again.");
+        return false;
+    }
     snprintf(why, whyn, seen ? "None of the Switch 2 hosts SeedSwap knows can sign for this game."
                              : "A Switch 2 game from a dump needs a Switch 2 host to start from HOME. Add one in Hosts (-). "
                                "If SeedSwap still can't read it, turn on signature patches by adding a Switch 1 game to "
@@ -1602,11 +1578,6 @@ static bool find_donor(const uint8_t *game, size_t gn, uint64_t room, Donor *d, 
     return false;
 }
 
-// The game's main.npdm with the donor's ACID, in the installed NCA: the changed bytes go in as a delta, then
-// the ExeFS hash table entries of their blocks, the section's master hash and the header's hash of the section
-// header. When the donor ACID is larger, the NPDM grows into the room stage_image left after main.npdm: the
-// game's ACI0 is packed tightly after the ACID and the PFS0 entry's size is updated.
-// 1 = done, 0 = it is the donor's already, -1 = error (err).
 static int donor_npdm(Nca *n, uint8_t h[0xc00], Deltas *ds, const Donor *d, char *err, size_t errn) {
     NcaSection s;
     uint64_t at, size, room = 0, size_at = 0;
@@ -1633,9 +1604,6 @@ static int donor_npdm(Nca *n, uint8_t h[0xc00], Deltas *ds, const Donor *d, char
         }
         memcpy(cur, old, (size_t)size);
         memcpy(cur + off, d->npdm + off, len);
-        // The META header goes with the ACID: the host's, with the game's process fields and the game's own ACI0
-        // and ACID places. A Switch 2 game keeps its own memory for graphics (0x10: Bananza 48 MiB, Pokopia 64), which
-        // no ACID holds: Pokopia's and Bananza's are the same past the key (dumps/npdm-compare).
         uint8_t *meta = NULL;
         if (!npdm_for_game(d->npdm, d->n, old, (size_t)size, true, &meta)) {
             snprintf(err, errn, "Not enough memory.");
@@ -1643,7 +1611,6 @@ static int donor_npdm(Nca *n, uint8_t h[0xc00], Deltas *ds, const Donor *d, char
         }
         memcpy(cur, meta, 0x70);
         free(meta);
-        // The game's own ACI0 stays, but its kernel version and the like must match the new ACID (npdm_fit_acid)
         char fit[200];
         int fitted = npdm_fit_acid(cur, (size_t)size, fit, sizeof(fit));
         if (fitted < 0) {
@@ -1657,8 +1624,6 @@ static int donor_npdm(Nca *n, uint8_t h[0xc00], Deltas *ds, const Donor *d, char
         }
         old_slot = old;
     } else if (dlen > len) {
-        // The host's ACID is larger: pack the game's ACI0 after it. The META header is the host's, with the game's
-        // process fields and the new ACI0 and ACID places.
         uint32_t aci = rd32(old + 0x70), aci_size = rd32(old + 0x74);
         if (aci < 0x40 || (uint64_t)aci + aci_size > size || memcmp(old + aci, "ACI0", 4)) {
             snprintf(err, errn, "%s", layout);
@@ -1722,9 +1687,6 @@ static int donor_npdm(Nca *n, uint8_t h[0xc00], Deltas *ds, const Donor *d, char
             goto done;
         }
     } else {
-        // The host's ACID is smaller, so the game's own ACI0 (what it asks to be allowed) does not fit it:
-        // take the host's ACI0 as well, with the game's program ID, exactly as running the game in place of the host
-        // does. The META header is the host's, with the game's process fields and the new ACI0 and ACID places.
         uint32_t aci = rd32(old + 0x70), aci_size = rd32(old + 0x74);
         uint32_t daci = rd32(d->npdm + 0x70), daci_size = rd32(d->npdm + 0x74);
         if (aci < 0x40 || (uint64_t)aci + aci_size > size || memcmp(old + aci, "ACI0", 4) || daci < 0x40 ||
@@ -1735,8 +1697,8 @@ static int donor_npdm(Nca *n, uint8_t h[0xc00], Deltas *ds, const Donor *d, char
         PolicyLine pol[12];
         int np = stage_policy(old, (size_t)size, d->npdm, d->n, 0, d->name, pol, 12);
         bool keep_own = true;
-        for (int j2 = 0; j2 < np; j2++)
-            if (pol[j2].level == POLICY_BLOCKER || pol[j2].level == POLICY_WARNING) keep_own = false;
+        for (int k = 0; k < np; k++)
+            if (pol[k].level == POLICY_BLOCKER || pol[k].level == POLICY_WARNING) keep_own = false;
         const uint8_t *src_aci = keep_own ? old + aci : d->npdm + daci;
         uint32_t src_aci_size = keep_own ? aci_size : daci_size;
         uint8_t *aci_buf = malloc(src_aci_size ? (size_t)src_aci_size : 1);
@@ -1748,8 +1710,7 @@ static int donor_npdm(Nca *n, uint8_t h[0xc00], Deltas *ds, const Donor *d, char
             goto done;
         }
         memcpy(aci_buf, src_aci, src_aci_size);
-        if (!keep_own)
-            wr64(aci_buf + 0x10, rd64(h + 0x210) ? rd64(h + 0x210) : rd64(old + aci + 0x10));
+        if (!keep_own) wr64(aci_buf + 0x10, rd64(h + 0x210) ? rd64(h + 0x210) : rd64(old + aci + 0x10));
         uint32_t aci_new = aci_pack(aci_buf, src_aci_size, aci_packed, src_aci_size);
         free(aci_buf);
         if (!aci_new) {
@@ -1843,7 +1804,6 @@ static int donor_npdm(Nca *n, uint8_t h[0xc00], Deltas *ds, const Donor *d, char
             snprintf(err, errn, "The game's code section fails its own checksums.");
             goto done;
         }
-        // this block's bytes of the new NPDM
         uint64_t bstart = pfs_off + b * bs, lo = at > bstart ? at : bstart;
         uint64_t hi = at + new_size < bstart + pl ? at + new_size : bstart + pl;
         if (lo < hi) memcpy(piece + (lo - bstart), cur + (lo - at), (size_t)(hi - lo));
@@ -1903,10 +1863,6 @@ done:
     return r;
 }
 
-// Marks a program NCA's header for SeedSwap's plugin (sigcmd.h SIGCMD_CV_*): FS then hands Loader sig (0x100 or
-// 0x180 bytes) and hash in place of the header's own second signature and hash. The signature goes where FS
-// reads it: a 0x100-byte one in the second signature's place, a 0x180-byte one ending where that ends. The
-// first signature, which FS's patched check no longer needs, makes room for the mark.
 static void mark_header(uint8_t h[0xc00], const uint8_t *sig, uint32_t size, const uint8_t hash[32]) {
     uint32_t at = 0x200 - size;
     memmove(h + at, sig, size);
@@ -1922,30 +1878,25 @@ static int ph_write(void *placeholder, uint64_t off, const void *buf, size_t n) 
     return home_placeholder_write(placeholder, (int64_t)off, buf, n);
 }
 
-// A program's code info record and the plugin's header mark, then the header encrypted as FS reads it, into enc.
-// h is the header as installed. True when enc replaces the stored header (SeedSwap changed it, or it was in clear).
 static bool header_finish(Job *j, const Item *it, const Nca *n, uint8_t h[0xc00], bool changed, bool signed_by_donor,
                           uint8_t enc[0xc00]) {
     if (it->plain && h[0x205] == NCA_PROGRAM && j->info_count < MAX_CODEINFO) {
         CodeInfo *ci = &j->infos[j->info_count++];
         ci->program = rd64(h + 0x210);
         memset(ci->entry, 0, sizeof(ci->entry));
-        fsha256(h + 0x200, 0x200, ci->entry);   // the hash FS computes for the header as installed
+        fsha256(h + 0x200, 0x200, ci->entry);
         if (signed_by_donor)
-            memcpy(ci->entry + 0x20, j->donor.info, 0x1a4);   // the host's own code data, flag 1
+            memcpy(ci->entry + 0x20, j->donor.info, 0x1a4);
         else
             fsha256(h + 0x200, 0x200, ci->entry + 0x20 + 0x180);
     }
-    // What Loader checks the program with: the host's signature and header hash, or the dump's own header's
-    // when SeedSwap changed the header. FS hands Loader the installed header's own, so the header is marked
-    // when those differ (SeedSwap's plugin; the HEN of ouncebrew/kaihen#34 reads the code info file instead).
     if (h[0x205] == NCA_PROGRAM && (signed_by_donor || it->plain || changed)) {
         const uint8_t *sig = n->header + 0x100;
         uint32_t size = 0x100;
         uint8_t hash[32], now[32];
         if (signed_by_donor) {
             sig = j->donor.info;
-            for (int k = 0x100; k < 0x180; k++)   // a 3072-bit key's signature fills 0x180 bytes
+            for (int k = 0x100; k < 0x180; k++)
                 if (j->donor.info[k]) size = 0x180;
             memcpy(hash, j->donor.info + 0x180, 32);
         } else {
@@ -1964,8 +1915,6 @@ static bool header_finish(Job *j, const Item *it, const Nca *n, uint8_t h[0xc00]
     } else if (changed) {
         aes128_xts_encrypt(it->pkg->header_key, 0, h, enc, 0xc00);
         if (h[0x205] == NCA_PROGRAM && j->info_count < MAX_CODEINFO) {
-            // Loader checks the original header's second signature against the game's NPDM key, using the hash
-            // FS gives it. FS now hashes the changed header; the loader swaps in the original block.
             CodeInfo *ci = &j->infos[j->info_count++];
             ci->program = rd64(h + 0x210);
             uint8_t *e = ci->entry;
@@ -1979,13 +1928,6 @@ static bool header_finish(Job *j, const Item *it, const Nca *n, uint8_t h[0xc00]
     return changed;
 }
 
-// ---- Program NCAs made again (HOME_FILES_STUB, HOME_FILES_LIBRARY), in clear: the code section first (the
-// dump's ExeFS with SeedSwap's changes, or the library copy's code with the dump's main.npdm), then the RomFS
-// section: one small file (the game's files come from its library copy on the SD card through kaiHEN), or the
-// library copy's romfs.bin under a hash tree made while it is copied. The header keeps the dump's fields but
-// its sections, and Loader checks the program with the dump's own signature (code info record, header mark).
-
-// The files of a PFS0 image in memory (names and data point into it); -1 when it isn't one.
 static int pfs_files(const uint8_t *p, size_t n, StagePfsFile *out, int max) {
     if (n < 16 || memcmp(p, "PFS0", 4)) return -1;
     uint32_t count = rd32(p + 4), strs = rd32(p + 8);
@@ -2002,7 +1944,6 @@ static int pfs_files(const uint8_t *p, size_t n, StagePfsFile *out, int max) {
     return (int)count;
 }
 
-// The dump's ExeFS (a PFS0) as installed: decrypted, with SeedSwap's changes (deltas) in it.
 static uint8_t *code_pfs(Nca *n, const Deltas *ds, size_t *size, char *err, size_t errn) {
     NcaSection s = {0};
     uint64_t at = 0, len = 0;
@@ -2045,7 +1986,6 @@ static uint8_t *read_all(const char *path, size_t max, size_t *size) {
     return b;
 }
 
-// The code section's PFS0: the dump's files (stub), or the library copy's modules with the dump's main.npdm.
 static uint8_t *new_code(const Job *j, const uint8_t *dump, size_t dump_n, size_t *size, char *err, size_t errn) {
     StagePfsFile d[STAGE_MAX_FILES + 2], l[STAGE_MAX_FILES + 2], f[STAGE_MAX_FILES + 2];
     int dn = pfs_files(dump, dump_n, d, STAGE_MAX_FILES + 2), fn = 0;
@@ -2091,8 +2031,8 @@ static uint8_t *new_code(const Job *j, const uint8_t *dump, size_t dump_n, size_
 }
 
 typedef struct {
-    const uint8_t *mem;   // the image in memory, or
-    VfsFile *f;           // read from the card
+    const uint8_t *mem;
+    VfsFile *f;
 } RomfsSource;
 
 static bool program_rebuild(Job *j, int index, Nca *n, uint8_t h[0xc00], const Deltas *ds, bool signed_by_donor,
@@ -2135,7 +2075,7 @@ static bool program_rebuild(Job *j, int index, Nca *n, uint8_t h[0xc00], const D
     nupkg_tree(romfs, &tr);
     const uint64_t code_at = 0xc00, romfs_at = code_at + code_sec, total = romfs_at + tr.total;
     memcpy(h + 0x200, "NCA3", 4);
-    memset(h + 0x230, 0, 16);   // no rights ID: nothing is encrypted
+    memset(h + 0x230, 0, 16);
     memset(h + 0x240, 0, 0xc0);
     memset(h + 0x400, 0, 0x800);
     wr64(h + 0x208, total);
@@ -2171,7 +2111,6 @@ static bool program_rebuild(Job *j, int index, Nca *n, uint8_t h[0xc00], const D
     code = NULL;
     free(head);
     head = NULL;
-    // the files, block by block hashed into level 4 (the last block padded with zeros)
     for (uint64_t pos = 0; ok && pos < romfs;) {
         size_t k = romfs - pos < CHUNK ? (size_t)(romfs - pos) : CHUNK, got = 0;
         size_t kp = (k + NUPKG_IVFC_BLOCK - 1) / NUPKG_IVFC_BLOCK * NUPKG_IVFC_BLOCK;
@@ -2198,7 +2137,6 @@ static bool program_rebuild(Job *j, int index, Nca *n, uint8_t h[0xc00], const D
             ok = false;
         }
     }
-    // the levels above, each from the one below, then the top block's hash in the section's header
     for (int i = NUPKG_IVFC_LEVELS - 2; ok && i > 0; i--)
         for (uint64_t o = 0; o < tr.size[i]; o += NUPKG_IVFC_BLOCK)
             fsha256(lv[i] + o, NUPKG_IVFC_BLOCK, lv[i - 1] + o / NUPKG_IVFC_BLOCK * 32);
@@ -2271,6 +2209,7 @@ static bool install_item(Job *j, int index, ProgressFn cb, int64_t *done, bool *
     if (h[0x205] == NCA_CONTROL && !built) control = control_fix(&n, h, &ds, made_up_name);
     if (control || built) changed = 1;
     if (control & CONTROL_NO_BCAT) app_log("HOME: %s: control data says the game has no BCAT", n.e->name);
+    if (control & CONTROL_LANGS) app_log("HOME: %s: control data lists the languages %#x", n.e->name, g_languages);
     if (control & CONTROL_SAVE)
         app_log("HOME: %s: control data had no save sizes; account save 256 MiB, journal 128 MiB, temporary storage "
                 "128 MiB", n.e->name);
@@ -2304,7 +2243,6 @@ static bool install_item(Job *j, int index, ProgressFn cb, int64_t *done, bool *
         nca_close(&n);
         return false;
     }
-    // read (and changed) here, written into the placeholder by the writer thread meanwhile
     Wb *w = wb_start(ph_write, ph, home_last_error, CHUNK);
     bool ok = w != NULL;
     if (!ok) snprintf(err, errn, "Not enough memory.");
@@ -2346,7 +2284,7 @@ static bool install_item(Job *j, int index, ProgressFn cb, int64_t *done, bool *
                 ms ? (double)total / 1e3 / (double)ms : 0.0, wb_threaded(w) ? "written behind" : "written in one thread",
                 (double)wb_wait_ms(w) / 1000);
     }
-    wb_free(w);   // the writer is done with the placeholder after this
+    wb_free(w);
     free(built);
     deltas_free(&ds);
     nca_close(&n);
@@ -2358,17 +2296,11 @@ static bool install_item(Job *j, int index, ProgressFn cb, int64_t *done, bool *
     return ok;
 }
 
-// Bytes of extended data a packaged content list carries after its content (meta) infos: an update's patch
-// history, sized by its extended header (u32 at +0xc). 0 for other types.
 static size_t extended_data_size(const uint8_t *c) {
     uint16_t ext = rd16(c + 0xe);
     return c[0xc] == META_PATCH && ext >= 0x10 ? rd32(c + 0x20 + 0xc) : 0;
 }
 
-// ncm's content meta, laid out as ncm's own converter does: header, the extended header as packaged, the Meta
-// NCA's own info, the content infos (delta fragments left out: they are not installed), the content meta infos,
-// then the extended data. The extended data must be there: the extended header gives its size, and the database
-// entry is read by that size (an update without it failed with 2808-1226 "Unable to load data").
 static uint8_t *meta_blob(const Job *j, const Meta *m, size_t *size) {
     const uint8_t *c = m->cnmt;
     uint16_t ext = rd16(c + 0xe), records = rd16(c + 0x10), metas = rd16(c + 0x12);
@@ -2382,13 +2314,7 @@ static uint8_t *meta_blob(const Job *j, const Meta *m, size_t *size) {
     wr16(b, ext);
     wr16(b + 2, (uint16_t)(kept + 1));
     wr16(b + 4, metas);
-    b[6] = c[0x14];   // attributes
-    // [17.0.0+] the platform: 0 Nx, 1 Ounce (Switch 2). Switch 2 dumps rebuilt from snapshots say 0 here too; a
-    // Switch 2 title gets 1. Content attributes stay as dumped (Switch 2 containers 1, the meta NCA's own entry
-    // then too). A Switch 2 game dumped in the Switch 1 format keeps 0: ns compares the platform with what FS
-    // reports for the program (0 for attributes 0) and, as they differ, hands Loader the launch form that starts
-    // it (console 2026-11-28; with attributes 1 on every content Loader refused it, 2009-0004). Loader then opens
-    // the code with attributes 1, which the loader's NCA.Reader hook serves.
+    b[6] = c[0x14];
     bool s2 = (rd64(c) >> 56) == 0x04, s2_container = false;
     for (unsigned r = 0; r < records; r++) s2_container |= c[0x20 + ext + 0x38 * r + 0x20 + 0x15] != 0;
     b[7] = c[0xd] ? c[0xd] : s2 ? 1 : 0;
@@ -2399,12 +2325,12 @@ static uint8_t *meta_blob(const Job *j, const Meta *m, size_t *size) {
     wr32(info + 0x10, (uint32_t)mi->size);
     info[0x14] = (uint8_t)(mi->size >> 32);
     if (s2_container) info[0x15] = 1;
-    info += 0x18;   // type (meta) and id offset stay 0
+    info += 0x18;
     for (unsigned r = 0; r < records; r++) {
         const uint8_t *rec = c + 0x20 + ext + 0x38 * r;
         if (rec[0x36] == 6) continue;
         memcpy(info, rec + 0x20, 0x18);
-        for (int k = 0; k < j->item_count; k++)   // as installed: control data made again has another size
+        for (int k = 0; k < j->item_count; k++)
             if (!memcmp(j->items[k].id, rec + 0x20, 16)) {
                 wr32(info + 0x10, (uint32_t)j->items[k].size);
                 info[0x14] = (uint8_t)(j->items[k].size >> 32);
@@ -2416,8 +2342,6 @@ static uint8_t *meta_blob(const Job *j, const Meta *m, size_t *size) {
     return b;
 }
 
-// kaiHEN's code_verification.bin (klfs.h) for each folder the programs run from: the records of every program
-// in it, one after another.
 static bool write_codeinfos(const Job *j, char *err, size_t errn) {
     for (int p = 0; p < j->program_count; p++) {
         const uint64_t folder = j->programs[p] & ~0xfffull;
@@ -2441,7 +2365,7 @@ static bool write_codeinfos(const Job *j, char *err, size_t errn) {
     return true;
 }
 
-static bool g_adopted;   // every HOME entry of the old loader has its code_verification.bin
+static bool g_adopted;
 
 bool home_old_codeinfo_needed(void) { return !g_adopted; }
 
@@ -2453,7 +2377,7 @@ void home_adopt(void) {
     VfsEntry *e = NULL;
     int count = 0, installs = 0;
     if (vfs_list(VFS_SD, HOME_DIR, &e, &count)) {
-        g_adopted = vfs_stat(VFS_SD, HOME_DIR, NULL, NULL) != 0;   // no HOME entries at all
+        g_adopted = vfs_stat(VFS_SD, HOME_DIR, NULL, NULL) != 0;
         return;
     }
     for (int i = 0; i < count; i++) {
@@ -2463,7 +2387,6 @@ void home_adopt(void) {
         char *t = read_text(VFS_SD, path, 64 * 1024);
         if (!t) continue;
         installs++;
-        // the old loader's files: "SSCI", u8 2, u8 count, 2 zero bytes, then the same records
         uint8_t data[KLFS_VERIFICATION_MAX * CODEINFO_ENTRY];
         int records = 0;
         uint64_t first = 0;
@@ -2504,9 +2427,60 @@ void home_adopt(void) {
     }
 }
 
-// Opens the console's title storage and checks the title is free (or SeedSwap's own). 1 = SeedSwap's own install
-// is there, 0 = free, -1 = refused (err).
-static int check_free(const Job *j, char *err, size_t errn) {
+static bool job_base_only(Job *j, const char *base_path, const char *keys_path, char *err, size_t errn) {
+    HomeTarget t = j->t;
+    const uint8_t *icon = j->icon;
+    size_t icon_n = j->icon_n;
+    int n = j->console_n;
+    uint8_t (*c)[24] = malloc(24 * (size_t)(n + 1));
+    if (!c) {
+        snprintf(err, errn, "Not enough memory.");
+        return false;
+    }
+    memcpy(c, j->console, 24 * (size_t)n);
+    job_close(j);
+    bool ok = job_open(base_path, NULL, keys_path, j, err, errn) && job_target(j, &t, err, errn);
+    memcpy(j->console, c, 24 * (size_t)n);
+    j->console_n = n;
+    j->icon = icon;
+    j->icon_n = icon_n;
+    free(c);
+    return ok;
+}
+
+static bool console_plan(Job *j, const char *base_path, const char *keys_path, char *err, size_t errn) {
+    uint64_t app = j->info.app_id;
+    bool whole = j->t.files == HOME_FILES_DUMP && !j->t.stub_package, theirs = false;
+    uint32_t tv = 0;
+    for (int i = 0; i < j->console_n; i++)
+        if (j->console[i][12] == META_PATCH) {
+            theirs = true;
+            if (rd32(j->console[i] + 8) > tv) tv = rd32(j->console[i] + 8);
+        }
+    const Meta *mine = NULL;
+    for (int k = 0; k < j->meta_count; k++)
+        if (j->metas[k].key[12] == META_PATCH) mine = &j->metas[k];
+    if (theirs && whole && mine && mine->version <= tv) {
+        app_log("HOME: %016llx: the console's own update v%u kept, the dump's v%u left out", (unsigned long long)app,
+                tv, mine->version);
+        if (!job_base_only(j, base_path, keys_path, err, errn)) return false;
+        mine = NULL;
+    }
+    int kept = 0;
+    for (int i = 0; i < j->console_n; i++) {
+        uint8_t type = j->console[i][12];
+        j->keep[i] = type != META_APPLICATION && (type != META_PATCH || (whole && !mine));
+        kept += j->keep[i];
+    }
+    if (theirs && !(whole && !mine))
+        app_log("HOME: %016llx: the console's own update v%u stays installed but off the HOME entry while SeedSwap's "
+                "install is there", (unsigned long long)app, tv);
+    app_log("HOME: %016llx: %d of the console's own %d part%s stay on the HOME entry", (unsigned long long)app, kept,
+            j->console_n, j->console_n == 1 ? "" : "s");
+    return true;
+}
+
+static int check_free(Job *j, const char *base_path, const char *keys_path, char *err, size_t errn) {
     uint64_t app = j->info.app_id;
     int exists = home_record_exists(app);
     if (exists < 0) {
@@ -2514,11 +2488,36 @@ static int check_free(const Job *j, char *err, size_t errn) {
         return -1;
     }
     bool ours = home_is_ours(app);
-    if (exists && !ours) {
-        snprintf(err, errn, "This game (%016llx) is already installed on the console. SeedSwap leaves it alone.",
-                 (unsigned long long)app);
-        return -1;
+    j->console_n = 0;
+    if (ours) {
+        char path[96];
+        ini_path(app, path, sizeof(path));
+        char *t = read_text(VFS_SD, path, 64 * 1024);
+        int n = 0;
+        uint8_t *c = t ? ini_records(t, "console=", &n) : NULL;
+        if (c && n) {
+            j->console_n = n < MAX_CONSOLE ? n : MAX_CONSOLE;
+            memcpy(j->console, c, 24 * (size_t)j->console_n);
+        }
+        free(c);
+        free(t);
+    } else if (exists) {
+        int n = 0;
+        if (home_record_list(app, j->console, MAX_CONSOLE, &n)) {
+            snprintf(err, errn, "This game (%016llx) is already on the console, and its HOME entry can't be read (%s).",
+                     (unsigned long long)app, home_last_error());
+            return -1;
+        }
+        j->console_n = n;
+        for (int i = 0; i < n; i++)
+            if (j->console[i][12] == META_APPLICATION &&
+                (j->console[i][16] == STORAGE_NAND || j->console[i][16] == STORAGE_SD)) {
+                snprintf(err, errn, "This game (%016llx) is already installed on the console. SeedSwap leaves it alone.",
+                         (unsigned long long)app);
+                return -1;
+            }
     }
+    if (j->console_n && !console_plan(j, base_path, keys_path, err, errn)) return -1;
     if (!ours)
         for (int i = 0; i < j->item_count; i++)
             if (home_content_has(j->items[i].id)) {
@@ -2529,8 +2528,6 @@ static int check_free(const Job *j, char *err, size_t errn) {
     return ours ? 1 : 0;
 }
 
-// The install's place and what its Program NCAs hold; with HOME_FILES_STUB or _LIBRARY their sizes as they will
-// be made (the dump's code section stands in for the code), for the room check and the progress.
 static bool job_target(Job *j, const HomeTarget *t, char *err, size_t errn) {
     j->t = *t;
     j->info.where = t->where;
@@ -2581,11 +2578,10 @@ bool home_check(const char *base_path, const char *update_path, const char *keys
         home_where_ready(where, &unused, err, errn);
         ok = false;
     } else if (ok) {
-        ok = check_free(j, err, errn) >= 0;
+        ok = check_free(j, base_path, keys_path, err, errn) >= 0;
         room = home_free_space();
         home_close();
     }
-    // SeedSwap's own install there, about to be replaced, frees its room
     char path[96];
     ini_path(j->info.app_id, path, sizeof(path));
     char *old = ok ? read_text(VFS_SD, path, 64 * 1024) : NULL;
@@ -2608,6 +2604,7 @@ bool home_check(const char *base_path, const char *update_path, const char *keys
 bool home_install(const char *base_path, const char *update_path, const char *keys_path, const HomeTarget *t,
                   const uint8_t *icon, size_t icon_n, ProgressFn cb, HomeInstall *out, char *err, size_t errn) {
     HomeWhere where = t->where;
+    g_store_languages = t->store_languages;
     if (!home_check(base_path, update_path, keys_path, t, NULL, err, errn)) return false;
     if (plat_signature_patches() != 1) {
         int rc = plat_signature_patches_set(true);
@@ -2634,9 +2631,9 @@ bool home_install(const char *base_path, const char *update_path, const char *ke
     char path[96], e2[300];
     ini_path(app, path, sizeof(path));
     if (!open_where(where, err, errn)) goto done;
-    int state = check_free(j, err, errn);
+    int state = check_free(j, base_path, keys_path, err, errn);
     if (state < 0) goto close;
-    if (state == 1) {   // SeedSwap's own earlier install: replaced, also when it is in the other storage
+    if (state == 1) {
         char *old = read_text(VFS_SD, path, 64 * 1024);
         HomeWhere at = old ? where_of(old) : where;
         bool gone = old && (at == where || open_where(at, e2, sizeof(e2))) && undo(app, old, true, e2, sizeof(e2));
@@ -2648,7 +2645,6 @@ bool home_install(const char *base_path, const char *update_path, const char *ke
         }
         if (at != where) app_log("HOME: the earlier install %s removed", home_where_name(at));
     }
-    // the list first, so an install that stops part way (power, crash) can still be removed
     if (!write_ini(j, false)) {
         snprintf(err, errn, "%s cannot be written (%s).", path, vfs_last_error());
         goto close;
@@ -2673,7 +2669,19 @@ bool home_install(const char *base_path, const char *update_path, const char *ke
         }
         memcpy(keys[i], j->metas[i].key, 16);
     }
-    if (home_record_push(app, (const uint8_t (*)[16])keys, j->meta_count)) {
+    int nb = 0;
+    uint8_t (*beside)[24] = j->console_n ? malloc(24 * (size_t)j->console_n) : NULL;
+    for (int i = 0; beside && i < j->console_n; i++)
+        if (j->keep[i]) memcpy(beside[nb++], j->console[i], 24);
+    if (j->console_n && (!beside || (home_record_exists(app) == 1 && home_record_delete(app)) ||
+                         home_record_push_with(app, (const uint8_t (*)[16])keys, j->meta_count,
+                                               (const uint8_t (*)[24])beside, nb))) {
+        snprintf(err, errn, "The HOME entry could not be added (%s).", beside ? home_last_error() : "no memory");
+        free(beside);
+        goto close;
+    }
+    free(beside);
+    if (!j->console_n && home_record_push(app, (const uint8_t (*)[16])keys, j->meta_count)) {
         snprintf(err, errn, "The HOME entry could not be added (%s).", home_last_error());
         goto close;
     }
@@ -2700,8 +2708,6 @@ done:
     return ok;
 }
 
-// ---- another icon for a game on HOME
-
 typedef struct {
     const uint8_t *p;
     size_t n;
@@ -2714,7 +2720,6 @@ static int mem_read(void *user, uint64_t off, void *buf, size_t n) {
     return 0;
 }
 
-// A content written into a placeholder, then registered in place of the one with its ID.
 static bool content_replace(const uint8_t id[16], const uint8_t *data, size_t n, char *err, size_t errn) {
     uint8_t ph[16];
     if (home_placeholder_create(id, ph, (int64_t)n)) {
@@ -2735,8 +2740,6 @@ static bool content_replace(const uint8_t id[16], const uint8_t *data, size_t n,
     return true;
 }
 
-// One control content of the game: made again with icon, or (icon NULL) the kept one put back. 1 = replaced (*size:
-// its new size), 0 = nothing to change, -1 = err.
 static int control_set(uint64_t app, const uint8_t id[16], const char *keys, const uint8_t *icon, size_t icon_n,
                        uint64_t *size_out, char *err, size_t errn) {
     char path[SS_PATH_MAX + 80], dir[SS_PATH_MAX + 32], name[48], e2[300];
@@ -2750,7 +2753,6 @@ static int control_set(uint64_t app, const uint8_t id[16], const char *keys, con
         snprintf(err, errn, "The game's control data can't be read (%s).", size > 0 ? "too large" : home_last_error());
         return -1;
     }
-    // the installed content as a dump of one NCA, so pkg.c opens it
     StagePfsFile f = {name, NULL, (size_t)size};
     size_t hs = stage_pfs0_header(&f, 1, NULL);
     uint8_t *b = malloc(hs + (size_t)size), *data = NULL;
@@ -2779,7 +2781,6 @@ static int control_set(uint64_t app, const uint8_t id[16], const char *keys, con
         goto done;
     }
     NcaSection s;
-    // a Switch 1 game's control data in clear with nothing kept: SeedSwap 1.4.0 put an icon in and kept no other
     bool clear = nca_section(&n, 0, 0, &s) && s.encryption == 1;
     bool lost = !have && clear && (rd64(n.header + 0x210) >> 56) != 0x04;
     if (!icon) {
@@ -2833,6 +2834,7 @@ done:
 }
 
 int home_set_icon(uint64_t app, const char *keys_path, const uint8_t *icon, size_t icon_n, char *err, size_t errn) {
+    g_store_languages = 0;
     char path[96];
     ini_path(app, path, sizeof(path));
     char *t = read_text(VFS_SD, path, 64 * 1024);
@@ -2862,7 +2864,6 @@ int home_set_icon(uint64_t app, const char *keys_path, const uint8_t *icon, size
         return -1;
     }
     if (!open_where(where, err, errn)) goto out;
-    // each control content of the game's content lists, once
     for (int k = 0; k < kc && !failed; k++) {
         size_t mn = 0;
         if (home_meta_get(keys[k], m, META_MAX, &mn) || mn < 8) {
@@ -2883,7 +2884,6 @@ int home_set_icon(uint64_t app, const char *keys_path, const uint8_t *icon, size
             ic += !failed;
         }
     }
-    // the new sizes in every content list that names them, also for the ones done before a failure
     for (int k = 0; changed && k < kc; k++) {
         size_t mn = 0;
         if (home_meta_get(keys[k], m, META_MAX, &mn) || mn < 8) {
@@ -2920,12 +2920,6 @@ out:
     return r;
 }
 
-// ---- DLC for a game on HOME
-// A game installed whole runs its own code, which finds DLC through the console: each dump's add-on content lists
-// for the game go into the game's storage with their NCAs (title keys into the key area, as for the game), and the
-// HOME entry is pushed again with every content list. The ini lists them, so Remove and Add again take them off.
-
-// The "key=" lines of an ini, 16 bytes each, malloc'd.
 static uint8_t *ini_keys(const char *t, int *n) {
     int cap = 0;
     for (const char *l = t; l && *l; l = strchr(l, '\n') ? strchr(l, '\n') + 1 : NULL) cap += !strncmp(l, "key=", 4);
@@ -2950,15 +2944,19 @@ bool home_dlc_has(uint64_t app, uint64_t dlc) {
     uint8_t *k = t ? ini_keys(t, &n) : NULL;
     bool has = k && key_listed(k, n, dlc, META_AOC);
     free(k);
+    int nb = 0;
+    uint8_t *b = t ? ini_records(t, "beside=", &nb) : NULL;
+    for (int i = 0; b && i < nb && !has; i++) has = rd64(b + 24 * i) == dlc && b[24 * i + 12] == META_AOC;
+    free(b);
     free(t);
     return has;
 }
 
 typedef struct {
-    uint8_t *keys, *ids;   // content lists and NCAs to install, 16 bytes each
+    uint8_t *keys, *ids;
     int nkeys, nids;
     int64_t bytes;
-    char *installed;       // per content list: written (the install pass)
+    char *installed;
 } DlcPlan;
 
 static bool grow16(uint8_t **a, int n) {
@@ -2973,7 +2971,6 @@ static void job_clear(Job *j) {
     j->meta_count = j->item_count = j->info_count = 0;
 }
 
-// One add-on content list of a dump (in j's pkg) into the plan: its key, NCAs and size.
 static bool dlc_plan_add(Job *j, const char *dump, const uint8_t key[16], DlcPlan *p, char *err, size_t errn) {
     for (int i = 0; i < j->item_count; i++) {
         if (home_content_has(j->items[i].id)) {
@@ -2996,9 +2993,6 @@ static bool dlc_plan_add(Job *j, const char *dump, const uint8_t key[16], DlcPla
     return true;
 }
 
-// Each dump's add-on content lists for app (at version game) that aren't listed yet. install false: their keys,
-// NCAs and size into p (one version of each DLC; the storage open, to find NCAs another install has; those for a
-// newer game counted in info); true: those in p written to the open storage.
 static bool dlc_pass(uint64_t app, uint32_t game, const char *const *paths, int npaths, const char *keys,
                      const uint8_t *listed, int nlisted, bool install, DlcPlan *p, HomeDlcInfo *info, ProgressFn cb,
                      int64_t *done, bool *stopped, char *err, size_t errn) {
@@ -3091,14 +3085,22 @@ int home_dlc_add(uint64_t app, const char *const *paths, int npaths, const char 
     }
     keys = keys_read(keys_path);
     int nl = 0, r = -1;
-    uint8_t *listed = ini_keys(t, &nl), *all = NULL;
+    uint8_t *listed = ini_keys(t, &nl), *all = NULL, *skip = NULL;
+    int nb = 0, ns = 0;
+    uint8_t *b = ini_records(t, "beside=", &nb);
+    if (listed && b && (skip = malloc(16 * (size_t)(nl + nb + 1)))) {
+        memcpy(skip, listed, 16 * (size_t)nl);
+        for (int i = 0; i < nb; i++) memcpy(skip + 16 * (nl + i), b + 24 * i, 16);
+        ns = nl + nb;
+    }
+    free(b);
     DlcPlan p = {0};
     bool stopped = false, wrote = false, pushed = false;
     int64_t done = 0;
     if (!keys) snprintf(err, errn, "prod.keys is needed for DLC (SD:/switch/prod.keys).");
-    else if (!listed) snprintf(err, errn, "Not enough memory.");
+    else if (!listed || !skip) snprintf(err, errn, "Not enough memory.");
     if (err[0] || !open_where(in.where, err, errn)) goto out;
-    if (!dlc_pass(app, in.version, paths, npaths, keys, listed, nl, false, &p, info, NULL, NULL, NULL, err, errn))
+    if (!dlc_pass(app, in.version, paths, npaths, keys, skip, ns, false, &p, info, NULL, NULL, NULL, err, errn))
         goto close;
     info->bytes = p.bytes;
     int64_t room = home_free_space();
@@ -3124,7 +3126,6 @@ int home_dlc_add(uint64_t app, const char *const *paths, int npaths, const char 
         snprintf(err, errn, "Not enough memory.");
         goto close;
     }
-    // the list first, so DLC that stops part way can still be removed
     size_t cap = strlen(t) + 48 * (size_t)(p.nkeys + p.nids) + 64;
     if (!(nt = malloc(cap))) {
         snprintf(err, errn, "Not enough memory.");
@@ -3150,14 +3151,13 @@ int home_dlc_add(uint64_t app, const char *const *paths, int npaths, const char 
     wrote = true;
     app_log("HOME: %016llx: adding %d DLC %s, %d files, %lld bytes", (unsigned long long)app, p.nkeys,
             home_where_name(in.where), p.nids, (long long)p.bytes);
-    if (!dlc_pass(app, in.version, paths, npaths, keys, listed, nl, true, &p, info, cb, &done, &stopped, err, errn))
+    if (!dlc_pass(app, in.version, paths, npaths, keys, skip, ns, true, &p, info, cb, &done, &stopped, err, errn))
         goto close;
     if (cb && !cb(1.0f, "Adding the DLC to HOME")) {
         stopped = true;
         snprintf(err, errn, "Stopped.");
         goto close;
     }
-    // ns takes a record whole: the old one off, then one with every content list
     if (!(all = malloc(16 * (size_t)(nl + p.nkeys)))) {
         snprintf(err, errn, "Not enough memory.");
         goto close;
@@ -3169,7 +3169,7 @@ int home_dlc_add(uint64_t app, const char *const *paths, int npaths, const char 
         goto close;
     }
     pushed = true;
-    if (home_record_push(app, (const uint8_t (*)[16])all, nl + p.nkeys)) {
+    if (push_entry(app, all, nl + p.nkeys, t)) {
         snprintf(err, errn, "The HOME entry could not be updated (%s).", home_last_error());
         goto close;
     }
@@ -3177,13 +3177,13 @@ int home_dlc_add(uint64_t app, const char *const *paths, int npaths, const char 
     app_log("HOME: %016llx: %d DLC added", (unsigned long long)app, p.nkeys);
     r = p.nkeys;
 close:
-    if (r < 0 && wrote) {   // the new NCAs and content lists off again, the list as it was
+    if (r < 0 && wrote) {
         bool gone = true;
         for (int i = 0; i < p.nkeys; i++)
             if (home_meta_remove(p.keys + 16 * i)) app_log("HOME: DLC content list not removed (%s)", home_last_error());
         for (int i = 0; i < p.nids; i++)
             if (home_content_has(p.ids + 16 * i) && home_content_delete(p.ids + 16 * i)) gone = false;
-        if (pushed && home_record_push(app, (const uint8_t (*)[16])listed, nl))
+        if (pushed && push_entry(app, listed, nl, t))
             app_log("ERROR HOME: %016llx: its HOME entry could not be put back (%s)", (unsigned long long)app,
                     home_last_error());
         if (gone) write_text(VFS_SD, path, t);
@@ -3197,6 +3197,7 @@ out:
     free(keys);
     free(all);
     free(listed);
+    free(skip);
     free(p.keys);
     free(p.ids);
     free(p.installed);
@@ -3205,10 +3206,8 @@ out:
     return r;
 }
 
-// ---- the console's version list
-
 #define VL_MAX 0x10000u
-#define VL_MAGIC 0x31454c56u   // "VLE1", the backup format of version-list-editor.nro
+#define VL_MAGIC 0x31454c56u
 
 static void vl_path(char *out, size_t n, const char *name) { snprintf(out, n, "%s/version-list/%s", SS_CONFIG, name); }
 
@@ -3345,9 +3344,9 @@ bool home_repair_record(uint64_t app, char *err, size_t errn) {
     }
     int nl = 0;
     uint8_t *listed = ini_keys(t, &nl);
-    free(t);
     if (!listed || !nl) {
         free(listed);
+        free(t);
         snprintf(err, errn, "No content list keys recorded for %016llx.", (unsigned long long)app);
         return false;
     }
@@ -3356,7 +3355,7 @@ bool home_repair_record(uint64_t app, char *err, size_t errn) {
         if (home_record_exists(app) == 1 && home_record_delete(app)) {
             snprintf(err, errn, "The old HOME entry could not be removed (%s).", home_last_error());
             ok = false;
-        } else if (home_record_push(app, (const uint8_t (*)[16])listed, nl)) {
+        } else if (push_entry(app, listed, nl, t)) {
             snprintf(err, errn, "The HOME entry could not be added again (%s).", home_last_error());
             ok = false;
         } else {
@@ -3366,6 +3365,7 @@ bool home_repair_record(uint64_t app, char *err, size_t errn) {
         }
         home_close();
     }
+    free(t);
     free(listed);
     return ok;
 }

@@ -14,14 +14,13 @@
 #include "stage.h"
 #include "titleinfo.h"
 
-#define PFS_BLOCK 0x10000u    // hash block of a PFS0 section
+#define PFS_BLOCK 0x10000u
 #define IVFC_BLOCK NUPKG_IVFC_BLOCK
 #define IVFC_LEVELS NUPKG_IVFC_LEVELS
 #define SDK_VERSION 0x000c1100u
 #define CHUNK (4u << 20)
 #define NONE 0xffffffffu
 
-// a plain dark tile, 256x256 (made with PIL; no game artwork)
 static const uint8_t ICON[] = {
     0xff,0xd8,0xff,0xe0,0x00,0x10,0x4a,0x46,0x49,0x46,0x00,0x01,0x01,0x00,0x00,0x01,0x00,0x01,0x00,0x00,
     0xff,0xdb,0x00,0x43,0x00,0x0a,0x07,0x07,0x08,0x07,0x06,0x0a,0x08,0x08,0x08,0x0b,0x0a,0x0a,0x0b,0x0e,
@@ -142,9 +141,9 @@ static int vfs_cb(void *user, uint64_t off, void *buf, size_t n) {
 
 typedef struct {
     uint8_t fs[0x200];
-    uint8_t *head;         // the hash table and the gap up to the body, or a whole RomFS section
+    uint8_t *head;
     size_t head_size;
-    const uint8_t *body;   // not owned
+    const uint8_t *body;
     size_t body_size;
     uint64_t size;
 } Section;
@@ -155,7 +154,7 @@ typedef struct {
     int count;
     uint64_t size;
     uint8_t sha[32];
-    char name[48];         // "<content id>.nca"
+    char name[48];
 } StubNca;
 
 bool nupkg_pfs_head(const uint8_t *pfs, size_t size, uint8_t fs[0x200], uint8_t **head, size_t *head_size,
@@ -167,9 +166,9 @@ bool nupkg_pfs_head(const uint8_t *pfs, size_t size, uint8_t fs[0x200], uint8_t 
         fsha256(pfs + b * PFS_BLOCK, size - b * PFS_BLOCK < PFS_BLOCK ? size - b * PFS_BLOCK : PFS_BLOCK, t + 32 * b);
     memset(fs, 0, 0x200);
     fs[0] = 2;
-    fs[2] = 1;   // PFS0
-    fs[3] = 2;   // SHA-256 block table
-    fs[4] = 1;   // not encrypted
+    fs[2] = 1;
+    fs[3] = 2;
+    fs[4] = 1;
     fsha256(t, table, fs + 8);
     wr32(fs + 0x28, PFS_BLOCK);
     wr32(fs + 0x2c, 2);
@@ -196,7 +195,7 @@ void nupkg_tree(uint64_t size, NupkgTree *t) {
 void nupkg_tree_fs(const NupkgTree *t, const uint8_t master[32], uint8_t fs[0x200]) {
     memset(fs, 0, 0x200);
     fs[0] = 2;
-    fs[3] = 3;   // hash tree
+    fs[3] = 3;
     fs[4] = 1;
     memcpy(fs + 8, "IVFC", 4);
     wr32(fs + 0xc, 0x20000);
@@ -210,7 +209,6 @@ void nupkg_tree_fs(const NupkgTree *t, const uint8_t master[32], uint8_t fs[0x20
     memcpy(fs + 0xc8, master, 32);
 }
 
-// A PFS0 section with its SHA-256 block table in front (the last block hashed as long as it is).
 static bool pfs_section(StubNca *n, const uint8_t *pfs, size_t size) {
     Section *s = &n->s[n->count];
     if (!nupkg_pfs_head(pfs, size, s->fs, &s->head, &s->head_size, &s->size)) return false;
@@ -220,7 +218,6 @@ static bool pfs_section(StubNca *n, const uint8_t *pfs, size_t size) {
     return true;
 }
 
-// A RomFS section: the image under its hash tree (six levels, blocks hashed padded with zeros).
 static bool ivfc_section(StubNca *n, const uint8_t *img, size_t size) {
     Section *s = &n->s[n->count];
     NupkgTree t;
@@ -260,7 +257,6 @@ static bool sha_sink(void *ctx, const void *data, size_t n) {
     return true;
 }
 
-// The header over the sections, in clear, with the fields NSP Box gives it; then the file's SHA-256 and name.
 static void nca_finish(StubNca *n, uint8_t type, uint64_t id) {
     uint8_t *h = n->header;
     uint64_t at = sizeof(n->header);
@@ -291,7 +287,6 @@ static void nca_free(StubNca *n) {
     for (int i = 0; i < n->count; i++) free(n->s[i].head);
 }
 
-// A RomFS image of a few files in its root folder: the tables, then the data.
 uint8_t *nupkg_small_romfs(const StagePfsFile *f, int n, size_t *size) {
     uint32_t hd = nup_hash_count(1), hf = nup_hash_count((uint32_t)n);
     uint64_t fmeta = 0, data = 0;
@@ -308,7 +303,7 @@ uint8_t *nupkg_small_romfs(const StagePfsFile *f, int n, size_t *size) {
     memset(img + dh_at, 0xff, 4 * hd);
     memset(img + fh_at, 0xff, 4 * hf);
     wr32(img + dh_at + 4 * (nup_name_hash(0, NULL, 0) % hd), 0);
-    uint8_t *root = img + dm_at;   // parent, next folder, first folder, first file, next in its bucket, name length
+    uint8_t *root = img + dm_at;
     wr32(root + 4, NONE);
     wr32(root + 8, NONE);
     wr32(root + 12, n ? 0 : NONE);
@@ -426,7 +421,7 @@ static bool write_titles(uint8_t *nacp, PkgNacpTitle *titles, bool packed) {
 }
 
 static void make_nacp(uint8_t *nacp, uint32_t languages, uint64_t id, const char *display_version) {
-    nacp[0x3025] = 1;              // asks for a user at start
+    nacp[0x3025] = 1;
     wr32(nacp + NACP_LANGUAGES, languages);
     wr64(nacp + 0x3038, id);
     snprintf((char *)nacp + 0x3060, 0x10, "%s", display_version);
@@ -573,7 +568,7 @@ static bool file_sink(void *ctx, const void *data, size_t n) {
 
 bool nupkg_build(const char *nup_path, const NupHomeStyle *style, char *out_path, size_t outn,
                  ProgressFn cb, char *err, size_t errn) {
-    StubNca nca[3];   // program, control, meta
+    StubNca nca[3];
     memset(nca, 0, sizeof(nca));
     StageExefs x;
     memset(&x, 0, sizeof(x));
@@ -618,7 +613,6 @@ bool nupkg_build(const char *nup_path, const NupHomeStyle *style, char *out_path
     if (!control || !ivfc_section(&nca[1], control, control_size)) goto done;
     nca_finish(&nca[1], NCA_CONTROL, id);
 
-    // the content list: an application at the newest version, its program and control data
     uint8_t cnmt[0x20 + 0x10 + 2 * 0x38 + 0x20] = {0};
     wr64(cnmt, id);
     wr32(cnmt + 8, version);
@@ -644,7 +638,6 @@ bool nupkg_build(const char *nup_path, const NupHomeStyle *style, char *out_path
     if (!pfs_section(&nca[2], meta, mh + sizeof(cnmt))) goto done;
     nca_finish(&nca[2], NCA_META, id);
 
-    // the package: the three files, each named by its content ID
     StagePfsFile pf[3];
     for (int i = 0; i < 3; i++) pf[i] = (StagePfsFile){nca[i].name, (const uint8_t *)&nca[i], (size_t)nca[i].size};
     size_t ph = stage_pfs0_header(pf, 3, NULL);

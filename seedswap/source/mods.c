@@ -54,7 +54,6 @@ static bool unhex(const char *s, uint8_t *out, size_t n) {
     return true;
 }
 
-// A build ID from hex text of 1 to 32 bytes, zero-padded as Atmosphere and the ns2jb-modloader compare them.
 static bool build_id(const char *s, size_t n, uint8_t out[32]) {
     if (!n || n % 2 || n > 64) return false;
     memset(out, 0, 32);
@@ -149,7 +148,6 @@ static bool ini_write(const char *game_dir, const char *text) {
     return write_text(VFS_SD, p, text);
 }
 
-// "a/b/c" lists (mod folder names can't hold a slash)
 static bool in_list(const char *list, const char *name) {
     size_t n = strlen(name);
     for (const char *p = list; p && *p;) {
@@ -161,7 +159,6 @@ static bool in_list(const char *list, const char *name) {
     return false;
 }
 
-// the fingerprint an applied mod was built with ("name:fp/name:fp"), 0 when it isn't listed
 static bool applied_fp(const char *list, const char *name, uint32_t *fp) {
     size_t n = strlen(name);
     for (const char *p = list; p && *p;) {
@@ -185,12 +182,11 @@ static int applied_count(const char *list) {
     return n;
 }
 
-// ---- the files of a mod
 typedef struct {
-    char *rel;     // RomFS path ("/a/b"), module name, or the patch's path in the mod
-    char *src;     // the file on the SD card
+    char *rel;
+    char *src;
     uint64_t size;
-    int order;     // mods later in order win
+    int order;
 } ModFile;
 
 typedef struct {
@@ -240,7 +236,6 @@ static bool junk(const char *name) {
 
 typedef bool (*WalkFn)(void *ctx, const char *rel, const char *src, int64_t size);
 
-// Every file under dir, depth-first in name order, with its path relative to dir ("/a/b").
 static bool walk(const char *dir, const char *rel, int depth, WalkFn fn, void *ctx, bool *too_long) {
     VfsEntry *e = NULL;
     int n = 0;
@@ -283,7 +278,6 @@ static bool is_patch(const char *name) {
     return !strcasecmp(e, ".ips") || !strcasecmp(e, ".ips32") || !strcasecmp(e, ".pchtxt");
 }
 
-// A pchtxt next to a binary patch of the same name is only its source (as the ns2jb-modloader reads it).
 static bool pchtxt_shadowed(const char *src) {
     char p[PATH_LEN];
     size_t n = strlen(src);
@@ -302,7 +296,7 @@ typedef struct {
     int order;
     ModInfo *info;
     uint32_t fp;
-    char other[64];   // the first exefs file that is none of these
+    char other[64];
 } Collect;
 
 static void fp_add(uint32_t *fp, const char *section, const char *rel, int64_t size) {
@@ -372,8 +366,6 @@ static bool has_parts(const char *dir) {
     return false;
 }
 
-// The folder in a mod that holds romfs/, exefs/ or exefs_patches/: the mod itself, or the title's folder in
-// an atmosphere/contents/ or contents/ tree inside it.
 static bool find_root(const char *mod, uint64_t tid, char *out, size_t n) {
     static const char *const WRAP[] = {"", "/atmosphere/contents/%016llx", "/atmosphere/contents/%016llX",
                                        "/contents/%016llx", "/contents/%016llX", "/%016llx", "/%016llX"};
@@ -386,7 +378,6 @@ static bool find_root(const char *mod, uint64_t tid, char *out, size_t n) {
     return false;
 }
 
-// Reads one mod: its counts and fingerprint, and (when lists are given) its files.
 static void read_mod(const char *mod_dir, uint64_t tid, ModInfo *m, int order, FileList *romfs, FileList *modules,
                      FileList *stubs, FileList *patches) {
     Collect c = {romfs, modules, stubs, patches, order, m, 2166136261u, ""};
@@ -402,7 +393,6 @@ static void read_mod(const char *mod_dir, uint64_t tid, ModInfo *m, int order, F
         snprintf(p, sizeof(p), "%s/exefs_patches", m->root);
         if (exists(p, true, NULL)) walk(p, "", 0, on_patch, &c, &too_long);
     } else snprintf(m->root, sizeof(m->root), "%s", mod_dir);
-    // Atmosphere's patch folders for every game, as mods are zipped: the build ID picks the module
     static const char *const GLOBAL[] = {"/exefs_patches", "/atmosphere/exefs_patches", "/contents/exefs_patches",
                                          "/atmosphere/contents/exefs_patches"};
     for (size_t i = 0; i < sizeof(GLOBAL) / sizeof(*GLOBAL); i++) {
@@ -501,7 +491,6 @@ bool mods_built_in(const char *game_dir) {
     return b;
 }
 
-// ---- RomFS: the tables with room for new records
 typedef struct {
     uint64_t h[10];
     uint8_t *dh, *dm, *fh, *fm;
@@ -576,7 +565,6 @@ static bool good_name(const char *s, size_t n) {
     return n && n <= NAME_MAX_LEN && !(n == 1 && s[0] == '.') && !(n == 2 && s[0] == '.' && s[1] == '.');
 }
 
-// The directory record for path ("" or "/a/b"), made with its missing parents. -1 when a file is in the way.
 static int64_t make_dir(Tables *t, const char *path, int *made, char *err, size_t errn) {
     uint32_t at = 0;
     while (*path == '/') path++;
@@ -626,7 +614,7 @@ typedef struct {
     uint64_t data_at, tables_at, new_size;
     uint8_t *tables;
     size_t tables_size;
-    uint64_t *offset;        // each entry's place in the image
+    uint64_t *offset;
     int replaced, added, dirs;
 } ModPlan;
 
@@ -636,8 +624,6 @@ static void plan_free(ModPlan *p) {
     memset(p, 0, sizeof(*p));
 }
 
-// Points the copied tables of an image (header) at the entries' data, appended from append_at: a file the game
-// has gets its offset and size changed, a new one (and its folders) new records linked into the hash chains.
 static bool romfs_mod_plan(VfsFile *f, const uint8_t header[0x50], uint64_t append_at, const ModFile *e, int n,
                            ModPlan *p, char *err, size_t errn) {
     memset(p, 0, sizeof(*p));
@@ -741,7 +727,6 @@ done:
     return ok;
 }
 
-// Looks a file up through tables read from the image (for the read-back): its offset in the image and size.
 static bool romfs_lookup(const Tables *t, const char *path, uint64_t *offset, uint64_t *size) {
     bool ok = false;
     uint32_t at = 0;
@@ -768,7 +753,6 @@ static bool romfs_lookup(const Tables *t, const char *path, uint64_t *offset, ui
     return ok;
 }
 
-// ---- IPS, IPS32 and pchtxt
 static bool ips_push(IpsPatch *p, uint32_t offset, uint32_t size, const uint8_t *data, uint8_t fill) {
     if (p->count == p->cap) {
         int cap = p->cap ? p->cap * 2 : 64;
@@ -844,7 +828,6 @@ bad:
     return false;
 }
 
-// Strips a // or # comment outside quotes, and the spaces around the line.
 static size_t pch_strip(const char *line, size_t n, const char **start) {
     char quote = 0;
     size_t end = n;
@@ -874,7 +857,6 @@ static bool pch_word(const char *s, size_t n, const char *word) {
     return true;
 }
 
-// The bytes of a quoted pchtxt string (with the NUL IPSwitch adds) into buf; -1 when it is malformed.
 static long pch_string(const char *s, size_t n, uint8_t *buf, size_t cap) {
     char quote = s[0];
     size_t o = 0, i = 1;
@@ -1051,16 +1033,12 @@ bool pchtxt_parse(const char *text, size_t n, IpsPatch *out, char *err, size_t e
         snprintf(err, errn, "it has no @nsobid line");
         goto bad;
     }
-    // the records point into store, which no longer moves
     return true;
 bad:
     ips_free(out);
     return false;
 }
 
-// Writes a patch's records into a loaded module, as Atmosphere patches the mapped module: offsets count the NSO
-// header, a segment reaches to the next one (the last into .bss), and a write past a segment's end grows it.
-// *mask gets the segments changed, *grown those that grew.
 static bool ips_apply(NsoImage *nso, const IpsPatch *p, unsigned *mask, unsigned *grown, char *err, size_t errn) {
     for (int i = 0; i < p->count; i++) {
         const IpsRecord *r = &p->rec[i];
@@ -1092,17 +1070,15 @@ static bool ips_apply(NsoImage *nso, const IpsPatch *p, unsigned *mask, unsigned
     return true;
 }
 
-// ---- ExeFS images
 typedef struct {
     char name[64];
     const uint8_t *data;
     size_t size;
-    uint8_t *own;     // data, when it isn't part of the image read
+    uint8_t *own;
 } PfsFile;
 
 static int cmp_pfs(const void *a, const void *b) { return strcmp(((const PfsFile *)a)->name, ((const PfsFile *)b)->name); }
 
-// A PFS0 of the files, sorted by name, padded with zeros to at least min_size (and to stage_image_size).
 static bool pfs0_write(PfsFile *files, int n, size_t min_size, uint8_t **out, size_t *out_size) {
     qsort(files, (size_t)n, sizeof(*files), cmp_pfs);
     size_t strings = 0;
@@ -1138,7 +1114,7 @@ static bool pfs0_write(PfsFile *files, int n, size_t min_size, uint8_t **out, si
 typedef struct {
     IpsPatch patch;
     uint8_t id[32];
-    char module[16];   // an IPS named for a module (main.ips), as the ns2jb-modloader takes them
+    char module[16];
     char name[96];
     bool used;
 } LoadedPatch;
@@ -1159,7 +1135,6 @@ static void list_add(char *list, size_t cap, const char *name) {
         snprintf(list + strlen(list), cap - strlen(list), "%s%s", list[0] ? "," : "", name);
 }
 
-// Writes image to path through path.part, read back, then swaps it in.
 static bool replace_file(const char *path, const uint8_t *data, size_t size, char *err, size_t errn) {
     char part[320], old[320];
     snprintf(part, sizeof(part), "%s.part", path);
@@ -1195,8 +1170,6 @@ static bool replace_file(const char *path, const uint8_t *data, size_t size, cha
 }
 
 
-// Builds the mods' code into exefs.nsp: modules replaced, added or taken out, patches applied by build ID.
-// The originals of changed and removed modules go to game_dir/mods-code/; changed/added list the names.
 static bool code_apply(const char *exefs_path, const char *game_dir, FileList *modules, FileList *stubs,
                        FileList *patches, ModResult *res, char *changed, size_t cn, char *added, size_t an, char *err,
                        size_t errn) {
@@ -1228,7 +1201,6 @@ static bool code_apply(const char *exefs_path, const char *game_dir, FileList *m
         files[nf].own = NULL;
         nf++;
     }
-    // the patches
     for (int i = 0; i < patches->n; i++) {
         const ModFile *f = &patches->v[i];
         void *d = NULL;
@@ -1258,7 +1230,6 @@ static bool code_apply(const char *exefs_path, const char *game_dir, FileList *m
         }
         nlp++;
     }
-    // the modules
     for (int k = 0; k < nf; k++) {
         PfsFile *pf = &files[k];
         if (!is_module(pf->name)) continue;
@@ -1270,7 +1241,7 @@ static bool code_apply(const char *exefs_path, const char *game_dir, FileList *m
         if (stub && (!rep || stub->order >= rep->order)) {
             if (!strcmp(pf->name, "main")) main_whole = true;
             list_add(changed, cn, pf->name);
-            pf->size = (size_t)-1;   // taken out below
+            pf->size = (size_t)-1;
             res->modules++;
             continue;
         }
@@ -1339,7 +1310,6 @@ static bool code_apply(const char *exefs_path, const char *game_dir, FileList *m
         }
         nso_free(&nso);
     }
-    // modules the game doesn't have (a subsdk for a code plugin)
     for (int i = 0; i < modules->n; i++) {
         const ModFile *m = &modules->v[i];
         bool have = false, later = false;
@@ -1369,7 +1339,6 @@ static bool code_apply(const char *exefs_path, const char *game_dir, FileList *m
         ok = true;
         goto out;
     }
-    // the originals, then the new image
     mkdirs(VFS_SD, kept_dir);
     for (int i = 0; i < ne; i++) {
         if (!module_list_has(changed, ent[i].name)) continue;
@@ -1393,8 +1362,6 @@ static bool code_apply(const char *exefs_path, const char *game_dir, FileList *m
         char key_file[340];
         snprintf(key_file, sizeof(key_file), "%s/compat-key", kept_dir);
         vfs_delete(VFS_SD, key_file);
-        // a new main isn't what Nintendo's patches were checked on: compat.ini keeps describing the game's own
-        // image, and gets its fingerprint back when the code mods come off
         if (have_key && main_whole && !write_text(VFS_SD, key_file, old_key)) {
             free(out_img);
             snprintf(err, errn, "%s could not be written.", key_file);
@@ -1413,7 +1380,6 @@ out:
     return ok;
 }
 
-// Puts the kept modules back into exefs.nsp and takes the added ones out; the rest (main.npdm) stays.
 static bool code_undo(const char *exefs_path, const char *game_dir, const char *changed, const char *added, char *err,
                       size_t errn) {
     if (!changed[0] && !added[0]) return true;
@@ -1494,14 +1460,12 @@ out:
     return ok;
 }
 
-// ---- apply and remove
 static int cmp_romfs(const void *a, const void *b) {
     const ModFile *x = a, *y = b;
     int c = strcmp(x->rel, y->rel);
     return c ? c : x->order - y->order;
 }
 
-// One entry per path: the last mod's.
 static void romfs_dedupe(FileList *l) {
     if (l->n > 1) qsort(l->v, (size_t)l->n, sizeof(*l->v), cmp_romfs);
     int o = 0;
@@ -1528,7 +1492,6 @@ static bool prog(Prog *p, const char *text) {
     return p->cb(f, text);
 }
 
-// Copies a file into romfs.bin at `at` and hashes what it read.
 static bool copy_in(VfsFile *dst, uint64_t at, const ModFile *f, uint8_t sha[32], uint8_t *buf, Prog *pg, char *err,
                     size_t errn) {
     VfsFile *src = vfs_open(VFS_SD, f->src, false);
@@ -1560,7 +1523,7 @@ static bool copy_in(VfsFile *dst, uint64_t at, const ModFile *f, uint8_t sha[32]
 
 typedef struct {
     FileList romfs, modules, stubs, patches;
-    char names[4096];   // "name:fp/…" of the mods used
+    char names[4096];
 } Gathered;
 
 static void gathered_free(Gathered *g) {
@@ -1570,7 +1533,6 @@ static void gathered_free(Gathered *g) {
     list_free(&g->patches);
 }
 
-// The files of the named mods (or, with names NULL, of those on in the set).
 static bool gather(uint64_t tid, const ModSet *set, const char *names, Gathered *g, char *err, size_t errn) {
     memset(g, 0, sizeof(*g));
     char dir[96];
@@ -1620,7 +1582,6 @@ static bool apply_gathered(const char *folder, const char *game_dir, Gathered *g
             snprintf(err, errn, "The game's romfs.bin could not be opened: %s", vfs_last_error());
             goto out;
         }
-        // where the last mods' data began, when nothing else changed the image since
         uint64_t append_at = (uint64_t)size;
         char last[200] = "";
         uint8_t last_h[0x50];
@@ -1637,7 +1598,6 @@ static bool apply_gathered(const char *folder, const char *game_dir, Gathered *g
             snprintf(err, errn, "Not enough free space on the SD card (the mods need about %s).", a);
             goto out;
         }
-        // the records first: a stop half way leaves the game as it was, and mods_remove knows what to undo
         char hex[0xa1];
         hexs(header, 0x50, hex);
         ini_set(&ini, "state", "applying");
@@ -1686,7 +1646,6 @@ static bool apply_gathered(const char *folder, const char *game_dir, Gathered *g
             snprintf(err, errn, "romfs.bin's header could not be written.");
             goto out;
         }
-        // read back: every file through the new tables, and its data
         pg.done = 0;
         pg.from = 0.84f;
         pg.to = 0.95f;
@@ -1741,7 +1700,6 @@ static bool apply_gathered(const char *folder, const char *game_dir, Gathered *g
 out:
     if (!ok && header_done && rf) header_write(rf, plan.old_header);
     if (!ok && g->romfs.n) {
-        // nothing of the mods stays: forget the records written before the copy
         ini_set(&ini, "state", NULL);
         ini_set(&ini, "applied", NULL);
         ini_set(&ini, "romfs_header", NULL);
@@ -1775,8 +1733,6 @@ bool mods_remove(const char *folder, const char *game_dir, char *err, size_t err
         }
     }
     if (ok && hex[0]) {
-        // only the header the mods wrote is undone: after a stop before it, or a change by something else
-        // since, romfs.bin's header stays as it is
         uint8_t h[0x50], mine[0x50], now[0x50];
         char mine_hex[200] = "";
         ini_get(ini, "romfs_new", mine_hex, sizeof(mine_hex));
@@ -1858,7 +1814,6 @@ bool mods_code_off(const char *folder, const char *game_dir, bool *was_on, char 
     return ok;
 }
 
-// "name:fp/name:fp" -> "name/name"
 static void plain_names(const char *applied, char *out, size_t n) {
     out[0] = 0;
     for (const char *p = applied; *p;) {
@@ -1926,7 +1881,6 @@ bool mods_resume(const char *folder, const char *game_dir, uint64_t title_id, co
     return ok;
 }
 
-// ---- kaiHEN's LayeredFS: mods for a game that runs as itself
 #define KAIHEN_LIST "kaihen-files.txt"
 #define KAIHEN_PATCHES "/kaihen/exefs_patches"
 #define KAIHEN_PATCH_DIRS 64
@@ -1957,7 +1911,6 @@ static void patch_dir(uint64_t tid, int i, char *out, size_t n) {
     snprintf(out, n, KAIHEN_PATCHES "/seedswap-%016llx-%02d", (unsigned long long)tid, i);
 }
 
-// Deletes the files a list names (one SD path per line) and SeedSwap's patch folders for the title.
 static void kaihen_delete(const char *list, uint64_t tid) {
     for (const char *p = list; p && *p;) {
         const char *e = strchr(p, '\n');
@@ -2019,7 +1972,6 @@ static bool put_file(const char *src, const char *dst, uint64_t size, uint8_t *b
     return ok;
 }
 
-// An IPS32 file of a patch's records (a pchtxt, for kaiHEN, which reads only IPS).
 static bool ips32_bytes(const IpsPatch *p, uint8_t **out, size_t *n) {
     size_t cap = 16;
     for (int i = 0; i < p->count; i++) cap += p->rec[i].size + 6 * (p->rec[i].size / 0xffff + 1);
@@ -2050,7 +2002,6 @@ static bool ips32_bytes(const IpsPatch *p, uint8_t **out, size_t *n) {
     return true;
 }
 
-// The entry of the highest order for a name in a list; NULL when the list has none.
 static const ModFile *last_of(const FileList *l, const char *name) {
     const ModFile *best = NULL;
     for (int i = 0; i < l->n; i++)
@@ -2150,7 +2101,7 @@ bool mods_kaihen_apply(const char *dir, const char *rec_dir, uint64_t title_id, 
             ok = ok && lines_add(&list, dst);
         } else {
             size_t stem = strlen(base) - strlen(ext(base));
-            if (!build_id(base, stem, id)) {   // kaiHEN takes patches by build ID only
+            if (!build_id(base, stem, id)) {
                 res->unmatched++;
                 app_log("mods: %s is not named by a build ID, so kaiHEN can't use it", base);
                 continue;

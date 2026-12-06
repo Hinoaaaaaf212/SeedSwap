@@ -11,8 +11,6 @@ static void wr32(uint8_t *p, uint32_t v) {
     for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i));
 }
 
-// ---- symbols, relocations and PLT stubs of a module (64-bit and 32-bit)
-
 typedef struct {
     const NsoImage *nso;
     bool wide;
@@ -94,7 +92,6 @@ typedef struct {
     uint32_t kind, symbol;
 } Reloc;
 
-// RELA first, then JMPREL (the order the PC tools read them). 64-bit modules only. malloc'd.
 static Reloc *relocs(const Mod *m, int *count) {
     uint64_t starts[2] = {m->rela, m->jmprel}, sizes[2] = {m->rela_size, m->jmprel_size};
     uint64_t total = (sizes[0] + sizes[1]) / 24 + 1;
@@ -111,8 +108,6 @@ static Reloc *relocs(const Mod *m, int *count) {
     return out;
 }
 
-// PLT stub of an imported symbol name (64-bit): adrp x16 ; ldr x17, [x16, #off] ; add x16 ; br x17.
-// With prefix, the first import whose name starts with `name` that has a stub is also offered by calls.
 static long plt64(const Mod *m, uint64_t slot) {
     const NsoImage *nso = m->nso;
     for (uint32_t at = 0; at + 16 <= nso->size[0]; at += 4) {
@@ -141,8 +136,6 @@ static long plt32(const Mod *m, uint32_t slot) {
     return -1;
 }
 
-// Stubs of every import whose name equals `name` (or starts with it when prefix, and then also holds `contains`
-// when that is given): offsets into out.
 static int stubs_with(const Mod *m, const char *name, bool prefix, const char *contains, long *out, int max);
 static int stubs_of(const Mod *m, const char *name, bool prefix, long *out, int max) {
     return stubs_with(m, name, prefix, NULL, out, max);
@@ -243,7 +236,6 @@ typedef struct {
     char text[72];
 } StringArg;
 
-// a64.string_argument: adrp xR + add xR, xR, #lo before the call, xR being x0 or moved into it.
 static bool string_arg64(const NsoImage *nso, uint32_t call, StringArg *out) {
     const int reach = 10;
     if (call < 4 * reach) return false;
@@ -276,17 +268,15 @@ typedef struct {
     char text[72];
 } StringArg32;
 
-// mk8_devicesave.string_argument32: `ldr r0, [pc, #x]` and, within three instructions after it,
-// `add rN, pc, r0`, in the eight instructions before the call.
 static bool string_arg32(const NsoImage *nso, uint32_t call, StringArg32 *out) {
     const int reach = 8;
     if (call < 4 * reach) return false;
     for (int i = reach - 1; i >= 0; i--) {
         uint32_t at = call - 4 * reach + 4 * (uint32_t)i, w = rd32(nso->image + at);
-        if ((w & 0xFFFF0FFFu) != 0xE08F0000u) continue;  // add rN, pc, r0
+        if ((w & 0xFFFF0FFFu) != 0xE08F0000u) continue;
         for (int j = i - 1; j >= 0 && j >= i - 3; j--) {
             uint32_t lat = call - 4 * reach + 4 * (uint32_t)j, l = rd32(nso->image + lat);
-            if ((l & 0xFF7FF000u) != 0xE51F0000u) continue;  // ldr r0, [pc, #+/-imm]
+            if ((l & 0xFF7FF000u) != 0xE51F0000u) continue;
             int64_t imm = (int64_t)(l & 0xFFF) * ((l >> 23) & 1 ? 1 : -1);
             out->literal = (uint32_t)((int64_t)lat + 8 + imm);
             if ((uint64_t)out->literal + 4 > nso->image_size) return false;
@@ -298,8 +288,6 @@ static bool string_arg32(const NsoImage *nso, uint32_t call, StringArg32 *out) {
     }
     return false;
 }
-
-// ---- the fixes
 
 static void hex(const uint8_t *d, size_t n, char *out) {
     for (size_t i = 0; i < n; i++) snprintf(out + 2 * i, 3, "%02x", d[i]);
@@ -404,8 +392,6 @@ static bool device_32(NsoImage *main, FixRecord *r, const char *dev_name, const 
     return true;
 }
 
-// ---- Super Mario Odyssey: heap pre-touch (smo_pretouch.py; the code is smo_pretouch.S as words)
-
 #define SET_HEAP "_ZN2nn2os17SetMemoryHeapSizeEm"
 #define ALLOCATE "_ZN2nn2os19AllocateMemoryBlockEPmm"
 #define OS_STORAGE "_ZN2nn2os6detail26g_OsResourceManagerStorageE"
@@ -449,8 +435,6 @@ static bool movz_w_shifted(uint32_t w, uint32_t *reg, uint32_t *value) {
     return true;
 }
 
-// The value of a 32-bit logical immediate (N = 0): `imms` gives the element size and the run of ones,
-// `immr` the rotation.
 static bool decode_bitmask32(uint32_t immr, uint32_t imms, uint32_t *out) {
     uint32_t inverted = ~imms & 0x3F;
     int len = -1;
@@ -471,8 +455,6 @@ static bool decode_bitmask32(uint32_t immr, uint32_t imms, uint32_t *out) {
     return true;
 }
 
-// Whether `target` is the PLT stub of some import (adrp x16 / ldr x17 / add x16 / br x17 whose slot
-// a relocation with a symbol fills).
 static bool is_import_stub(const Mod *m, uint32_t target) {
     const NsoImage *nso = m->nso;
     if ((uint64_t)target + 16 > nso->size[0]) return false;
@@ -487,17 +469,16 @@ static bool is_import_stub(const Mod *m, uint32_t target) {
     return found;
 }
 
-// `mov w1, #imm` in any of its encodings (movz, movn, orr with wzr)
 static bool mov_w1(uint32_t w, uint32_t *value) {
-    if ((w & 0xFF80001Fu) == 0x52800001u) {  // movz w1, #imm16, lsl #hw*16
+    if ((w & 0xFF80001Fu) == 0x52800001u) {
         *value = ((w >> 5) & 0xFFFF) << (16 * ((w >> 21) & 3));
         return true;
     }
-    if ((w & 0xFF80001Fu) == 0x12800001u) {  // movn
+    if ((w & 0xFF80001Fu) == 0x12800001u) {
         *value = ~(((w >> 5) & 0xFFFF) << (16 * ((w >> 21) & 3)));
         return true;
     }
-    if ((w & 0xFFC003FFu) == 0x320003E1u)  // orr w1, wzr, #bitmask
+    if ((w & 0xFFC003FFu) == 0x320003E1u)
         return decode_bitmask32((w >> 16) & 0x3F, (w >> 10) & 0x3F, value);
     return false;
 }
@@ -593,7 +574,6 @@ static bool smo_find(FixModule *mods, int count, NsoImage *main, NsoImage *sdk, 
             break;
         }
     if (!end) return not_placed(r, "nninitStartup is longer than expected");
-    // every bl in the body, and whether it goes to an import stub
     uint32_t calls[64], targets[64];
     int nc = 0;
     for (uint32_t at = start; at < end; at += 4) {
@@ -700,8 +680,6 @@ static bool smo_build(const SmoPlan *p, uint32_t *w, FixRecord *r) {
     w[101] = set_imm16(w[101], (uint32_t)(p->sdk_ref >> 16));
     w[106] = set_imm16(w[106], (uint32_t)(p->sdk_set_heap & 0xFFFF));
     w[107] = set_imm16(w[107], (uint32_t)(p->sdk_set_heap >> 16));
-    // check_cave: branches stay inside or go to the two imports; adrp only to the two pages; no
-    // indirect branch; svc 0x29 and 0x06 only; exactly one deliberate null store
     int null_stores = 0;
     uint64_t end = base + 4 * SMO_NWORDS;
     for (uint32_t i = 0; i < SMO_NWORDS; i++) {
@@ -760,7 +738,6 @@ static bool smo_apply(FixModule *mods, int count, NsoImage *main, NsoImage *sdk,
     }
     snprintf(what, sizeof(what), "mov w8, #%#x (arena size) -> bl arena_size (heap - 36 MiB, at most that)", p.arena_max);
     change(r, "main", p.arena_site, rd32(main->image + p.arena_site), branch64(p.arena_site, cave + E_ARENA_SIZE, true), what);
-    // the code goes after the text, inside its last page; the text grows to hold it
     memset(main->image + main->size[0], 0, cave - main->size[0]);
     for (uint32_t i = 0; i < SMO_NWORDS; i++) wr32(main->image + cave + 4 * i, words[i]);
     main->size[0] = cave + 4 * (uint32_t)SMO_NWORDS;
@@ -1113,13 +1090,6 @@ bool fixes_abort_text(const uint8_t *rec, size_t n, uint64_t *tick, char *out, s
     return true;
 }
 
-// ---- checks for other games' saves (issue 17)
-// nn::fs::IsSaveDataExisting(ApplicationId, ...) asks FS whether another game's save is there (a demo's, for a
-// bonus). The game's own NPDM lets it open that save; a host's doesn't, and FS refuses (2002-6400) as soon as such
-// a save is on the console. The sdk aborts on that answer, so the game closes at start (Pikmin 4 with its demo's
-// save). Every such call answers "no save" instead: bl -> mov w0, #0 (mov r0, #0); a tail call (b) goes to a
-// "return 0" already in main.
-
 #define APP_ID_ARG "ApplicationId"
 #define MAX_SAVE_STUBS 8
 
@@ -1128,7 +1098,6 @@ typedef struct {
     bool link;
 } Site;
 
-// Calls (bl) and tail calls (b) to target anywhere in the text.
 static int branches_to(const NsoImage *nso, bool wide, long target, Site *out, int max) {
     int n = 0;
     for (uint32_t at = 0; at + 4 <= nso->size[0]; at += 4) {
@@ -1153,7 +1122,6 @@ static int branches_to(const NsoImage *nso, bool wide, long target, Site *out, i
     return n;
 }
 
-// Where main returns 0 straight away (mov w0, #0 / mov w0, wzr then ret; mov r0, #0 then bx lr), -1 if nowhere.
 static long return_zero(const NsoImage *nso, bool wide) {
     for (uint32_t at = 0; at + 8 <= nso->size[0]; at += 4) {
         uint32_t a = rd32(nso->image + at), b = rd32(nso->image + at + 4);
@@ -1249,13 +1217,6 @@ static bool play_statistics(NsoImage *main, FixRecord *r) {
     return true;
 }
 
-// ---- temporary storage (Ocarina of Time, issue 25)
-// The system makes temporary storage only for a title whose control data declares some. Hosts declare none
-// (Pokopia, Mario Kart World, Legends Z-A), so nn::fs::MountTemporaryStorage gives 2002-1002 and the sdk aborts.
-// Ocarina of Time mounts it once, as "savt", for TemporaryGame.sav: the call becomes mov w0, #0 (its caller doesn't
-// look at the result) and "savt" becomes "save", its account save, already mounted then. It starts on a console so
-// (nx2-flow issue 52); nx2-flow's game loader keeps that file in the game's save too.
-
 static long temp_stub(const NsoImage *main) {
     Mod m;
     long stub;
@@ -1269,7 +1230,6 @@ bool fixes_mounts_temp_storage(const NsoImage *main) {
     return stub >= 0 && branches_to(main, true, stub, &s, 1) > 0;
 }
 
-// The address an adrp x0 + add x0, x0, #imm in the 16 instructions before `at` puts in x0, 0 when there is none.
 static uint64_t x0_before(const NsoImage *nso, uint32_t at) {
     for (uint32_t k = 1; k <= 16 && k * 4 <= at; k++) {
         uint32_t add = rd32(nso->image + at - 4 * k);
@@ -1305,13 +1265,6 @@ static bool temp_storage(NsoImage *main, FixRecord *r) {
     return true;
 }
 
-// ---- Minecraft Dungeons II 1.1.3.0 (issue 17): the two changes it ran with on a console
-// Its control data asks for 63 MiB of cache storage; a host has none, so nn::fs::MountCacheStorage("cache") gives
-// 2002-1002 and the sdk aborts. At main+0x694c, in UE5's FSwitchPlatformFile::MountCacheStorage, cbz w19 becomes b:
-// the engine's own path for CacheDataSizeKB == 0 (no cache storage). At main+0x52c5a58 a b takes the engine's
-// UNoInternetPrimaryLoginFlow, so a console with network but no Nintendo account service doesn't stop at the online
-// login (2--0021). The code is checked only at the first place; both are this build's own addresses.
-
 #define MD2_BUILD "c6b32f4d3d4243ff190b082b4f6aea18"
 
 static bool md2(NsoImage *main, const char *build, FixRecord *r) {
@@ -1332,12 +1285,10 @@ static bool md2(NsoImage *main, const char *build, FixRecord *r) {
     return true;
 }
 
-// ---- the table
-
 typedef struct {
     const char *id, *title;
-    uint64_t program;          // 0: every game whose code it finds
-    const char *builds[3][2];  // main build ID (32 hex digits) -> what was seen
+    uint64_t program;
+    const char *builds[3][2];
 } FixDef;
 
 static const FixDef FIXES[] = {
@@ -1393,7 +1344,6 @@ int fixes_apply(uint64_t program_id, const uint64_t *other_saves, int nother, Fi
         hex(main->build_id, 16, r->build);
         for (int b = 0; b < 3 && d->builds[b][0]; b++)
             if (!strcmp(d->builds[b][0], r->build)) snprintf(r->build_note, sizeof(r->build_note), "%s", d->builds[b][1]);
-        // work on a copy of main's image, so a fix that does not fit leaves nothing behind
         uint8_t *saved = malloc((size_t)main->image_size);
         uint32_t saved_text = main->size[0];
         if (!saved) {
@@ -1422,4 +1372,445 @@ int fixes_apply(uint64_t program_id, const uint64_t *other_saves, int nother, Fi
         free(saved);
     }
     return n;
+}
+
+#define LANG_COUNT 18
+#define LANG_DESIRED "_ZN2nn2oe18GetDesiredLanguageEv"
+#define LANG_CONSOLE "_ZN2nn8settings15GetLanguageCodeEPNS0_12LanguageCodeE"
+
+static const char *const LANG_CODE[LANG_COUNT] = {
+    "en-US", "en-GB", "ja", "fr", "de", "es-419", "es", "it", "nl", "fr-CA", "pt", "ru", "ko", "zh-Hant", "zh-Hans",
+    "pt-BR", "pl", "th",
+};
+static const struct { const char *code; int lang; } LANG_CONSOLE_CODES[] = {
+    {"ja", 2}, {"en-US", 0}, {"fr", 3}, {"de", 4}, {"it", 7}, {"es", 6}, {"zh-CN", 14}, {"ko", 12}, {"nl", 8},
+    {"pt", 10}, {"ru", 11}, {"zh-TW", 13}, {"en-GB", 1}, {"fr-CA", 9}, {"es-419", 5}, {"zh-Hans", 14},
+    {"zh-Hant", 13}, {"pt-BR", 15}, {"pl", 16}, {"th", 17},
+};
+
+static uint64_t lang_word(const char *code) {
+    uint64_t v = 0;
+    for (int i = 0; i < 8 && code[i]; i++) v |= (uint64_t)(uint8_t)code[i] << (8 * i);
+    return v;
+}
+
+static int lang_partner(int l) {
+    static const int8_t P[LANG_COUNT] = {1, 0, -1, 9, -1, 6, 5, -1, -1, 3, 15, -1, -1, 14, 13, 10, -1, -1};
+    return l >= 0 && l < LANG_COUNT ? P[l] : -1;
+}
+
+int fixes_language_pick(int console, uint32_t languages) {
+    if (console >= 0 && console < LANG_COUNT && (languages >> console & 1)) return console;
+    int p = lang_partner(console);
+    if (p >= 0 && (languages >> p & 1)) return p;
+    if (languages & 1) return 0;
+    if (languages & 2) return 1;
+    for (int i = 0; i < LANG_COUNT; i++)
+        if (languages >> i & 1) return i;
+    return -1;
+}
+
+uint64_t fixes_language_answer(const char *console_code, uint32_t languages) {
+    int lang = -1;
+    for (size_t i = 0; i < sizeof(LANG_CONSOLE_CODES) / sizeof(LANG_CONSOLE_CODES[0]); i++)
+        if (!strcmp(LANG_CONSOLE_CODES[i].code, console_code)) lang = LANG_CONSOLE_CODES[i].lang;
+    int pick = fixes_language_pick(lang < 0 ? 0 : lang, languages);
+    if (pick < 0) return 0;
+    return lang >= 0 && pick == lang ? lang_word(console_code) : lang_word(LANG_CODE[pick]);
+}
+
+bool fixes_language(FixModule *mods, int count, uint32_t languages, FixRecord *r, unsigned *changed) {
+    memset(r, 0, sizeof(*r));
+    snprintf(r->id, sizeof(r->id), FIX_LANGUAGE);
+    snprintf(r->title, sizeof(r->title), "The game follows the console's language, not the host's");
+    NsoImage *main = NULL, *sdk = NULL;
+    int sdk_i = -1;
+    bool elsewhere = false;
+    for (int i = 0; i < count; i++) {
+        if (!strcmp(mods[i].name, "main")) main = mods[i].nso;
+        if (!strcmp(mods[i].name, "sdk")) {
+            sdk = mods[i].nso;
+            sdk_i = i;
+        } else if (fixes_defined(mods[i].nso, LANG_DESIRED) > 0) elsewhere = true;
+    }
+    if (main)
+        for (int i = 0; i < 16; i++) snprintf(r->build + 2 * i, 3, "%02x", main->build_id[i]);
+    if (!(languages & ((1u << LANG_COUNT) - 1))) return not_placed(r, "the game's control data lists no languages");
+    if (!main || !sdk) return not_placed(r, "the game has no main or sdk module");
+    if (nso_is32(main)) return not_placed(r, "32-bit games aren't handled yet");
+    long long hook = fixes_defined(sdk, LANG_DESIRED), ask = fixes_defined(sdk, LANG_CONSOLE);
+    if (hook <= 0 || elsewhere) return not_placed(r, "nn::oe::GetDesiredLanguage is not defined only in the sdk");
+    if (ask <= 0) return not_placed(r, "the sdk has no nn::settings::GetLanguageCode");
+    if ((hook & 3) || (ask & 3) || (uint64_t)hook + 4 > sdk->size[0] || (uint64_t)ask >= sdk->size[0])
+        return not_placed(r, "the sdk's language functions are not in its code");
+    uint64_t def = fixes_language_answer("en-US", languages), table[2 * (sizeof(LANG_CONSOLE_CODES) / sizeof(LANG_CONSOLE_CODES[0])) + 2];
+    int nt = 0;
+    for (size_t i = 0; i < sizeof(LANG_CONSOLE_CODES) / sizeof(LANG_CONSOLE_CODES[0]); i++) {
+        uint64_t a = fixes_language_answer(LANG_CONSOLE_CODES[i].code, languages);
+        if (a == def) continue;
+        table[nt++] = lang_word(LANG_CONSOLE_CODES[i].code);
+        table[nt++] = a;
+    }
+    table[nt++] = 0;
+    table[nt++] = def;
+    uint32_t cave = (sdk->size[0] + 15) & ~15u, code = 14, at = (uint32_t)hook;
+    uint64_t end = (uint64_t)cave + 4u * code + 8u * (uint64_t)nt;
+    if (end > sdk->mem[1] || end > sdk->image_size) return not_placed(r, "the sdk has too few free bytes after its code");
+    int64_t reach = (int64_t)cave - (int64_t)hook, call = (int64_t)ask - (int64_t)(cave + 12);
+    if (reach >= (1ll << 27) || reach < -(1ll << 27) || call >= (1ll << 27) || call < -(1ll << 27))
+        return not_placed(r, "the added code is out of a branch's reach");
+    uint32_t w[14] = {
+        0xA9BE7BFDu, 0x910003FDu, 0x910043E0u, branch64(cave + 12, (uint32_t)ask, true), 0xF9400BE9u,
+        0x10000000u | (uint32_t)((4u * code - 20u) & 3) << 29 | (uint32_t)(((4u * code - 20u) >> 2) & 0x7FFFF) << 5 | 10u,
+        0xA8C1314Bu, 0xB400006Bu, 0xEB09017Fu, 0x54FFFFA1u, 0xAA0C03E0u, 0xA8C27BFDu, 0xD65F03C0u, rd32(sdk->image + at),
+    };
+    memset(sdk->image + sdk->size[0], 0, cave - sdk->size[0]);
+    for (uint32_t i = 0; i < code; i++) wr32(sdk->image + cave + 4 * i, w[i]);
+    for (int i = 0; i < nt; i++) {
+        wr32(sdk->image + cave + 4 * code + 8u * (uint32_t)i, (uint32_t)table[i]);
+        wr32(sdk->image + cave + 4 * code + 8u * (uint32_t)i + 4, (uint32_t)(table[i] >> 32));
+    }
+    sdk->size[0] = (uint32_t)end;
+    char what[120], def_text[9] = {0};
+    for (int i = 0; i < 8; i++) def_text[i] = (char)(def >> (8 * i));
+    snprintf(what, sizeof(what), "nn::oe::GetDesiredLanguage -> the console's language in the game's list");
+    change(r, "sdk", at, rd32(sdk->image + at), branch64(at, cave, false), what);
+    wr32(sdk->image + at, r->changes[0].new_word);
+    r->cave_start = cave;
+    r->cave_size = (uint32_t)(end - cave);
+    r->any_game = true;
+    r->status = FIX_APPLIED;
+    snprintf(r->note, sizeof(r->note), "languages %#x, %d console languages answered apart, otherwise %s", languages,
+             nt / 2 - 1, def_text);
+    *changed |= 1u << sdk_i;
+    return true;
+}
+
+#define HF_MAGIC "SSHOSTFX"
+#define HF_WORDS 1024
+#define HF_PATCHES 32
+#define HF_CACHE1 "_ZN2nn2fs17MountCacheStorageEPKc"
+#define HF_CACHE2 "_ZN2nn2fs17MountCacheStorageEPKci"
+#define HF_RAMDISK "_ZN2nn2fs12MountRamDiskEPKcPvm"
+#define HF_ALLOC "_ZN2nn2os19AllocateMemoryBlockEPmm"
+#define HF_LOGO "_ZN2nn2oe17FinishStartupLogoEv"
+#define HF_NGC_INIT1 "_ZN2nn3ngc15ProfanityFilter10InitializeEPvm"
+#define HF_NGC_INIT2 "_ZN2nn3ngc15ProfanityFilter10InitializeEPvmb"
+#define HF_LOADMODULE "_ZN2nn2ro10LoadModule"
+
+typedef struct {
+    uint64_t game;
+    uint32_t base, body, w[HF_WORDS];
+    int n;
+    uint32_t at[HF_PATCHES], old[HF_PATCHES], neu[HF_PATCHES];
+    int np;
+} HfCave;
+
+static const struct {
+    const char *name;
+    uint32_t w[6];
+    int n;
+} HF_NGC[] = {
+    {HF_NGC_INIT1, {0x52800000u}, 1},
+    {HF_NGC_INIT2, {0x52800000u}, 1},
+    {"_ZN2nn3ngc15ProfanityFilter17GetContentVersionEv", {0x52800000u}, 1},
+    {"_ZN2nn3ngc15ProfanityFilter19CheckProfanityWordsEPjjPPKcm",
+     {0xB4000084u, 0xB800443Fu, 0xF1000484u, 0x54FFFFC1u, 0x52800000u}, 5},
+    {"_ZN2nn3ngc15ProfanityFilter19CheckProfanityWordsEPjjPPKDsm",
+     {0xB4000084u, 0xB800443Fu, 0xF1000484u, 0x54FFFFC1u, 0x52800000u}, 5},
+    {"_ZN2nn3ngc15ProfanityFilter24MaskProfanityWordsInTextEPiPcj", {0xB4000041u, 0xB900003Fu, 0x52800000u}, 3},
+    {"_ZN2nn3ngc15ProfanityFilter24MaskProfanityWordsInTextEPiPDsj", {0xB4000041u, 0xB900003Fu, 0x52800000u}, 3},
+};
+
+static const char *const HF_HOOKS[] = {
+    "_ZN2nn2oe42SetOperationModeChangedNotificationEnabledEb",
+    "_ZN2nn2oe28SetResumeNotificationEnabledEb",
+    "_ZN2nn2oe44SetPerformanceModeChangedNotificationEnabledEb",
+    "_ZN2nn2oe42SetGraphicsScaleChangedNotificationEnabledEb",
+};
+
+static bool hf_sym(const Mod *m, const char *name, uint64_t *addr, uint64_t *size) {
+    long i = sym_defined(m, name);
+    if (i < 0) return false;
+    *addr = sym_value(m, (uint32_t)i);
+    *size = rd64(m->nso->image + m->symtab + 24 * (uint64_t)i + 16);
+    return (*addr & 3) == 0 && *addr + 8 <= m->nso->size[0];
+}
+
+static uint32_t hf_at(const HfCave *c) { return c->base + 4u * (uint32_t)c->n; }
+static void hf_put(HfCave *c, uint32_t w) {
+    if (c->n < HF_WORDS) c->w[c->n] = w;
+    c->n++;
+}
+
+static int hf_check(HfCave *c) {
+    static const uint32_t pre[] = {0xA9BF07E0u, 0xA9BF0FE2u, 0x52800241u, 0xD2900022u, 0xF2BFFFE2u,
+                                   0xAA1F03E3u, 0xD4000521u, 0xAA0103E9u, 0xA8C10FE2u, 0xA8C107E0u};
+    for (size_t i = 0; i < sizeof(pre) / sizeof(pre[0]); i++) hf_put(c, pre[i]);
+    for (uint32_t k = 0; k < 4; k++)
+        hf_put(c, (k ? 0xF280000Au : 0xD280000Au) | k << 21 | (uint32_t)(c->game >> (16 * k) & 0xFFFF) << 5);
+    hf_put(c, 0xCA0A0129u);
+    hf_put(c, 0x9274AD29u);
+    hf_put(c, 0xB4000009u);
+    return c->n - 1;
+}
+
+static void hf_land(HfCave *c, int cb) {
+    if (cb < 0 || cb >= HF_WORDS) return;
+    uint32_t off = (uint32_t)(c->n - cb);
+    c->w[cb] = 0xB4000009u | (off & 0x7FFFFu) << 5;
+}
+
+static bool hf_movable(uint32_t w) {
+    if ((w & 0x1F000000u) == 0x10000000u) return false;
+    if ((w & 0x7C000000u) == 0x14000000u) return false;
+    if ((w & 0x7E000000u) == 0x34000000u || (w & 0x7E000000u) == 0x36000000u) return false;
+    if ((w & 0xFF000010u) == 0x54000000u) return false;
+    if ((w & 0x3B000000u) == 0x18000000u) return false;
+    if ((w & 0xFFFFFC1Fu) == 0xD65F0000u || w == 0xD65F0BFFu || w == 0xD65F0FFFu) return false;
+    return true;
+}
+
+static void hf_patch(HfCave *c, const NsoImage *sdk, uint32_t at, uint32_t word) {
+    if (c->np >= HF_PATCHES) return;
+    c->at[c->np] = at;
+    c->old[c->np] = rd32(sdk->image + at);
+    c->neu[c->np++] = word;
+}
+
+static uint32_t hf_entry(const NsoImage *sdk, uint64_t fn, uint32_t *ret) {
+    uint32_t w = rd32(sdk->image + fn);
+    *ret = w == 0xD503233Fu ? 0xD65F0BFFu : w == 0xD503237Fu ? 0xD65F0FFFu : 0xD65F03C0u;
+    bool pad = w == 0xD503245Fu || w == 0xD50324DFu || w == 0xD503233Fu || w == 0xD503237Fu;
+    return (uint32_t)fn + (pad ? 4u : 0u);
+}
+
+static bool hf_imports_any(FixModule *mods, int count, const char *name, bool prefix) {
+    for (int i = 0; i < count; i++) {
+        if (!strcmp(mods[i].name, "sdk")) continue;
+        Mod m;
+        if (!mod_open(mods[i].nso, &m)) continue;
+        size_t len = strlen(name);
+        for (uint32_t k = 0; k < m.count; k++) {
+            const char *s = sym_name(&m, k);
+            if (prefix ? !strncmp(s, name, len) : !strcmp(s, name)) return true;
+        }
+    }
+    return false;
+}
+
+static void hf_record(FixRecord *r, const char *id, const char *title, const NsoImage *main) {
+    memset(r, 0, sizeof(*r));
+    snprintf(r->id, sizeof(r->id), "%s", id);
+    snprintf(r->title, sizeof(r->title), "%s", title);
+    r->any_game = true;
+    if (main) hex(main->build_id, 16, r->build);
+}
+
+static bool hf_ramdisk(const Mod *m, HfCave *c, FixRecord *r, const char *const *names, const char *const *whats,
+                       int count, const char *storage) {
+    uint64_t f[2] = {0, 0}, fs, ram, rs, alloc, as;
+    bool have[2] = {false, false}, any = false;
+    for (int k = 0; k < count && k < 2; k++) any |= have[k] = names[k] && hf_sym(m, names[k], &f[k], &fs);
+    if (!any) return not_placed(r, storage);
+    if (!hf_sym(m, HF_RAMDISK, &ram, &rs) || !hf_sym(m, HF_ALLOC, &alloc, &as))
+        return not_placed(r, "the sdk has no nn::fs::MountRamDisk or nn::os::AllocateMemoryBlock");
+    uint64_t mal = 0, ms;
+    long stub = -1;
+    if (!hf_sym(m, "malloc", &mal, &ms) && stubs_of(m, "malloc", false, &stub, 1) == 1) mal = (uint64_t)stub;
+    if (!c->body) {
+        c->body = hf_at(c);
+        static const uint32_t head[] = {0xA9BD7BFDu, 0xA90153F3u, 0x910003FDu, 0xAA0003F3u, 0xD2A02014u,
+                                        0xF90013FFu, 0x910083E0u, 0xAA1403E1u};
+        for (size_t i = 0; i < sizeof(head) / sizeof(head[0]); i++) hf_put(c, head[i]);
+        hf_put(c, branch64(hf_at(c), (uint32_t)alloc, true));
+        hf_put(c, 0x35000060u);
+        hf_put(c, 0xF94013E1u);
+        hf_put(c, 0xB50000C1u);
+        hf_put(c, 0xD2A00814u);
+        hf_put(c, 0xAA1403E0u);
+        hf_put(c, mal ? branch64(hf_at(c), (uint32_t)mal, true) : 0xAA1F03E0u);
+        hf_put(c, 0xAA0003E1u);
+        hf_put(c, 0xB40000A1u);
+        hf_put(c, 0xAA1303E0u);
+        hf_put(c, 0xAA1403E2u);
+        hf_put(c, branch64(hf_at(c), (uint32_t)ram, true));
+        hf_put(c, 0x14000002u);
+        hf_put(c, 0x2A1F03E0u);
+        hf_put(c, 0xA94153F3u);
+        hf_put(c, 0xA8C37BFDu);
+        hf_put(c, 0xD65F03C0u);
+    }
+    bool always = false;
+    for (int k = 0; k < count && k < 2; k++) {
+        if (!have[k]) continue;
+        uint32_t ret, at = hf_entry(m->nso, f[k], &ret), stub_at = hf_at(c), first = rd32(m->nso->image + at);
+        int cb = hf_movable(first) ? hf_check(c) : -1;
+        always |= cb < 0;
+        hf_put(c, 0xA9BF7BFDu);
+        hf_put(c, 0x910003FDu);
+        hf_put(c, branch64(hf_at(c), c->body, true));
+        hf_put(c, 0xA8C17BFDu);
+        hf_put(c, ret);
+        if (cb >= 0) {
+            hf_land(c, cb);
+            hf_put(c, first);
+            hf_put(c, branch64(hf_at(c), at + 4, false));
+        }
+        hf_patch(c, m->nso, at, branch64(at, stub_at, false));
+        change(r, "sdk", at, first, branch64(at, stub_at, false), whats[k]);
+    }
+    snprintf(r->note, sizeof(r->note), "16 MiB, 4 MiB from malloc%s when that fails; %s", mal ? "" : " (not found)",
+             always ? "also on HOME" : "only in a host");
+    return true;
+}
+
+static bool hf_ngc(const Mod *m, HfCave *c, FixRecord *r) {
+    for (size_t k = 0; k < sizeof(HF_NGC) / sizeof(HF_NGC[0]); k++) {
+        uint64_t f, fs;
+        if (!hf_sym(m, HF_NGC[k].name, &f, &fs)) continue;
+        uint32_t ret, at = hf_entry(m->nso, f, &ret), stub_at = hf_at(c);
+        for (int i = 0; i < HF_NGC[k].n; i++) hf_put(c, HF_NGC[k].w[i]);
+        hf_put(c, ret);
+        hf_patch(c, m->nso, at, branch64(at, stub_at, false));
+        change(r, "sdk", at, rd32(m->nso->image + at), branch64(at, stub_at, false), HF_NGC[k].name + 6);
+    }
+    if (!r->count) return not_placed(r, "the sdk does not define nn::ngc::ProfanityFilter");
+    return true;
+}
+
+static bool hf_logo(const Mod *m, HfCave *c, FixRecord *r, const char *const *hooks, int nhooks) {
+    uint64_t logo, ls;
+    if (!hf_sym(m, HF_LOGO, &logo, &ls)) return not_placed(r, "the sdk does not define nn::oe::FinishStartupLogo");
+    for (int k = 0; k < nhooks; k++) {
+        uint64_t f, fs;
+        if (!hf_sym(m, hooks[k], &f, &fs)) continue;
+        uint64_t len = fs ? fs : 0x50;
+        for (uint64_t off = 4; off + 4 <= len && f + off + 4 <= m->nso->size[0]; off += 4) {
+            uint32_t at = (uint32_t)(f + off), w = rd32(m->nso->image + at);
+            if (w != 0xD65F03C0u && w != 0xD65F0FFFu && w != 0xD65F0BFFu) continue;
+            uint32_t stub_at = hf_at(c);
+            int cb = hf_check(c);
+            if (w != 0xD65F03C0u) hf_put(c, w == 0xD65F0FFFu ? 0xD50323FFu : 0xD50323BFu);
+            hf_put(c, branch64(hf_at(c), (uint32_t)logo, false));
+            hf_land(c, cb);
+            hf_put(c, w);
+            hf_patch(c, m->nso, at, branch64(at, stub_at, false));
+            change(r, "sdk", at, w, branch64(at, stub_at, false), "ret -> b nn::oe::FinishStartupLogo, only in a host");
+            break;
+        }
+    }
+    if (!r->count) return not_placed(r, "no return found in the nn::oe function the game calls");
+    return true;
+}
+
+int fixes_host_sdk_with(uint64_t program_id, FixModule *mods, int count, unsigned want, const char *const *hooks,
+                        int nhooks, FixRecord *out, int max, unsigned *changed) {
+    NsoImage *main = NULL, *sdk = NULL;
+    int sdk_i = -1;
+    for (int i = 0; i < count; i++) {
+        if (!strcmp(mods[i].name, "main")) main = mods[i].nso;
+        if (!strcmp(mods[i].name, "sdk")) {
+            sdk = mods[i].nso;
+            sdk_i = i;
+        }
+    }
+    if (!nhooks) want &= ~(unsigned)FIX_HOST_LOGO;
+    static const struct {
+        unsigned bit;
+        const char *id, *title;
+    } KINDS[] = {
+        {FIX_HOST_CACHE1 | FIX_HOST_CACHE2, FIX_CACHE_RAMDISK, "Cache storage: a RAM disk in a host, the game's own on HOME"},
+        {FIX_HOST_NGC, FIX_PROFANITY, "The profanity filter does nothing, for hosts without its service"},
+        {FIX_HOST_LOGO, FIX_STARTUP_LOGO, "The startup logo closes when the game starts, for hosts that wait for the game"},
+    };
+    HfCave *c = calloc(1, sizeof(HfCave));
+    int n = 0;
+    Mod m;
+    bool ok_sdk = sdk && main && !nso_is32(main) && mod_open(sdk, &m) && m.wide && c;
+    if (c) {
+        c->base = sdk ? (sdk->size[0] + 15) & ~15u : 0;
+        c->game = program_id;
+    }
+    for (size_t k = 0; k < sizeof(KINDS) / sizeof(KINDS[0]) && n < max; k++) {
+        if (!(want & KINDS[k].bit)) continue;
+        FixRecord *r = &out[n++];
+        hf_record(r, KINDS[k].id, KINDS[k].title, main);
+        if (!c) {
+            not_placed(r, "not enough memory");
+            continue;
+        }
+        if (!ok_sdk) {
+            not_placed(r, !sdk || !main ? "the game has no main or sdk module" : "32-bit games aren't handled yet");
+            continue;
+        }
+        int n0 = c->n, p0 = c->np;
+        const char *cache[2] = {want & FIX_HOST_CACHE1 ? HF_CACHE1 : NULL, want & FIX_HOST_CACHE2 ? HF_CACHE2 : NULL};
+        static const char *const cache_what[] = {"nn::fs::MountCacheStorage(name) -> a RAM disk in a host",
+                                                 "nn::fs::MountCacheStorage(name, index) -> a RAM disk in a host"};
+        bool ok = k == 0   ? hf_ramdisk(&m, c, r, cache, cache_what, 2, "the sdk does not define nn::fs::MountCacheStorage")
+                  : k == 1 ? hf_ngc(&m, c, r)
+                           : hf_logo(&m, c, r, hooks, nhooks);
+        if (!ok) {
+            c->n = n0;
+            c->np = p0;
+            if (c->body >= c->base + 4u * (uint32_t)n0) c->body = 0;
+        } else r->status = FIX_APPLIED;
+    }
+    if (!c || !c->np) {
+        free(c);
+        return n;
+    }
+    uint64_t end = (uint64_t)c->base + 4u * (uint64_t)c->n + 16u + 8u * (uint64_t)c->np;
+    bool fits = c->n <= HF_WORDS && end <= sdk->mem[1] && end <= sdk->image_size && end < (1ull << 27);
+    if (!fits) {
+        for (int i = 0; i < n; i++)
+            if (out[i].status == FIX_APPLIED) not_placed(&out[i], "the sdk has too few free bytes after its code");
+        free(c);
+        return n;
+    }
+    memset(sdk->image + sdk->size[0], 0, c->base - sdk->size[0]);
+    for (int i = 0; i < c->n; i++) wr32(sdk->image + c->base + 4u * (uint32_t)i, c->w[i]);
+    uint32_t t = c->base + 4u * (uint32_t)c->n;
+    memcpy(sdk->image + t, HF_MAGIC, 8);
+    wr32(sdk->image + t + 8, c->base);
+    wr32(sdk->image + t + 12, (uint32_t)c->np);
+    for (int i = 0; i < c->np; i++) {
+        wr32(sdk->image + t + 16 + 8u * (uint32_t)i, c->at[i]);
+        wr32(sdk->image + t + 20 + 8u * (uint32_t)i, c->old[i]);
+        wr32(sdk->image + c->at[i], c->neu[i]);
+    }
+    sdk->size[0] = (uint32_t)end;
+    for (int i = 0; i < n; i++)
+        if (out[i].status == FIX_APPLIED) {
+            out[i].cave_start = c->base;
+            out[i].cave_size = (uint32_t)(end - c->base);
+        }
+    *changed |= 1u << sdk_i;
+    free(c);
+    return n;
+}
+
+int fixes_host_sdk(uint64_t program_id, FixModule *mods, int count, unsigned skip, FixRecord *out, int max,
+                   unsigned *changed) {
+    NsoImage *main = NULL;
+    for (int i = 0; i < count; i++)
+        if (!strcmp(mods[i].name, "main")) main = mods[i].nso;
+    if (!main) return 0;
+    unsigned want = 0;
+    if (fixes_imports(main, HF_CACHE1)) want |= FIX_HOST_CACHE1;
+    if (fixes_imports(main, HF_CACHE2)) want |= FIX_HOST_CACHE2;
+    if (fixes_imports(main, HF_NGC_INIT1) || fixes_imports(main, HF_NGC_INIT2)) want |= FIX_HOST_NGC;
+    const char *hooks[2];
+    int nhooks = 0;
+    if (!hf_imports_any(mods, count, HF_LOGO, false)) {
+        for (size_t k = 0; k < sizeof(HF_HOOKS) / sizeof(HF_HOOKS[0]) && !nhooks; k++)
+            if (fixes_imports(main, HF_HOOKS[k])) hooks[nhooks++] = HF_HOOKS[k];
+        if (!nhooks && hf_imports_any(mods, count, HF_LOADMODULE, true)) {
+            hooks[nhooks++] = HF_HOOKS[0];
+            hooks[nhooks++] = HF_HOOKS[1];
+        }
+        if (nhooks) want |= FIX_HOST_LOGO;
+    }
+    return fixes_host_sdk_with(program_id, mods, count, want & ~skip, hooks, nhooks, out, max, changed);
 }

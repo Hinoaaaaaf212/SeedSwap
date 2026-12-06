@@ -10,16 +10,10 @@
 
 #define CONFIG CONFIG_INI
 
-// The system cannot say which user has the exploit save: under kaiHEN the account service's "preselected"
-// and "last opened" users are whoever last started a game, usually the play user. So the users to keep
-// away from come from the saves themselves (the exploit save holds the kaiHEN chain's files, written to
-// config.ini exploit_user when found) and what the console's owner set up (config.ini).
-static char g_exploit[400];     // config.ini exploit_user (one or more, comma-separated)
-static char g_ns2jb[400];       // of those, the users found with ns2jb's SmileBASIC bootstrap this run
-static char g_kept[400];        // config.ini protected_users
+static char g_exploit[400];
+static char g_ns2jb[400];
+static char g_kept[400];
 
-// The exploit chain's own files (alula's launcher and seedsow-semi-untethered): only the exploit save
-// has them at its root; a normal Seedsow save holds .dat files only.
 static const char *const CHAIN_FILES[] = {"exploita2.lua", "exploitb2.lua", "s2_kh_ro.lua", "s2_kaihen.lua", "s2_main.lua",
                                           "inject.iet", "inject.lua"};
 
@@ -36,7 +30,6 @@ static void lower(char *s) {
         if (*s >= 'A' && *s <= 'Z') *s = (char)(*s + 32);
 }
 
-// why a user can't be the play user, for the log; NULL when it can
 static const char *refusal(const char *hex) {
     if (listed(g_exploit, hex)) return "it has the exploit save (config.ini exploit_user)";
     if (listed(g_kept, hex)) return "it is kept out (config.ini protected_users)";
@@ -53,10 +46,6 @@ static bool contains_ci(const char *s, size_t n, const char *needle) {
     return false;
 }
 
-// ns2jb's SmileBASIC 4 bootstrap (kurumuz/ns2jb bootstrap.bas) as SmileBASIC keeps a text file in its
-// save: f/<project>/T<name>, a 0x70-byte header (u16 at 4: compressed, u32 at 8: data bytes), the text
-// (zlib when compressed; SmileBASIC swaps its letter case) and a 20-byte footer. ns2jb's START checks
-// the bootstrap, which prints "DIST BOOT READY"; older ones start "SmileBASIC 4.4.9 bootstrap".
 bool users_is_ns2jb_bootstrap(const char *path, const uint8_t *d, size_t n, void *ctx) {
     (void)ctx;
     const char *base = strrchr(path, '/');
@@ -91,11 +80,6 @@ static void add_user(char *list, size_t n, const char *h) {
     if (!listed(list, h) && strlen(list) + 34 < n) snprintf(list + strlen(list), n - strlen(list), "%s%s", list[0] ? "," : "", h);
 }
 
-// The users with an exploit save, never the play user: Seedsow's (the full game's or the demo's save holds
-// the chain's files) and ns2jb's (SmileBASIC 4's or its demo's save holds ns2jb's bootstrap). Looked for
-// every run. Found users are added to config.ini exploit_user. A listed user is taken off again once none of their saves has the files, nor anything named like a
-// launcher or exploit file (exploit_like), or they have none left; never while a save couldn't be opened or
-// listed. Saves are only opened read-only (platform.h save_find_files, save_check_files).
 static void find_exploit(void) {
     static bool done;
     if (done) return;
@@ -163,7 +147,7 @@ bool users_ns2jb_route(void) {
     char copy[400];
     snprintf(copy, sizeof(copy), "%s", g_exploit);
     for (char *tok = strtok(copy, ", "); tok; tok = strtok(NULL, ", "))
-        if (!listed(g_ns2jb, tok)) return false;   // a Seedsow exploit user too: the launcher is the way
+        if (!listed(g_ns2jb, tok)) return false;
     return true;
 }
 
@@ -184,7 +168,7 @@ static bool user_label(const Uid *u, const char *hex, char *out, size_t n) {
 void users_load(Library *L) {
     char *cfg = read_text(VFS_SD, CONFIG, 4096);
     char user[48] = {0};
-    g_kept[0] = g_exploit[0] = 0;   // g_ns2jb stays: find_exploit looks once per run
+    g_kept[0] = g_exploit[0] = 0;
     if (cfg) {
         ini_get(cfg, "protected_users", g_kept, sizeof(g_kept));
         lower(g_kept);
@@ -193,7 +177,6 @@ void users_load(Library *L) {
     }
     find_exploit();
 
-    // the play user: config.ini's, when it is allowed
     L->play_user_set = false;
     Uid u;
     if (cfg && ini_get(cfg, "play_user", user, sizeof(user)) && user[0] && uid_parse(user, &u)) {
@@ -252,7 +235,6 @@ const char *users_change_blocker(const Library *L, const UserRow *row) {
     if (row->exploit) return "This user has the exploit save, so its save can't be used.";
     if (row->kept_out) return "This user is kept out. Press Y to allow it.";
     if (L->journal_pending) return "The last switch didn't finish. Check the Log tab first.";
-    // a game in any host's folder has its save on the play user
     for (int i = 0; L->play_user_set && i < L->count; i++) {
         const Game *g = &L->games[i];
         const Host *h = lib_game_host(L, g);
@@ -264,7 +246,6 @@ const char *users_change_blocker(const Library *L, const UserRow *row) {
     return NULL;
 }
 
-// config.ini: set a key (value NULL removes it), keeping the other lines
 static bool config_set(const char *key, const char *value) {
     char *t = read_text(VFS_SD, CONFIG, 4096);
     const char *src = t ? t : "";
@@ -322,7 +303,7 @@ bool users_toggle_kept_out(Library *L, const UserRow *row, char *err, size_t err
         return false;
     }
     char list[400] = "";
-    if (row->kept_out) {   // take it off the list
+    if (row->kept_out) {
         char copy[400];
         snprintf(copy, sizeof(copy), "%s", g_kept);
         for (char *tok = strtok(copy, ", "); tok; tok = strtok(NULL, ", "))

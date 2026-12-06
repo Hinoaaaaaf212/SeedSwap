@@ -64,7 +64,7 @@ bool klfs_set_npdm(const char *dir, const uint8_t *npdm, size_t n) {
     bool same = ours && read_blob(VFS_SD, p, 0x10000, &have, &hn) && hn == n && !memcmp(have, npdm, n);
     free(have);
     if (same) return true;
-    if (!ours && pvfs_stat(VFS_SD, p, &d, NULL) == 0) return false;   // somebody else's: left alone
+    if (!ours && pvfs_stat(VFS_SD, p, &d, NULL) == 0) return false;
     if (!mkdirs(VFS_SD, folder)) return false;
     if (pvfs_stat(VFS_SD, p, &d, NULL) == 0) pvfs_delete(VFS_SD, p);
     PVfsFile *f = pvfs_create(VFS_SD, p, (int64_t)n) == 0 ? pvfs_open(VFS_SD, p, true) : NULL;
@@ -173,7 +173,7 @@ bool klfs_park_own(const char *dir, bool park, char *err, size_t errn) {
         snprintf(own, sizeof(own), "%s/%s", dir, NAMES[i]);
         snprintf(aside, sizeof(aside), "%s" KLFS_OWN_SUFFIX, own);
         const char *from = park ? own : aside, *to = park ? aside : own;
-        if (park && i == 1) {   // an exefs folder SeedSwap made for its main.npdm is not the host's own
+        if (park && i == 1) {
             char mark[176];
             snprintf(mark, sizeof(mark), "%s/" KLFS_NPDM_MARK, dir);
             if (vfs_stat(VFS_SD, mark, &d, NULL) == 0) continue;

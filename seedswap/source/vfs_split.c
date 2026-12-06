@@ -51,8 +51,6 @@ static bool dump_name(const char *path) {
            !strcasecmp(dot, ".nup");
 }
 
-// A game's romfs.bin too big for the card is a folder of parts (romfs.bin/00, 01, ...), the layout kaiHEN's
-// LayeredFS reads; dumps copied to the card as folders are the same. Anything else is kept as name.00, name.01.
 static bool parts_folder_name(const char *path) {
     const char *slash = strrchr(path, '/');
     return dump_name(path) || !strcmp(slash ? slash + 1 : path, "romfs.bin");
@@ -502,7 +500,6 @@ int vfs_rename(VfsRoot r, const char *from, const char *to) {
     int kind, n;
     int t = lookup(r, from, &kind, &n, NULL);
     if (t < 0) { lerr("rename: %s missing", from); return -1; }
-    // the parts keep their layout unless the new name asks for the other one (romfs.bin.part -> romfs.bin)
     const int to_kind = parts_kind(to);
     if (t == 1 || kind == K_PLAIN || (kind == K_DIR && to_kind == K_DIR)) {
         if (t == 0 && vfs_stat(r, to, NULL, NULL) == 0) { lerr("rename target exists: %s", to); return -1; }

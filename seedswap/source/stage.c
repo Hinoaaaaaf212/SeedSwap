@@ -28,8 +28,6 @@ static bool fail(char *err, size_t errn, const char *text) {
     return false;
 }
 
-// A base or program section: AES-CTR (3), or stored in clear (1) as in plaintext Switch 2 dumps,
-// whose NCAs pkg.c already reads. Patch sections (BKTR, 4) are looked up as they are.
 static bool plain_or_ctr_section(Nca *n, int fs_type, NcaSection *s) {
     return nca_section(n, fs_type, 3, s) || nca_section(n, fs_type, 1, s);
 }
@@ -37,10 +35,6 @@ static bool data_section(Nca *base, Nca *patch, NcaSection *s) {
     return patch ? nca_section(patch, 0, 4, s) : plain_or_ctr_section(base, 0, s);
 }
 
-// ---- ExeFS
-
-// The code section is the PFS0 section that holds main.npdm. A program has a logo section too (also PFS0), and
-// dumps differ in which of the two they keep encrypted, so the section is told by what it holds.
 static bool exefs_section(Nca *program, NcaSection *out, char *err, size_t errn) {
     bool pfs = false, decrypts = false, patch = false;
     for (int i = 0; i < 4; i++) {
@@ -169,7 +163,6 @@ StageFile *stage_file(StageExefs *x, const char *name) {
     return NULL;
 }
 
-// sha256 of Seedsow's main.npdm with the transplanted fields zeroed (1604 bytes)
 static const uint8_t HOST_MASKED[32] = {0x3b, 0xc1, 0x52, 0x4a, 0xb3, 0xfe, 0xe8, 0xaa, 0x35, 0x67, 0xb8,
                                         0xae, 0xcc, 0x28, 0x06, 0x91, 0x9d, 0x6e, 0x65, 0xf1, 0x4a, 0xe4,
                                         0xf7, 0x91, 0xb4, 0x8e, 0x4a, 0xd3, 0x74, 0xbf, 0x97, 0x69};
@@ -188,12 +181,6 @@ bool host_npdm_valid(const uint8_t *npdm, size_t n) {
 
 bool stage_npdm(const uint8_t *host, size_t host_size, const uint8_t *game, size_t game_size, uint8_t **out, char *err,
                 size_t errn) {
-    // A second look at an NPDM already checked where it was read (hosts_npdm -> npdm_host_ok: a
-    // Switch 1 host's ACID signature, a Switch 2 host's code data under the key its own ACID carries).
-    // Nintendo's RSA-3072 ACID key is not known here, so a Switch 2 NPDM's signature cannot be checked
-    // at all and its shape is as far as this gets; the console's Loader checks the ACID at launch.
-    // The game's own NPDM (what convert keeps since 1.3.0; the host's goes in when the game is switched in) is
-    // taken as it is: a rebuilt dump's isn't signed, and needn't be (issue 22).
     bool own = host_size == game_size && !memcmp(host, game, host_size);
     if (!own && !host_npdm_valid(host, host_size) && !npdm_acid_signed(host, host_size) &&
         npdm_acid_key_bits(host, host_size) != 3072)
@@ -270,12 +257,10 @@ bool stage_image(const StageExefs *x, const uint8_t *npdm, size_t npdm_size, siz
     return true;
 }
 
-// ---- permissions
-
 typedef struct {
     const uint8_t *aci, *acid;
     uint32_t aci_size, acid_size;
-    uint32_t acid_hdr;   // where the ACID header starts: 0x200 (Switch 1, RSA-2048), 0x300 (Switch 2, RSA-3072)
+    uint32_t acid_hdr;
     const uint8_t *data;
     size_t size;
 } Npdm;
@@ -302,7 +287,6 @@ static const uint8_t *region(const uint8_t *block, uint32_t block_size, uint32_t
     return block + off;
 }
 
-// A kernel capability word's type: the number of low one bits (32 = an empty word, skipped).
 static int cap_id(uint32_t v) {
     int k = 0;
     while (k < 32 && (v >> k & 1)) k++;
@@ -322,19 +306,19 @@ int npdm_fit_acid(uint8_t *npdm, size_t n, char *note, size_t noten) {
     for (uint32_t i = 0; i + 4 <= kn; i += 4) {
         uint32_t v = rd32(k + i), want = v;
         int id = cap_id(v);
-        if (id < 13 || id > 16) continue;   // application type, kernel version, handle table, debug flags
+        if (id < 13 || id > 16) continue;
         uint32_t r = 0;
         bool found = false;
         for (uint32_t j = 0; !found && j + 4 <= dn; j += 4)
             if (cap_id(rd32(dk + j)) == id) found = true, r = rd32(dk + j);
-        if (!found) want = 0xFFFFFFFFu;   // the ACID has none: the word goes (an empty word is skipped)
-        else if (id == 13 || id == 14) want = r;   // must equal
-        else if (id == 15) {   // the handle table no larger than the ACID's
+        if (!found) want = 0xFFFFFFFFu;
+        else if (id == 13 || id == 14) want = r;
+        else if (id == 15) {
             uint32_t size = (v >> 16) & 0x3ff, limit = (r >> 16) & 0x3ff;
             if (size > limit) want = (v & ~(0x3ffu << 16)) | limit << 16;
-        } else {   // debug flags: a subset of the ACID's, at most one
+        } else {
             uint32_t flags = (v >> 17) & 7 & (r >> 17) & 7;
-            flags &= (uint32_t)-(int32_t)flags;   // the lowest one
+            flags &= (uint32_t)-(int32_t)flags;
             want = 0xFFFFu | flags << 17;
         }
         if (want == v) continue;
@@ -353,9 +337,6 @@ int npdm_fit_acid(uint8_t *npdm, size_t n, char *note, size_t noten) {
     return changed;
 }
 
-// The ACI0's file-system access header: u8 version, u64 flags at +4, then offset/size pairs (from its start) of
-// the content-owner info (+0xc) and the save-data-owner info (+0x14). The latter is a u32 count, one access byte
-// per owner, padding to 4, then the owners' IDs.
 int npdm_save_owners(const uint8_t *npdm, size_t n, uint64_t *out, int max) {
     Npdm x;
     if (!npdm_open(npdm, n, &x)) return -1;
@@ -378,7 +359,7 @@ static uint64_t fs_flags(const uint8_t *block, uint32_t block_size, uint32_t at)
 }
 
 typedef struct {
-    uint32_t syscalls[8];      // bitmap of 256
+    uint32_t syscalls[8];
     bool thread;
     int lowest, highest, min_core, max_core;
     int handle_table, program_type, debug_flags;
@@ -452,7 +433,6 @@ int stage_policy(const uint8_t *game, size_t game_size, const uint8_t *host, siz
     if (!npdm_open(game, game_size, &g) || !npdm_open(host, host_size, &h))
         return add_line(out, n, max, POLICY_WARNING, "The game's permissions could not be read.");
     bool gaps = false;
-    // services
     uint32_t gs, hs;
     const uint8_t *gr = region(g.aci, g.aci_size, 0x28, &gs), *hr = region(h.aci, h.aci_size, 0x28, &hs);
     char missing[256] = "";
@@ -481,7 +461,6 @@ int stage_policy(const uint8_t *game, size_t game_size, const uint8_t *host, siz
                  "them fails; many games only use such services optionally and run anyway.", H, missing);
         n = add_line(out, n, max, POLICY_WARNING, text);
     }
-    // file-system rights
     uint64_t host_fs = fs_flags(h.aci, h.aci_size, 0x20) & fs_flags(h.acid, h.acid_size, h.acid_hdr + 0x20);
     uint64_t game_fs = fs_flags(g.aci, g.aci_size, 0x20);
     for (int bit = 0; bit < 64; bit++) {
@@ -559,10 +538,8 @@ int stage_policy(const uint8_t *game, size_t game_size, const uint8_t *host, siz
                  gk.kernel_version, H, hk.kernel_version);
         n = add_line(out, n, max, POLICY_NOTE, text);
     }
-    // memory for graphics (META 0x10): a Switch 2 game in a host has the host's, and ends when a mapping of its
-    // graphics is refused for lack of it (nx2-flow); a limit, so a game that uses less runs
     uint32_t ggfx = rd32(game + 0x10), hgfx = rd32(host + 0x10);
-    if (rd64(g.aci + 0x10) >> 56 == 0x04 && ggfx > hgfx) {
+    if (rd64(g.aci + 0x10) >> 56 == 0x04 && ggfx > hgfx && !NPDM_GFX_RAISABLE(ggfx)) {
         snprintf(text, sizeof(text), "%s has less memory for graphics (%u MiB) than the game was made for (%u MiB). In "
                  "it the game may close when it draws a lot.", H, hgfx >> 20, ggfx >> 20);
         n = add_line(out, n, max, POLICY_WARNING, text);
@@ -570,43 +547,36 @@ int stage_policy(const uint8_t *game, size_t game_size, const uint8_t *host, siz
     return n;
 }
 
-// ---- RomFS
-
 typedef struct {
     uint64_t virt, len, phys, upper;
-    uint8_t src;       // 0 base, 1 patch
-    uint8_t raw;       // stored unencrypted
-    uint8_t sparse;    // base, stored packed at `pos` (NCA offset) but encrypted for its section offset `phys`
+    uint8_t src;
+    uint8_t raw;
+    uint8_t sparse;
     uint64_t pos;
 } Extent;
 
 typedef struct {
     Nca *base, *patch;
     NcaSection bs, ps;
-    const uint8_t *fs;          // the IVFC header's section (patch when patched)
+    const uint8_t *fs;
     int levels;
     uint64_t off[6], size[6];
     uint32_t log2[6];
-    uint64_t vsize;             // the (patched) section's size
+    uint64_t vsize;
     Extent *ext;
     size_t next, cap;
-    // a sparse base section (cartridge base with a bundled update): its map, 20-byte rows (virtual offset,
-    // packed offset, storage 0 = held / 1 = absent); sp_count 0 with sparse set = nothing held at all
     bool sparse;
     uint8_t *sp_rows;
     uint32_t sp_count;
     uint64_t sp_phys, sp_table, sp_upper;
-    // the compression layer (newer games): the hash tree's data level holds packed blocks and, at pk_off, their
-    // table (a bucket tree of 0x18-byte rows); the RomFS is what those blocks unpack to
     bool packed;
     uint64_t pk_off, pk_size;
     uint8_t pk_hdr[16];
-    VfsFile *pk_file;           // the data level as staged on the SD card, while it is unpacked
-    // the data level's hash table, for the blocks unpack reads back from the card
+    VfsFile *pk_file;
     const uint8_t *table;
     uint64_t table_size, data_size;
     size_t block;
-    uint8_t *seen;              // blocks already checked on the card
+    uint8_t *seen;
     char *err;
     size_t errn;
 } Romfs;
@@ -627,13 +597,10 @@ typedef bool (*TreeRead)(Romfs *r, uint64_t off, void *buf, size_t n);
 static bool patch_meta_read(Romfs *r, uint64_t off, void *buf, size_t n) {
     return nca_section_read(r->patch, &r->ps, off, buf, n);
 }
-// The sparse map lies after the packed data, encrypted with the section's counter whose low 32 bits are the
-// sparse generation << 16.
 static bool sparse_meta_read(Romfs *r, uint64_t off, void *buf, size_t n) {
     return nca_read_ctr(r->base, r->sp_phys + r->sp_table + off, buf, n, r->sp_upper);
 }
 
-// A bucket tree (the patch's tables, or a sparse map): its rows, entry_size bytes each.
 static bool bucket_tree_from(Romfs *r, TreeRead read, uint64_t table_off, uint64_t table_size, const uint8_t *hdr,
                              size_t entry_size, uint8_t **rows_out, uint32_t *count_out, uint64_t *end_out);
 static bool bucket_tree(Romfs *r, uint64_t table_off, uint64_t table_size, const uint8_t *hdr, size_t entry_size,
@@ -687,12 +654,11 @@ static const char SPARSE_HOLE[] =
     "update keeps only what that update reads. Convert the cartridge image without another update (its own update is "
     "used then), or use a full dump of the base game.";
 
-// The map of a sparse base section (sw2_sparse.py on the PC is the same reader).
 static bool sparse_load(Romfs *r) {
     const uint8_t *fs = r->bs.fs;
     r->sparse = true;
     int32_t count = (int32_t)rd32(fs + 0x160);
-    if (count == 0) return true;   // the cartridge holds nothing of this section
+    if (count == 0) return true;
     r->sp_table = rd64(fs + 0x148);
     uint64_t table_size = rd64(fs + 0x150);
     r->sp_phys = rd64(fs + 0x168);
@@ -713,7 +679,6 @@ static bool sparse_load(Romfs *r) {
     return true;
 }
 
-// A piece of the base section [p, p+len) placed at virt: through the sparse map when there is one.
 static bool push_base(Romfs *r, uint64_t virt, uint64_t len, uint64_t p) {
     if (!r->sparse)
         return push(r, (Extent){virt, len, p, r->bs.upper, 0, 0, 0, 0}) || fail(r->err, r->errn, "Not enough memory.");
@@ -761,8 +726,6 @@ static bool plan(Romfs *r) {
         if (r->off[l] + r->size[l] > r->off[d])
             return fail(r->err, r->errn, "The game data's hash tree is laid out in a way SeedSwap does not handle.");
     if (r->off[d] > MAX_HASH_AREA) return fail(r->err, r->errn, "The game data's hash tree is larger than expected.");
-    // The compression layer sits above the hash tree (Atmosphère's NcaFileSystemDriver: integrity, then
-    // compression). Patched, it is the update's: the base game is then read below both.
     const uint8_t *cfs = r->patch ? r->ps.fs : r->bs.fs;
     r->pk_off = rd64(cfs + 0x178);
     r->pk_size = rd64(cfs + 0x180);
@@ -811,14 +774,13 @@ static bool plan(Romfs *r) {
             break;
         }
         if (storage == 0) {
-            if (!push_base(r, v, end - v, p)) {   // its own sentence (memory, or a piece a sparse base lacks)
+            if (!push_base(r, v, end - v, p)) {
                 free(ind);
                 free(ctr);
                 return false;
             }
             continue;
         }
-        // in the patch: split where the encryption entries change
         uint64_t at = p, left = end - v, virt = v;
         while (ok && left) {
             while (j + 1 < nctr && rd64(ctr + 16 * (size_t)(j + 1)) <= at) j++;
@@ -904,8 +866,6 @@ static bool tick(Progress *p, uint64_t add, const char *phase, uint64_t of_done,
 static void mark(uint8_t *bits, uint64_t i) { bits[i >> 3] |= (uint8_t)(1u << (i & 7)); }
 static bool marked(const uint8_t *bits, uint64_t i) { return bits[i >> 3] >> (i & 7) & 1; }
 
-// The whole blocks of the data level inside [p, p + k) (the data at b) checked against the hash table; a block the
-// piece covers only in part is marked in `later`, to be read back from the card once everything is written.
 static bool piece_ok(const uint8_t *table, uint64_t table_size, uint64_t data_size, size_t block, uint64_t p,
                      const uint8_t *b, size_t k, uint8_t *later) {
     uint64_t q = p + k, nblocks = (data_size + block - 1) / block;
@@ -917,8 +877,6 @@ static bool piece_ok(const uint8_t *table, uint64_t table_size, uint64_t data_si
     return blocks_ok(table, table_size, b0, b + (s - p), (size_t)(e - s), block);
 }
 
-// The marked blocks of the staged data level read back from the card (runs of them at once) and checked against the
-// hash table. header: the data starts with a RomFS header (it is not packed).
 static bool card_blocks(VfsFile *f, const uint8_t *table, uint64_t table_size, uint64_t data_size, size_t block,
                         const uint8_t *marks, uint8_t *buf, bool header, Progress *pr, RomfsResult *out, bool patched,
                         char *err, size_t errn) {
@@ -955,9 +913,6 @@ static bool card_blocks(VfsFile *f, const uint8_t *table, uint64_t table_size, u
     return true;
 }
 
-// ---- the compression layer
-
-// One LZ4 block (the raw block format, no frame): exactly dst_n bytes out, every read and write in bounds.
 bool stage_lz4_block(const uint8_t *src, size_t src_n, uint8_t *dst, size_t dst_n) {
     size_t ip = 0, op = 0;
     while (ip < src_n) {
@@ -975,7 +930,7 @@ bool stage_lz4_block(const uint8_t *src, size_t src_n, uint8_t *dst, size_t dst_
         memcpy(dst + op, src + ip, lit);
         ip += lit;
         op += lit;
-        if (ip == src_n) break;   // the last sequence is literals only
+        if (ip == src_n) break;
         if (src_n - ip < 2) return false;
         size_t dist = (size_t)src[ip] | (size_t)src[ip + 1] << 8;
         ip += 2;
@@ -991,7 +946,7 @@ bool stage_lz4_block(const uint8_t *src, size_t src_n, uint8_t *dst, size_t dst_
         }
         len += 4;
         if (len > dst_n - op) return false;
-        for (size_t i = 0; i < len; i++, op++) dst[op] = dst[op - dist];   // the copy may overlap itself
+        for (size_t i = 0; i < len; i++, op++) dst[op] = dst[op - dist];
     }
     return op == dst_n;
 }
@@ -1004,7 +959,6 @@ static bool packed_meta_read(Romfs *r, uint64_t off, void *buf, size_t n) {
     return vfs_read(r->pk_file, (int64_t)off, buf, n, &got) == 0 && got == n;
 }
 
-// The packed blocks' table, checked the way Atmosphère's CompressedStorage checks each row before it reads it.
 static bool packed_rows(Romfs *r, uint8_t **rows, uint32_t *count, uint64_t *end) {
     if (!bucket_tree_from(r, packed_meta_read, r->pk_off, r->pk_size, r->pk_hdr, PACK_ROW, rows, count, end))
         return fail(r->err, r->errn, "The game data's compression table is damaged.");
@@ -1035,8 +989,6 @@ static bool packed_rows(Romfs *r, uint8_t **rows, uint32_t *count, uint64_t *end
     return true;
 }
 
-// The whole blocks of a window read from the staged data level, each checked once against the hash table (what
-// unpack reads from the card is what was checked in memory before it was written).
 static bool window_ok(Romfs *r, uint64_t win, const uint8_t *data, uint64_t n) {
     uint64_t end = win + n, nblocks = (r->data_size + r->block - 1) / r->block;
     uint64_t i = (win + r->block - 1) / r->block, b1 = end >= r->data_size ? nblocks : end / r->block;
@@ -1055,8 +1007,6 @@ static bool window_ok(Romfs *r, uint64_t win, const uint8_t *data, uint64_t n) {
     return true;
 }
 
-// What unpack holds goes out at *written; the first piece must start with a RomFS header (1 if it does not, -1 when
-// a write failed).
 static int unpack_put(Wb *w, const uint8_t *ob, size_t held, uint64_t *written) {
     if (*written == 0 && (held < 8 || rd64(ob) != 0x50)) return 1;
     if (held && !wb_put(w, *written, held)) return -1;
@@ -1064,8 +1014,6 @@ static int unpack_put(Wb *w, const uint8_t *ob, size_t held, uint64_t *written) 
     return 0;
 }
 
-// The packed data level (staged at r->pk_file, checked against the hash tree) unpacked into `path`: written behind,
-// its SHA-256 taken in memory, then samples of it read back from the card.
 static bool unpack(Romfs *r, const char *path, Progress *pr, RomfsResult *out) {
     uint8_t *rows = NULL, *in = NULL;
     uint32_t count = 0;
@@ -1107,14 +1055,13 @@ static bool unpack(Romfs *r, const char *path, Progress *pr, RomfsResult *out) {
     FastSha256 whole;
     fsha256_init(&whole);
     uint64_t win = 0, win_n = 0, written = 0;
-    size_t held = 0;   // bytes in ob, to be written at `written`
+    size_t held = 0;
     uint8_t *ob = wb_buf(w);
     for (uint32_t i = 0; i < count; i++) {
         const uint8_t *e = rows + PACK_ROW * (size_t)i;
         uint64_t v = rd64(e), p = rd64(e + 8), next = i + 1 < count ? rd64(e + PACK_ROW) : end;
         uint8_t type = e[0x10];
         for (uint64_t at = 0; at < next - v;) {
-            // this row, a piece at a time (an LZ4 block is one piece: it is at most CHUNK unpacked)
             size_t k = next - v - at < CHUNK ? (size_t)(next - v - at) : CHUNK;
             if (CHUNK - held < k) {
                 int put = unpack_put(w, ob, held, &written);
@@ -1128,7 +1075,7 @@ static bool unpack(Romfs *r, const char *path, Progress *pr, RomfsResult *out) {
             else {
                 uint64_t from = type == PACK_LZ4 ? p : p + at, n = type == PACK_LZ4 ? rd32(e + 0x14) : k;
                 if (from < win || from + n > win + win_n) {
-                    win = from / r->block * r->block;   // windows on block boundaries: every block in one is whole
+                    win = from / r->block * r->block;
                     if (from + n > win + CHUNK) win = from;
                     win_n = r->pk_off - win < CHUNK ? r->pk_off - win : CHUNK;
                     if (!packed_meta_read(r, win, in, (size_t)win_n)) {
@@ -1169,7 +1116,6 @@ static bool unpack(Romfs *r, const char *path, Progress *pr, RomfsResult *out) {
     out->ms += plat_ms() - t0;
     out->wait_ms += wb_wait_ms(w);
 
-    // the card: the size, then the samples taken while writing
     f = vfs_open(VFS_SD, path, false);
     if (!f || vfs_size(f) != (int64_t)end) {
         fail(r->err, r->errn, "The game data file on the SD card does not have the size it was written with.");
@@ -1233,7 +1179,7 @@ bool stage_romfs(Nca *base, Nca *patch, const char *path, ProgressFn cb, RomfsRe
     Wb *w = NULL;
     bool ok = false, created = false;
     char packed[300] = "";
-    const char *staged = path;   // where the data level goes: romfs.bin, or beside it while it is packed
+    const char *staged = path;
     if (!plan(&r)) goto done;
     if (r.packed) {
         snprintf(packed, sizeof(packed), "%s.packed", path);
@@ -1261,13 +1207,10 @@ bool stage_romfs(Nca *base, Nca *patch, const char *path, ProgressFn cb, RomfsRe
         fail(err, errn, "Not enough memory.");
         goto done;
     }
-    // compressed dumps (.nsz, .xcz) in the order the data lies in them (each unpacks front to back); the others in
-    // the game data's own order: romfs.bin is then written front to back and its SHA-256 taken on the way
     bool compressed = base->ncz || (patch && patch->ncz);
     qsort(r.ext, r.next, sizeof(Extent), compressed ? cmp_extent : cmp_virt);
     Progress pr = {.cb = cb, .total = hash_end + data_size + (r.packed ? data_size : 0)};
 
-    // 1. the hash levels, checked against the master hash before anything is written
     for (size_t i = 0; i < r.next; i++) {
         const Extent *e = &r.ext[i];
         if (e->virt >= hash_end) continue;
@@ -1304,8 +1247,6 @@ bool stage_romfs(Nca *base, Nca *patch, const char *path, ProgressFn cb, RomfsRe
     const uint8_t *table = hashes + r.off[d - 1];
     uint64_t table_size = r.size[d - 1];
 
-    // 2. the data, each piece checked in memory against the hash table and written where it belongs by the writer
-    // thread while the next piece is read
     vfs_delete(VFS_SD, staged);
     if (vfs_create(VFS_SD, staged, (int64_t)data_size) != 0) {
         snprintf(err, errn, "SeedSwap could not create a %.2f GB file on the SD card (%s).", (double)data_size / 1e9,
@@ -1333,7 +1274,7 @@ bool stage_romfs(Nca *base, Nca *patch, const char *path, ProgressFn cb, RomfsRe
         if (from >= to) continue;
         for (uint64_t at = from; at < to;) {
             uint64_t p = at - data_off;
-            size_t k = CHUNK - (size_t)(p % block);   // pieces end on block boundaries where they can
+            size_t k = CHUNK - (size_t)(p % block);
             if (to - at < k) k = (size_t)(to - at);
             uint8_t *b = wb_buf(w);
             if (!extent_read(&r, e, at - e->virt, b, k)) {
@@ -1346,7 +1287,7 @@ bool stage_romfs(Nca *base, Nca *patch, const char *path, ProgressFn cb, RomfsRe
                                : "the dump is damaged. Dump or download it again.");
                 goto done;
             }
-            if (p == sha_next) {   // the whole file's SHA-256, while the pieces come in order
+            if (p == sha_next) {
                 fsha256_update(&whole, b, k);
                 sha_next += k;
             } else sha_next = UINT64_MAX;
@@ -1377,8 +1318,6 @@ bool stage_romfs(Nca *base, Nca *patch, const char *path, ProgressFn cb, RomfsRe
         out->sha_known = true;
     }
 
-    // 3. the card: the blocks no single piece covered, the first, one in every 64 MiB and the last (with a packed
-    // data level also its table), read back and checked against the hash table
     f = vfs_open(VFS_SD, staged, false);
     if (!f || vfs_size(f) != (int64_t)data_size) {
         fail(err, errn, "The game data file on the SD card does not have the size it was written with.");
@@ -1387,8 +1326,6 @@ bool stage_romfs(Nca *base, Nca *patch, const char *path, ProgressFn cb, RomfsRe
     for (uint64_t m = 0; m < data_size; m += WB_SPOT_EVERY) mark(marks, m / block);
     if (nblocks) mark(marks, nblocks - 1);
     if (copied != data_size) {
-        // the pieces did not cover the data (no dump seen so far does that): blocks nothing was written to are
-        // checked too, so all of it is read back, as before the in-memory check
         app_log("romfs: the pieces cover %llu of %llu bytes; all of it is read back", (unsigned long long)copied,
                 (unsigned long long)data_size);
         memset(marks, 0xff, (size_t)(nblocks / 8 + 1));
@@ -1399,8 +1336,6 @@ bool stage_romfs(Nca *base, Nca *patch, const char *path, ProgressFn cb, RomfsRe
     if (!card_blocks(f, table, table_size, data_size, block, marks, buf, !r.packed, &pr, out, patch != NULL, err, errn))
         goto done;
 
-    // 4. a packed data level, now checked: unpacked into romfs.bin (the blocks it reads from the card are checked
-    // as they come)
     if (r.packed) {
         r.pk_file = f;
         f = NULL;
@@ -1419,7 +1354,7 @@ bool stage_romfs(Nca *base, Nca *patch, const char *path, ProgressFn cb, RomfsRe
     out->restarts = (base->ncz ? ncz_restarts(base->ncz) : 0) + (patch && patch->ncz ? ncz_restarts(patch->ncz) : 0);
     ok = true;
 done:
-    wb_free(w);   // before the file: the writer may still hold it
+    wb_free(w);
     if (f) vfs_close(f);
     if (!ok && created) vfs_delete(VFS_SD, staged);
     free(hashes);

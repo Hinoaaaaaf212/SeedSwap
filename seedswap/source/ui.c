@@ -16,8 +16,6 @@
 #include "users.h"
 #include "util.h"
 
-// ---- theme: dark and flat like the Switch 2's menus, in SeedSwap's own colours (seed green, teal, sky
-// blue), with a soft glow around the selected row
 #define C_BG_TOP HEX(0x1d2022)
 #define C_BG HEX(0x17191a)
 #define C_PANEL RGBA(255, 255, 255, 9)
@@ -39,7 +37,6 @@
 #define C_DARK HEX(0x17191a)
 #define C_SCROLL HEX(0x5c6266)
 
-// the selected row's frame, from its left edge clockwise: green into blue on the right and back
 static const Color SEL_RING[] = {HEX(0x3ddc97), HEX(0x40d9c6), HEX(0x4cc3ff), HEX(0x7ea6ff), HEX(0x4cc3ff),
                                  HEX(0x40d9c6)};
 #define SEL_RING_N ((int)(sizeof(SEL_RING) / sizeof(*SEL_RING)))
@@ -55,12 +52,11 @@ typedef enum {
     ACT_DELETE_GAME, ACT_ADOPT, ACT_LINK
 } Action;
 
-#define DEL_MAX 104   // a game's base and update, or up to AOC_MAX_ADD_ONS DLC dumps
+#define DEL_MAX 104
 
-typedef struct { bool app; int i; } HostRow;   // a row of the host list: a host, or an installed game
-typedef struct { int game, mod; } ModRow;      // a row of the Mods page: a game's mod (-1: mods whose folder is gone)
+typedef struct { bool app; int i; } HostRow;
+typedef struct { int game, mod; } ModRow;
 
-// the header rule, the footer rule, the page list on the left, then the content: a list and its details
 #define HEAD_Y 86
 #define FOOT_Y 648
 #define EDGE_X 30
@@ -83,9 +79,9 @@ static struct {
     DlgKind dlg;
     Action act;
     int act_arg;
-    char act_path[256];  // the dump an action works on
-    int dlc_all_n;       // the Add DLC dialog: the game's dumps on the card not built in yet (X adds them all)
-    bool dlc_all;        // ACT_DLC_ADD with all of them
+    char act_path[256];
+    int dlc_all_n;
+    bool dlc_all;
     char dlg_title[128], dlg_body[1400];
     Color dlg_color;
     float prog;
@@ -94,85 +90,77 @@ static struct {
     char *log;
     int log_lines, log_scroll;
     char keys_path[48];
-    const char *title_keys;   // title.keys' path, NULL when the card has none (optional)
-    bool auto_compat;   // look at the active game's Nintendo patches once, at start
-    bool compat_auto_run;  // the running ACT_COMPAT was started by SeedSwap, not by a button
-    ConvertPlan plan;      // the dumps being converted
+    const char *title_keys;
+    bool auto_compat;
+    bool compat_auto_run;
+    ConvertPlan plan;
     int plan_prog, choose_sel;
-    bool allow_older;      // the user confirmed converting an older version
-    char home_base[320], home_update[320];   // the dumps the Add to HOME dialog installs
-    HomeInstall home;      // what it installs (home_check)
-    bool home_ours;        // SeedSwap added this game to HOME before (X removes it)
-    char home_stub[96];    // the package made from a .nup for the dialog (nupkg.h); deleted when it closes
-    char home_nup[320];    // that .nup: X on it also adds the game to the library and switches it in
-    // before a game goes on HOME: the name and icon its HOME entry gets (DLG_HOMESTYLE, titleinfo.h); a Switch 1
-    // dump has its own name, so only the icon is chosen
+    bool allow_older;
+    char home_base[320], home_update[320];
+    HomeInstall home;
+    bool home_ours;
+    char home_stub[96];
+    char home_nup[320];
     int hs_nsp, hs_sel;
     bool hs_icon_only;
     uint64_t hs_id;
-    uint64_t hs_app;          // a game on HOME whose icon is changed (Change the icon); 0 = one being added
-    char hs_dump_name[128];   // the dump's own name, used when none is chosen
-    char hs_name[128];        // typed in or downloaded; "" = the dump's
+    uint64_t hs_app;
+    char hs_dump_name[128];
+    char hs_name[128];
     bool hs_name_typed;
     uint32_t hs_store_languages;
-    char hs_publisher[96];    // from the store page; "" = the dump's or Unknown
-    uint8_t *hs_icon;         // a 384 x 384 JPEG; NULL = the dump's icon, or SeedSwap's if missing
+    char hs_publisher[96];
+    uint8_t *hs_icon;
     size_t hs_icon_n;
     char hs_icon_from[128];
     Image hs_preview;
     char hs_status[300];
-    HomeInstall home_installs[HOME_MAX_INSTALLS];   // the Home tab: SeedSwap's installs on HOME
+    HomeInstall home_installs[HOME_MAX_INSTALLS];
     int home_count;
     int home_pick[MAX_NSPS], home_pick_count, home_pick_sel, home_pick_top;
-    // which library game an unrecognised one is (DLG_LINK): row 0 adds it as a new game, rows 1.. are link[]
     int link[MAX_GAMES], link_rows, link_sel, link_top, link_unknown, link_game;
     uint64_t link_program;
     bool home_pick_added[MAX_NSPS];
     int home_action_sel;
-    int home_dlc[MAX_NSPS], home_dlc_n;   // ACT_HOME_DLC: the DLC dumps for U.home (U.nsps indices)
-    bool home_remove_prompt;  // Add to HOME also hides the update notice (Y)
-    HomeWhere home_where;     // where Add to HOME puts the game: the SD card (X) or system memory (A)
-    bool home_where_ok[2];    // the console can install there (an SD card that isn't microSD Express can't)
+    int home_dlc[MAX_NSPS], home_dlc_n;
+    bool home_remove_prompt;
+    HomeWhere home_where;
+    bool home_where_ok[2];
     int64_t home_where_free[2];
     char home_where_why[2][200];
-    bool home_ok[2];          // each choice can be done (home_why: else why not)
+    bool home_ok[2];
     char home_why[2][400];
-    HomeInstall home_info[2]; // what each choice installs (home_check)
-    bool vl_hidden;           // SeedSwap has hidden update notices (home_updates_hidden)
-    VfsEntry *icons;          // the icon picker (DLG_ICONS): pictures in SS_ROOT/icons
+    HomeInstall home_info[2];
+    bool vl_hidden;
+    VfsEntry *icons;
     int icon_count, icon_sel, icon_top;
-    char del_paths[DEL_MAX][320];  // the dumps a finished conversion or DLC add offers to delete
+    char del_paths[DEL_MAX][320];
     int del_n;
-    bool del_dlc;            // they are DLC dumps
+    bool del_dlc;
     int64_t del_bytes;
-    bool del_saves_offer;    // the game being deleted has saves: X deletes them too
-    bool del_saves;          // and X was pressed
-    bool del_lib;            // ACT_HOME_CLEAN: also delete the library copy
-    int del_lib_game;        // its library index
-    UserRow users[USERS_MAX];  // the play-user list (users.h)
+    bool del_saves_offer;
+    bool del_saves;
+    bool del_lib;
+    int del_lib_game;
+    UserRow users[USERS_MAX];
     int user_count, user_sel;
-    // the host list (-): the hosts, then the installed games that could become one
     HostRow host_rows[HOSTS_MAX + 64];
     int host_row_count, host_sel, host_top;
-    AppEntry apps[64];         // installed games that could become a host
+    AppEntry apps[64];
     int app_count;
-    // the Mods page, read when it is opened: each game's mods, then one row per mod
-    // rows of a game kaiHEN serves as itself have game = MAX_GAMES + its index in ktitles
     ModSet mod_sets[MAX_GAMES + KAIHEN_TITLES_MAX];
     ModRow mod_rows[(MAX_GAMES + KAIHEN_TITLES_MAX) * MODS_MAX];
     int mod_row_count;
     bool mods_loaded;
     KaihenTitle ktitles[KAIHEN_TITLES_MAX];
-    Game kgames[KAIHEN_TITLES_MAX];   // their names and IDs, for the rows
+    Game kgames[KAIHEN_TITLES_MAX];
     int ktitle_count;
 } U;
 
-// the HOME name and icon dialog's rows: download, name, icon, continue; a Switch 1 game has no name row
 static int hs_rows(void) { return U.hs_icon_only ? 3 : 4; }
 static int hs_row(int i) { return U.hs_icon_only && i ? i + 1 : i; }
 
-// ---- small helpers
-static int text_h(int font, int w, const char *s) {  // measure a wrapped paragraph
+static int text_h(int font, int w, const char *s) {
     gfx_clip((Rect){0, 0, 0, 0});
     int h = gfx_text_wrap(font, 0, 0, w, 0, 0, s);
     gfx_unclip();
@@ -185,7 +173,6 @@ static void text_center(int font, Rect r, Color c, const char *s) {
 
 static Color tint(Color c, unsigned a) { return (c & 0x00ffffffu) | ((Color)a << 24); }
 
-// button glyphs, 30 high: the face buttons round, the shoulder buttons rounded squares, "LR" both shoulders
 static bool face_button(const char *btn) { return strlen(btn) == 1 && btn[0] != 'L' && btn[0] != 'R'; }
 
 static int glyph_w(const char *btn) {
@@ -207,7 +194,6 @@ static int button_glyph(int x, int y, const char *btn, Color bg, Color fg) {
 
 static int hint_w(const char *btn, const char *label) { return glyph_w(btn) + 10 + gfx_text_width(FONT_BODY, label); }
 
-// y: the glyph's top
 static int hint(int x, int y, const char *btn, const char *label) {
     int w = button_glyph(x, y, btn, C_TEXT, C_DARK);
     gfx_text(FONT_BODY, x + w + 10, y + (30 - gfx_line_height(FONT_BODY)) / 2, C_TEXT, label);
@@ -221,7 +207,6 @@ static int pill(int x, int y, const char *text, Color bg, Color fg) {
     return w;
 }
 
-// the selected row: a faint glow fading out around it, a lighter fill, the coloured frame
 static void sel_frame(Rect r, Color fill) {
     for (int d = 3; d >= 1; d--) {
         Color glow[SEL_RING_N];
@@ -232,7 +217,6 @@ static void sel_frame(Rect r, Color fill) {
     gfx_round_outline_conic(r, 14, 3, SEL_RING, SEL_RING_N);
 }
 
-// a row of a dialog's list: a card, framed when selected (dim when it can't be chosen)
 static void card_row(Rect r, bool sel, bool off) {
     if (!sel) gfx_round(r, 14, C_PANEL2);
     else if (off) {
@@ -241,7 +225,6 @@ static void card_row(Rect r, bool sel, bool off) {
     } else sel_frame(r, C_SEL_DLG);
 }
 
-// the rules between a list's rows (none next to the selected row) and the selected row's frame
 static void list_rows(Rect area, int rowh, int first, int count, int per, int sel) {
     int n = count - first < per ? count - first : per;
     for (int k = 0; k + 1 < n; k++)
@@ -306,8 +289,6 @@ static void scrollbar(Rect area, int top, int count, int per_page) {
 
 static void panel(Rect r) { gfx_round(r, 16, C_PANEL); }
 
-// the add-ons game.ini lists as built in; more than 3 are shown as a number
-// SeedSwap's install of game app on HOME that holds the whole game (it doesn't run from a library copy), or -1
 static int home_whole(uint64_t app) {
     for (int i = 0; i < U.home_count; i++)
         if (U.home_installs[i].app_id == app && !U.home_installs[i].files_sd) return i;
@@ -320,7 +301,6 @@ static int dlc_count(const Game *g) {
     return n;
 }
 
-// a settings-style row, INFO_H high: the name on the left, the value on the right, a rule under it
 static void info_row(int x, int y, int w, const char *key, const char *val, Color vc) {
     gfx_text(FONT_SMALL, x, y + (INFO_H - gfx_line_height(FONT_SMALL)) / 2, C_DIM, key);
     int vy = y + (INFO_H - gfx_line_height(FONT_BODY)) / 2, room = w - 140, vw = gfx_text_width(FONT_BODY, val);
@@ -341,7 +321,6 @@ static void notice(Rect r, Color accent, const char *title, const char *body) {
     gfx_text_wrap(FONT_SMALL, r.x + 20, y, r.w - 36, lines < 1 ? 1 : lines, C_DIM, body);
 }
 
-// a notice sized to its text, sitting on `bottom`
 static int notice_height(int w, const char *title, const char *body) {
     return 26 + (title ? gfx_line_height(FONT_BODY_BOLD) + 2 : 0) + text_h(FONT_SMALL, w - 36, body);
 }
@@ -350,22 +329,18 @@ static void notice_bottom(int x, int bottom, int w, Color accent, const char *ti
     notice((Rect){x, bottom - h, w, h}, accent, title, body);
 }
 
-// mods that are on and usable
 static int mods_on(const ModSet *s) {
     int n = 0;
     for (int i = 0; i < s->count; i++) n += s->mods[i].on && !s->mods[i].problem[0];
     return n;
 }
 
-// a row of the Mods page: a library game's, or (game >= MAX_GAMES) a game kaiHEN serves as itself
 static const KaihenTitle *row_kaihen(int game) { return game >= MAX_GAMES ? &U.ktitles[game - MAX_GAMES] : NULL; }
 static const Game *row_game(int game) { return game >= MAX_GAMES ? &U.kgames[game - MAX_GAMES] : &U.lib.games[game]; }
 static const char *row_blocker(int game) {
     return game >= MAX_GAMES ? lib_kaihen_blocker(&U.lib, row_kaihen(game)) : lib_mods_blocker(&U.lib, game);
 }
 
-// ---- data refresh
-// One line on Nintendo's compatibility patches for a game.
 static void compat_text(const Game *g, char *out, size_t n, Color *c) {
     const CompatInfo *ci = &g->compat;
     switch (ci->state) {
@@ -404,7 +379,7 @@ static void reload(void) {
     U.home_count = home_list(U.home_installs, HOME_MAX_INSTALLS);
     U.vl_hidden = home_updates_hidden();
     if (U.sel[TAB_HOME] >= U.home_count + 1) U.sel[TAB_HOME] = U.home_count ? U.home_count - 1 : 0;
-    bool named = false;   // a dump whose file name gives no name: the console's name for the game
+    bool named = false;
     for (int i = 0; i < U.nsp_count; i++) {
         NspInfo *n = &U.nsps[i];
         if (n->name[0] || n->kind == NSP_DLC || !n->title_id) continue;
@@ -434,7 +409,7 @@ static void load_log(void) {
         size_t got = 0;
         if (U.log && vfs_read(f, size - want, U.log, (size_t)want, &got) == 0) {
             U.log[got] = 0;
-            if (want < size) {  // start at a whole line
+            if (want < size) {
                 char *nl = strchr(U.log, '\n');
                 if (nl) memmove(U.log, nl + 1, strlen(nl + 1) + 1);
             }
@@ -445,7 +420,7 @@ static void load_log(void) {
     U.log_lines = 0;
     for (char *p = U.log; *p; p++)
         if (*p == '\n') U.log_lines++;
-    U.log_scroll = 0;  // 0 = newest at the bottom
+    U.log_scroll = 0;
 }
 
 static void open_users(void);
@@ -455,10 +430,10 @@ void ui_init(void) {
     memset(&U, 0, sizeof(U));
     reload();
     U.auto_compat = true;
-    if (!U.lib.play_user_set) {   // first start (or the play user is gone): ask who plays
+    if (!U.lib.play_user_set) {
         U.tab = TAB_SAVES;
         open_users();
-    } else if (!U.lib.host_chosen) open_hosts();   // no host picked yet: ask which
+    } else if (!U.lib.host_chosen) open_hosts();
 }
 
 void ui_exit(void) {
@@ -466,7 +441,6 @@ void ui_exit(void) {
     free(U.log);
 }
 
-// ---- dialogs
 static void message(Color c, const char *title, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
 #include <stdarg.h>
 static void message(Color c, const char *title, const char *fmt, ...) {
@@ -479,12 +453,10 @@ static void message(Color c, const char *title, const char *fmt, ...) {
     va_end(ap);
 }
 
-static int user_pitch(void) { return U.user_count > 5 ? 50 : 58; }  // up to 8 users fit on the screen
+static int user_pitch(void) { return U.user_count > 5 ? 50 : 58; }
 
-// ---- hosts (-): the hosts, then every installed game that could become one
 #define HOST_ROWS 6
 
-// what a host holds, for its row
 static void host_line(int i, char *out, size_t n) {
     const Library *L = &U.lib;
     const Host *h = &L->hs.list[i];
@@ -791,7 +763,7 @@ static void draw_dialog(void) {
         const char *no = U.act == ACT_DELETE_DUMPS || U.act == ACT_HOME_CLEAN ? "Keep" : "Cancel";
         bx -= hint_w("B", no);
         hint(bx, by, "B", no);
-        if (U.act == ACT_HOME_ADD) {   // each only when it can be done
+        if (U.act == ACT_HOME_ADD) {
             if (U.home_ok[HOME_NAND]) {
                 bx -= 28 + hint_w("A", "System memory");
                 hint(bx, by, "A", "System memory");
@@ -839,7 +811,6 @@ static void home_stub_drop(void) {
     U.home_stub[0] = 0;
 }
 
-// Progress of a job B can stop (the HOME install).
 static bool home_progress(float frac, const char *text) {
     progress_cb(frac, text);
     return !plat_poll_stop();
@@ -849,7 +820,6 @@ static bool progress_cb(float frac, const char *text) {
     uint64_t now = plat_ms();
     U.prog = frac;
     snprintf(U.prog_text, sizeof(U.prog_text), "%s", text ? text : "");
-    // a redraw is the whole screen in software, on the thread that reads the game data: about 7 a second
     if (now - U.prog_last < 150 && frac < 1.f && U.prog_last) return true;
     U.prog_last = now;
     redraw();
@@ -866,8 +836,6 @@ static void begin_progress(const char *title) {
     redraw();
 }
 
-// ---- Add to HOME from a .nup: the game goes into the library, onto HOME, and into its own host, in one go
-
 static int game_by_title(uint64_t id) {
     for (int i = 0; i < U.lib.count; i++)
         if (!U.lib.games[i].builtin && U.lib.games[i].title_id == id) return i;
@@ -876,8 +844,6 @@ static int game_by_title(uint64_t id) {
 
 static bool game_has_files(const Game *g) { return g->parked || g->active || g->host >= 0; }
 
-// A HOME install that holds only the game's code, its files coming from the library copy: the new flag, or an
-// older install whose installed bytes are far smaller than the game's files.
 static bool home_code_only(const HomeInstall *h) {
     if (h->files_sd) return true;
     int gi = game_by_title(h->app_id);
@@ -886,12 +852,10 @@ static bool home_code_only(const HomeInstall *h) {
     return g->romfs_size > 0 && h->bytes > 0 && h->bytes < g->romfs_size / 4;
 }
 
-// A Switch 2 game in system memory that lost the host signature its programs need (an earlier full move).
 static bool home_broken(const HomeInstall *h) {
     return h->where == HOME_NAND && !h->files_sd && (h->app_id >> 56) == 0x04 && !h->signer[0] && h->code_infos == 0;
 }
 
-// Why the game couldn't be switched into its own host afterwards (NULL: nothing known against it).
 static const char *home_nup_blocker(uint64_t app) {
     static char why[200];
     const Library *L = &U.lib;
@@ -905,13 +869,11 @@ static const char *home_nup_blocker(uint64_t app) {
     return NULL;
 }
 
-// With SeedSwap's plugin, a game on HOME starts once SeedSwap has handed the plugin FS's process this boot.
 static const char *home_start_note(void) {
     return plat_signature_source() == SIGSRC_HEN ? "It starts only while kaiHEN is running."
         : "It starts only while kaiHEN is running. After each kaiHEN start, open SeedSwap once first.";
 }
 
-// With "Hide update notice" on, after Add to HOME: what to add to its message.
 static void hide_notice(const HomeInstall *res, char *out, size_t n) {
     char e2[300];
     out[0] = 0;
@@ -929,14 +891,11 @@ static bool step_progress(float frac, const char *text) {
     return home_progress(frac < 0 ? -1.0f : g_step_from + (g_step_to - g_step_from) * frac, text);
 }
 
-// What Add to HOME does for a choice. System memory: the whole game goes there (a .nup's made from its library
-// copy). The SD card: the whole game when the card can hold installed games; else, and always for a .nup, the
-// game's files stay in its library copy and run off the card through kaiHEN (the game becomes its own host), and
-// only its code is installed: on the card when it can hold it, else in system memory. True: that last way.
 static bool home_plan(HomeWhere w, HomeTarget *t) {
     bool nup = U.home_nup[0] != 0;
     memset(t, 0, sizeof(*t));
     t->where = w;
+    t->store_languages = U.hs_store_languages;
     if (w == HOME_NAND) {
         t->files = nup ? HOME_FILES_LIBRARY : HOME_FILES_DUMP;
         return false;
@@ -954,8 +913,6 @@ static bool home_plan(HomeWhere w, HomeTarget *t) {
 
 static const char *home_update_path(void) { return U.home_nup[0] || !U.home_update[0] ? NULL : U.home_update; }
 
-// The game out of its own host (an earlier install whose files ran off the SD card): its files back in the
-// library, the host off the list. True also when it wasn't one.
 static bool home_unhost(uint64_t app, char *err, size_t errn) {
     Library *L = &U.lib;
     int hi = hosts_find(&L->hs, app);
@@ -973,7 +930,6 @@ static bool home_unhost(uint64_t app, char *err, size_t errn) {
     return true;
 }
 
-// Into the library first when it isn't there, as A on the dump does. False with the message shown.
 static bool home_to_library(bool *converted) {
     Library *L = &U.lib;
     char err[400] = "";
@@ -991,8 +947,6 @@ static bool home_to_library(bool *converted) {
     return ok;
 }
 
-// The game's files run off the SD card: into the library, its code onto HOME, the installed game made a host and
-// its library copy switched in.
 static void home_add_ownhost(const HomeTarget *t) {
     Library *L = &U.lib;
     char err[400] = "", title[200], name[128];
@@ -1044,8 +998,6 @@ out:
     U.home_nup[0] = 0;
 }
 
-// The whole game installed: the dump's NCAs, or (a .nup) made from its library copy. An earlier install whose files
-// ran off the SD card is taken out of its own host first.
 static void home_add_full(const HomeTarget *t0) {
     Library *L = &U.lib;
     HomeTarget t = *t0;
@@ -1094,8 +1046,6 @@ out:
     U.home_nup[0] = 0;
 }
 
-// Off HOME again: its host back to itself (the files go back to the library), the install removed, the host
-// taken off the list. The library copy stays.
 static void home_remove_nup(void) {
     char err[400] = "", name[128];
     uint64_t app = U.home.app_id;
@@ -1129,7 +1079,7 @@ static void run_action(void) {
         snprintf(name, sizeof(name), "%s", to->name);
         begin_progress("Switching games");
         bool ok = lib_switch(L, U.act_arg, progress_cb, err, sizeof(err));
-        char note[260];  // taken before the reload, which starts the library afresh
+        char note[260];
         snprintf(note, sizeof(note), "%s%s", L->switch_note[0] ? "\n\n" : "", L->switch_note);
         bool backed_up = L->switch_backed_up;
         reload();
@@ -1211,7 +1161,7 @@ static void run_action(void) {
         snprintf(name, sizeof(name), "%s", L->games[U.act_arg].name);
         begin_progress("Adding DLC");
         DlcResult res;
-        const char *siblings[MAX_NSPS];   // the game's other DLC dumps on the card
+        const char *siblings[MAX_NSPS];
         int nsib = 0;
         uint64_t game = 0;
         for (int i = 0; i < U.nsp_count; i++)
@@ -1222,7 +1172,7 @@ static void run_action(void) {
         bool all = U.dlc_all;
         U.dlc_all = false;
         bool ok;
-        if (all) {   // every dump of the game on the card that is not built in yet, in one go
+        if (all) {
             const char *paths[MAX_NSPS];
             int np = 0;
             paths[np++] = U.act_path;
@@ -1235,7 +1185,6 @@ static void run_action(void) {
         } else
             ok = lib_dlc_add(L, U.act_arg, U.act_path, U.keys_path, siblings, nsib, progress_cb, &res, err, sizeof(err));
         bool active = L->games[U.act_arg].active;
-        // the dumps given (with their IDs, before the list is read again), to offer deleting the ones now in
         static char tried[DEL_MAX][320];
         static uint64_t tried_id[DEL_MAX];
         int ntried = 0;
@@ -1260,7 +1209,6 @@ static void run_action(void) {
         else
             snprintf(body, sizeof(body), "Added %s to %s. %s", res.name, name,
                      active ? when_text() : "It's there next time you switch to the game.");
-        // the dumps that went in are offered for deleting, as after a conversion
         int gi = find_game(gid);
         U.del_bytes = 0;
         U.del_n = 0;
@@ -1329,7 +1277,7 @@ static void run_action(void) {
     }
     case ACT_HOME_REMOVE: {
         home_stub_drop();
-        if (U.home_nup[0] || hosts_find(&U.lib.hs, U.home.app_id) >= 0) {   // its own host: files back first
+        if (U.home_nup[0] || hosts_find(&U.lib.hs, U.home.app_id) >= 0) {
             home_remove_nup();
             break;
         }
@@ -1651,7 +1599,6 @@ static void run_action(void) {
     U.act = ACT_NONE;
 }
 
-// The play-user list (users.h). keep: the user to select again ("" = the play user).
 static void open_users_at(const char *keep) {
     U.user_count = users_rows(&U.lib, U.users, USERS_MAX);
     if (!U.user_count) {
@@ -1662,7 +1609,7 @@ static void open_users_at(const char *keep) {
     U.user_sel = -1;
     for (int i = 0; i < U.user_count && U.user_sel < 0; i++)
         if (keep[0] ? !strcmp(U.users[i].hex, keep) : U.users[i].play) U.user_sel = i;
-    for (int i = 0; i < U.user_count && U.user_sel < 0; i++)  // else the first one that can be chosen
+    for (int i = 0; i < U.user_count && U.user_sel < 0; i++)
         if (!users_change_blocker(&U.lib, &U.users[i])) U.user_sel = i;
     if (U.user_sel < 0) U.user_sel = 0;
     U.dlg = DLG_USERS;
@@ -1674,7 +1621,7 @@ static void open_users(void) { open_users_at(""); }
 
 static void users_choose(void) {
     const UserRow *u = &U.users[U.user_sel];
-    if (users_change_blocker(&U.lib, u)) return;   // the list says why
+    if (users_change_blocker(&U.lib, u)) return;
     U.act = ACT_SET_USER;
     U.act_arg = U.user_sel;
     U.dlg = DLG_CONFIRM;
@@ -1696,12 +1643,10 @@ static void users_keep_out(void) {
     open_users_at(keep);
 }
 
-// ---- header, pages and footer
-// The title on the left, the play user on the right, as the Switch 2's menus do, over a light rule.
 static void draw_header(void) {
     Library *L = &U.lib;
     int ty = (HEAD_Y - gfx_line_height(FONT_HEAD)) / 2 + 2, cy = HEAD_Y / 2 + 1;
-    gfx_circle(66, cy, 14, C_ACCENT);   // the seed
+    gfx_circle(66, cy, 14, C_ACCENT);
     gfx_circle(61, cy - 5, 5, RGBA(255, 255, 255, 90));
     int x = 92 + gfx_text(FONT_HEAD, 92, ty, C_TEXT, "SeedSwap");
     gfx_text(FONT_SMALL, x + 12, ty + font_faces[FONT_HEAD].ascent - font_faces[FONT_SMALL].ascent, C_FAINT,
@@ -1719,8 +1664,6 @@ static void draw_header(void) {
     gfx_fill((Rect){EDGE_X, HEAD_Y, EDGE_W, 1}, C_RULE);
 }
 
-// The pages down the left, the open one on a tinted pill with a seed dot; under them the host and anything
-// that needs doing.
 static void draw_sidebar(const char *status, Color sc) {
     const Library *L = &U.lib;
     int y = LIST_Y + 8;
@@ -1747,7 +1690,6 @@ static void draw_sidebar(const char *status, Color sc) {
     }
 }
 
-// the time, as the console has it ("18:40"); empty when it doesn't know
 static const char *clock_text(void) {
     static char hm[8];
     static uint64_t last;
@@ -1763,7 +1705,6 @@ static const char *clock_text(void) {
     return hm;
 }
 
-// an SD card, 18 x 22: the cut corner and the contacts in the background colour
 static void sd_icon(int x, int y) {
     gfx_round((Rect){x, y, 18, 22}, 3, C_TEXT);
     for (int k = 0; k < 6; k++) gfx_fill((Rect){x + 12 + k, y + k, 6 - k, 1}, C_BG);
@@ -1772,7 +1713,6 @@ static void sd_icon(int x, int y) {
 
 typedef struct { const char *btn, *label; } Hint;
 
-// Free space and the time on the left, the buttons on the right, under a light rule.
 static void draw_footer(const Hint *h, int n) {
     gfx_fill((Rect){EDGE_X, FOOT_Y, EDGE_W, 1}, C_RULE);
     int cy = FOOT_Y + (SCREEN_H - FOOT_Y) / 2, ty = cy - gfx_line_height(FONT_BODY) / 2;
@@ -1784,7 +1724,6 @@ static void draw_footer(const Hint *h, int n) {
     int hints = 0;
     for (int i = 0; i < n; i++) hints += hint_w(h[i].btn, h[i].label) + (i ? 32 : 0);
     const char *clock = clock_text();
-    // the clock only where the hints leave room for it
     if (clock[0] && x + 30 + gfx_text_width(FONT_BODY, clock) + 32 <= EDGE_X + EDGE_W - 14 - hints)
         gfx_text(FONT_BODY, x + 30, ty, C_TEXT, clock);
     x = EDGE_X + EDGE_W - 14;
@@ -1798,7 +1737,6 @@ static void draw_footer(const Hint *h, int n) {
 
 static void loader_status(const char **text, Color *c) {
     const Library *L = &U.lib;
-    // nothing to say when all is well; only what needs doing
     *text = NULL;
     *c = C_DIM;
     if (L->journal_pending) { *text = "The last switch didn't finish. See the Log tab."; *c = C_BAD; }
@@ -1807,10 +1745,8 @@ static void loader_status(const char **text, Color *c) {
     else if (!L->hs.klfs_on) { *text = "kaiHEN's LayeredFS isn't on."; *c = C_WARN; }
 }
 
-// when the switched game starts, for the dialogs
 static const char *when_text(void) { return when_text_for(true); }
 
-// hosted: a game in the host starts, not the host itself
 static const char *when_text_for(bool hosted) {
     static char buf[200];
     const Library *L = &U.lib;
@@ -1824,7 +1760,6 @@ static const char *when_text_for(bool hosted) {
     return buf;
 }
 
-// ---- Library
 static void draw_library(void) {
     Library *L = &U.lib;
     const int rowh = 88, per = LIST_H / rowh;
@@ -1837,7 +1772,7 @@ static void draw_library(void) {
         Rect r = {area.x, area.y + k * rowh, area.w, rowh};
         game_icon(g, (Rect){r.x + 14, r.y + 12, 64, 64}, false);
         int bx = r.x + r.w - 16;
-        const char *tag = g->active ? "Active" : !g->builtin && g->host >= 0 ? "Other host"   // in another host's folder
+        const char *tag = g->active ? "Active" : !g->builtin && g->host >= 0 ? "Other host"
                         : !g->builtin && !g->parked ? "No files" : NULL;
         if (tag) {
             bx -= gfx_text_width(FONT_SMALL, tag) + 22;
@@ -1857,7 +1792,6 @@ static void draw_library(void) {
     }
     scrollbar(area, U.scroll[TAB_LIBRARY], L->count, per);
 
-    // detail
     Rect d = {RIGHT_X, LIST_Y, RIGHT_W, LIST_H - 8};
     panel(d);
     if (!L->count) {
@@ -1888,7 +1822,6 @@ static void draw_library(void) {
         pill(px, y, in, C_PANEL2, C_DIM);
     } else if (g->parked) pill(px, y, "On SD card", C_PANEL2, C_DIM);
 
-    // facts
     char v[160], a[32], b[32];
     int fy = y + 28 + 18 > d.y + 166 ? y + 28 + 18 : d.y + 166, fx = d.x + 20, fw = d.w - 40;
     if (g->builtin) snprintf(v, sizeof(v), "Installed on the console");
@@ -1906,7 +1839,6 @@ static void draw_library(void) {
     info_row(fx, fy, fw, "Save", v, g->slot || g->active || gh ? C_TEXT : C_DIM);
     fy += INFO_H;
     if (g->title_id) {
-        // "v4.0.1 (1507328)": the display version and, when it says more, the package's version number
         char num[40] = "";
         if (g->version_code > 0 && version_code_from_text(g->version) != g->version_code)
             snprintf(num, sizeof(num), " (%lld)", (long long)g->version_code);
@@ -1916,7 +1848,6 @@ static void draw_library(void) {
         fy += INFO_H;
     }
     if (g->added[0]) {
-        // an entry that an update replaced says so, and what it was before
         if (g->prev_version[0])
             snprintf(v, sizeof(v), "%s, was %s%s%s", g->added, g->prev_version, g->source[0] ? ", from " : "", g->source);
         else snprintf(v, sizeof(v), "%s%s%s", g->added, g->source[0] ? " from " : "", g->source);
@@ -1935,11 +1866,10 @@ static void draw_library(void) {
         info_row(fx, fy, fw, "DLC", v, C_GOOD);
         fy += INFO_H;
     }
-    if (g->has_compat_words) {  // the words themselves are in game.ini and the log
+    if (g->has_compat_words) {
         info_row(fx, fy, fw, "Settings", "Nintendo's for this game", C_TEXT);
         fy += INFO_H;
     }
-    // action (sized first, so the notes above it get only the room that is left)
     Rect act = {d.x + 20, d.y + d.h - 80, d.w - 40, 60};
     const char *why = lib_switch_blocker(L, U.sel[TAB_LIBRARY]);
     const char *ntitle = NULL, *nbody = NULL;
@@ -1978,7 +1908,6 @@ static void draw_library(void) {
 
 }
 
-// X on a game: look at Nintendo's patches for it, apply them, or offer to take them off.
 static void library_compat(void) {
     Library *L = &U.lib;
     if (!L->count) return;
@@ -2078,7 +2007,6 @@ static void hosts_choose(void) {
     }
 }
 
-// a host whose own Nintendo settings the game would get too
 static void settings_note(const Game *g, const Host *H, const char *extra, char *out, size_t n) {
     snprintf(out, n, "%s has Nintendo settings that %s doesn't (%s). %s gets them too. If it acts up, try another "
              "host.\n\n", H->name, g->name, extra, g->name);
@@ -2097,7 +2025,6 @@ static void adopt_offer(int i) {
              g->host >= 0 && g->host < L->hs.count ? L->hs.list[g->host].name : "the host");
 }
 
-// Which library game the unrecognised game i is: those not in a host, the same game first.
 static void link_offer(int i) {
     Library *L = &U.lib;
     U.link_unknown = i;
@@ -2160,7 +2087,7 @@ static void library_activate(void) {
     }
     if (g->active) { message(C_ACCENT, g->name, "%s", when_text_for(!g->builtin)); return; }
     const Host *other = !g->builtin ? lib_game_host(L, g) : NULL;
-    if (other && L->host_chosen && g->host != L->host) {   // in another host: move it here, with its save
+    if (other && L->host_chosen && g->host != L->host) {
         const char *mwhy = lib_move_blocker(L, i);
         if (mwhy) { message(C_WARN, "Can't move it yet", "%s", mwhy); return; }
         U.dlg = DLG_CONFIRM;
@@ -2199,7 +2126,6 @@ static void library_activate(void) {
                  g->slot ? "picks up where you left off" : "starts with a new save", when_text_for(!g->builtin));
 }
 
-// ---- Convert
 static int find_by_title(uint64_t tid) {
     for (int i = 0; i < U.lib.count; i++)
         if (U.lib.games[i].title_id && U.lib.games[i].title_id == tid) return i;
@@ -2268,7 +2194,6 @@ static void draw_convert(void) {
         int gi = n->title_id ? find_by_title(nsp_base_id(n->title_id)) : -1;
         Color lc = gi >= 0 ? C_GOOD : C_DIM;
         if (gi >= 0 && n->kind != NSP_DLC) {
-            // a base game or an update of a game the library holds: newer, the same, or older?
             const Game *lg = &U.lib.games[gi];
             const char *have = lg->version[0] ? lg->version : "version unknown";
             switch (lib_version_relation(lg, version_code_from_text(n->version))) {
@@ -2296,7 +2221,6 @@ static void draw_convert(void) {
     snprintf(v, sizeof(v), "%s", U.keys_path[0] ? U.keys_path : "not found (SD:/switch/prod.keys)");
     info_row(x, y, w, "prod.keys", v, U.keys_path[0] ? C_GOOD : C_WARN);
     y += INFO_H;
-    // optional: title keys for dumps without a usable ticket
     info_row(x, y, w, "title.keys", U.title_keys ? U.title_keys : "not found (SD:/switch/title.keys)",
              U.title_keys ? C_GOOD : C_DIM);
     const NspInfo *sel = U.nsp_count ? &U.nsps[U.sel[TAB_CONVERT]] : NULL;
@@ -2315,16 +2239,13 @@ static void draw_convert(void) {
                "Press A to add this game to the library. An update for it on the SD card is included.");
 }
 
-// A on a dump in the Convert tab: add-on content is built into (or taken out of) its game.
 static void convert_confirm(int k);
 
-// The dump of a base game and the newest update for it on the SD card, from the selected dump.
 static bool pick_dumps(const NspInfo *n, const NspInfo **base, const NspInfo **update) {
     *base = *update = NULL;
     uint64_t game = n->title_id ? nsp_base_id(n->title_id) : 0;
     if (n->kind == NSP_UPDATE) *update = n;
     else *base = n;
-    // a base game's dump that holds its update too: another update dump is used only when newer
     int64_t best = n->with_update ? version_code_from_text(n->version) : -1;
     for (int i = 0; game && i < U.nsp_count; i++) {
         const NspInfo *o = &U.nsps[i];
@@ -2339,18 +2260,13 @@ static bool pick_dumps(const NspInfo *n, const NspInfo **base, const NspInfo **u
     return *base != NULL;
 }
 
-// A dump whose title the list does not know: a cartridge image (or a file named without its ID) tells only when it
-// is opened with the keys.
 static bool title_unknown(const NspInfo *o) { return o->ok && !o->title_id && o->kind != NSP_UPDATE && o->kind != NSP_DLC; }
 
-// After planning a base game: an update dump of the same game on the card that is newer than the plan's update
-// (or the update a cartridge carries) takes its place. Update dumps whose version the list does not know are
-// opened to find out.
 static void plan_newer_update(const NspInfo *base) {
     static ConvertPlan alt;
     for (int i = 0; i < U.nsp_count; i++) {
         NspInfo *o = &U.nsps[i];
-        if (o != base && !o->inspected) nsp_inspect(o);   // the list reads a dump's header only when it is selected
+        if (o != base && !o->inspected) nsp_inspect(o);
         if (o == base || !o->ok || o->kind != NSP_UPDATE || !o->title_id || nsp_base_id(o->title_id) != U.plan.app_id)
             continue;
         int64_t v = version_code_from_text(o->version);
@@ -2364,7 +2280,7 @@ static void plan_newer_update(const NspInfo *base) {
 }
 
 static void convert_dumps(const NspInfo *n) {
-    if (nup_is_name(n->path)) {   // a .nup holds its update and needs no keys
+    if (nup_is_name(n->path)) {
         char err[400];
         begin_progress("Reading the dump");
         progress_cb(-1, n->name[0] ? n->name : n->file);
@@ -2386,10 +2302,9 @@ static void convert_dumps(const NspInfo *n) {
     bool found_base = false;
     char err[400];
     if (!pick_dumps(n, &base, &update) && n->cnmts >= 2) {
-        base = n;   // it may hold the base game too (read with the keys below: the plan says for sure)
+        base = n;
         update = NULL;
     } else if (!base) {
-        // an update whose base game's dump the list cannot name: try the dumps of unknown title (cartridge images)
         begin_progress("Looking for the base game");
         for (int i = 0; i < U.nsp_count && !found_base; i++) {
             NspInfo *o = &U.nsps[i];
@@ -2413,8 +2328,6 @@ static void convert_dumps(const NspInfo *n) {
     begin_progress("Reading the dumps");
     progress_cb(-1, update ? "The base game and its update" : "The base game");
     bool ok = convert_plan(&U.lib, base->path, update ? update->path : NULL, U.keys_path, &U.plan, err, sizeof(err));
-    // a base dump the list could not match by title (a cartridge image), or one that carries its own update:
-    // a newer update dump on the card is used instead
     if (ok && (!base->title_id || !strcmp(U.plan.update_path, U.plan.base_path))) plan_newer_update(base);
     U.dlg = DLG_NONE;
     if (!ok) {
@@ -2470,8 +2383,6 @@ static void convert_confirm(int k) {
              size, p->note[0] ? "\n\nNote: " : "", p->note, lib);
 }
 
-// ---- the name and icon overrides for Add to HOME
-
 static void hs_icon_clear(void) {
     free(U.hs_icon);
     U.hs_icon = NULL;
@@ -2520,27 +2431,24 @@ static bool https_progress(size_t bytes, size_t total, void *user) {
 static void home_style_download(void) {
     char name[128], publisher[96] = "", nerr[200] = "", ierr[200] = "";
     bool only = U.hs_icon_only, get_name = !only && !U.hs_name_typed, got_name = false;
+    uint64_t s1 = (U.hs_id >> 56) == 0x04 ? (U.hs_id & 0x00fffffffffff000ull) | 0x0100000000000000ull : 0;
     begin_progress(get_name ? "Downloading the name and icon" : "Downloading the icon");
     if (get_name) {
         progress_cb(0.0f, "The name, from switchbrew.org");
         got_name = titleinfo_fetch_name(U.hs_id, name, sizeof(name), https_progress, "The name", nerr, sizeof(nerr));
-        if (!got_name && (U.hs_id >> 56) == 0x04) {
-            uint64_t s1 = (U.hs_id & 0x00fffffffffff000ull) | 0x0100000000000000ull;
+        if (!got_name && s1)
             got_name = titleinfo_fetch_name(s1, name, sizeof(name), https_progress, "The name", nerr, sizeof(nerr));
-        }
     }
     progress_cb(get_name ? 0.5f : 0.0f, only ? "The icon, from Nintendo's US store page"
                                          : "The icon and languages, from Nintendo's US store page");
     uint8_t *jpeg = NULL;
     size_t jn = 0;
     uint32_t languages = 0;
-    bool got_icon = titleinfo_fetch_icon(U.hs_id, &jpeg, &jn, publisher, sizeof(publisher), only ? NULL : &languages,
+    bool got_icon = titleinfo_fetch_icon(U.hs_id, &jpeg, &jn, publisher, sizeof(publisher), &languages,
                                         https_progress, "The icon", ierr, sizeof(ierr));
-    if (!got_icon && (U.hs_id >> 56) == 0x04) {
-        uint64_t s1 = (U.hs_id & 0x00fffffffffff000ull) | 0x0100000000000000ull;
-        got_icon = titleinfo_fetch_icon(s1, &jpeg, &jn, publisher, sizeof(publisher), only ? NULL : &languages,
-                                        https_progress, "The icon", ierr, sizeof(ierr));
-    }
+    if (!got_icon && s1)
+        got_icon = titleinfo_fetch_icon(s1, &jpeg, &jn, publisher, sizeof(publisher), &languages, https_progress,
+                                        "The icon", ierr, sizeof(ierr));
     if (languages) U.hs_store_languages = languages;
     if (got_name) snprintf(U.hs_name, sizeof(U.hs_name), "%s", name);
     if (publisher[0]) snprintf(U.hs_publisher, sizeof(U.hs_publisher), "%s", publisher);
@@ -2623,14 +2531,12 @@ static void home_style_icon_pick(void) {
 
 static void home_offer_go(void);
 
-// SeedSwap's earlier install of game app in that storage: its room is freed first.
 static int64_t home_where_reused(uint64_t app, HomeWhere w) {
     for (int i = 0; i < U.home_count; i++)
         if (U.home_installs[i].app_id == app && U.home_installs[i].where == w) return U.home_installs[i].bytes;
     return 0;
 }
 
-// What choice w puts where, for the dialog: "SD card (X): ...". convert: the game isn't in the library yet.
 static void home_where_line(HomeWhere w, bool convert, char *out, size_t n) {
     HomeTarget t;
     bool own = home_plan(w, &t);
@@ -2654,7 +2560,6 @@ static void home_where_line(HomeWhere w, bool convert, char *out, size_t n) {
                  t.files == HOME_FILES_LIBRARY && convert ? ", after it goes into the library" : "", fr);
 }
 
-// The dialog's text: what Add to HOME does on the SD card (X) and in system memory (A), and the update notice (Y).
 static void home_add_text(void) {
     const HomeInstall *in = &U.home;
     int gi = game_by_title(in->app_id);
@@ -2672,14 +2577,12 @@ static void home_add_text(void) {
              U.home_remove_prompt ? "on" : "off");
 }
 
-// Where the console can install games, and the room there.
 static void home_where_probe(void) {
     for (int w = HOME_SD; w <= HOME_NAND; w++)
         U.home_where_ok[w] = home_where_ready((HomeWhere)w, &U.home_where_free[w], U.home_where_why[w],
                                               sizeof(U.home_where_why[w]));
 }
 
-// Whether Add to HOME can do choice w, and what it puts there (U.home_ok, U.home_why, U.home_info).
 static void home_choice_check(HomeWhere w, const NspInfo *dump) {
     HomeTarget t, c;
     bool own = home_plan(w, &t);
@@ -2687,13 +2590,12 @@ static void home_choice_check(HomeWhere w, const NspInfo *dump) {
     size_t wn = sizeof(U.home_why[w]);
     HomeInstall *in = &U.home_info[w];
     c = t;
-    if (c.files == HOME_FILES_LIBRARY) {   // the package as it is; the room for the library copy's files below
+    if (c.files == HOME_FILES_LIBRARY) {
         c.files = HOME_FILES_DUMP;
         c.stub_package = true;
     }
     bool ok = home_check(U.home_base, home_update_path(), U.keys_path, &c, in, why, wn);
     if (ok && t.files == HOME_FILES_LIBRARY) {
-        // the library copy's files, or about the .nup's size before it is converted
         char exefs[SS_PATH_MAX + 80], romfs[SS_PATH_MAX + 80];
         int64_t files = dump->size;
         int gi = game_by_title(in->app_id);
@@ -2726,8 +2628,6 @@ static void home_choice_check(HomeWhere w, const NspInfo *dump) {
     U.home_ok[w] = ok;
 }
 
-// A dump picked on the HOME page: the game installed as a console title with its own HOME icon. Its icon is chosen
-// first (a .nup's name too).
 static void home_offer(void) {
     const NspInfo *n = &U.nsps[U.sel[TAB_CONVERT]];
     if (!n->inspected) nsp_inspect(&U.nsps[U.sel[TAB_CONVERT]]);
@@ -2745,7 +2645,7 @@ static void home_offer_go(void) {
     char err[400];
     home_stub_drop();
     U.home_nup[0] = 0;
-    if (nup_is_name(n->path)) {   // a .nup has no packages: a small one is made from its code (nupkg.h)
+    if (nup_is_name(n->path)) {
         snprintf(U.home_nup, sizeof(U.home_nup), "%s", n->path);
         begin_progress("Reading the dump");
         NupHomeStyle style = {
@@ -2763,7 +2663,7 @@ static void home_offer_go(void) {
             message(C_WARN, "Base game needed", "%s is an update. Put the base game's dump on the SD card too.", n->name);
             return;
         }
-        base = n;   // it may hold the base game too
+        base = n;
         update = NULL;
         base_path = base->path;
     } else base_path = base->path;
@@ -2794,8 +2694,6 @@ static void home_offer_go(void) {
     home_add_text();
 }
 
-// ---- Home: the games SeedSwap installed on the HOME menu
-
 static bool home_added_title(uint64_t id) {
     uint64_t base = nsp_base_id(id);
     for (int i = 0; i < U.home_count; i++)
@@ -2808,7 +2706,6 @@ static void home_add_open(void) {
     int unread = 0;
     for (int i = 0; i < U.nsp_count; i++) unread += !U.nsps[i].inspected;
     if (unread > 4) begin_progress("Reading the dumps");
-    // unadded games first, the ones already on HOME last (still selectable)
     for (int pass = 0; pass < 2; pass++)
         for (int i = 0; i < U.nsp_count && U.home_pick_count < MAX_NSPS; i++) {
             NspInfo *n = &U.nsps[i];
@@ -2833,8 +2730,6 @@ static void home_add_open(void) {
     snprintf(U.dlg_title, sizeof(U.dlg_title), "Add a game to HOME");
 }
 
-// The DLC dumps on the SD card for the game on HOME (U.home) that it doesn't have yet: in its library copy when it
-// runs from there, else installed with it (not .nup add-ons, which go into a library copy only).
 static void home_dlc_find(void) {
     const HomeInstall *h = &U.home;
     int gi = game_by_title(h->app_id), unread = 0;
@@ -2857,7 +2752,6 @@ static void home_dlc_find(void) {
     if (unread > 4) U.dlg = DLG_NONE;
 }
 
-// Add DLC for the game on HOME: the dumps home_dlc_find found, after a check.
 static void home_dlc_offer(void) {
     const HomeInstall *h = &U.home;
     char err[400];
@@ -2912,7 +2806,6 @@ static void home_dlc_offer(void) {
     snprintf(U.dlg_title, sizeof(U.dlg_title), "Add DLC to %s?", h->name);
 }
 
-// The dumps and, for a whole install, the library copy that this HOME install no longer needs.
 static void home_clean_open(void) {
     uint64_t app = U.home.app_id;
     int gi = game_by_title(app);
@@ -2991,7 +2884,6 @@ static void home_choose(void) {
     snprintf(U.dlg_title, sizeof(U.dlg_title), "%s", U.home.name);
 }
 
-// Change the icon of a game on HOME: the same icon dialog as when adding one
 static void home_icon_open(void) {
     hs_icon_clear();
     U.hs_app = U.home.app_id;
@@ -3005,7 +2897,6 @@ static void home_icon_open(void) {
     home_style_show();
 }
 
-// the chosen icon put in the game's control data on HOME, or (none chosen) the one it was added with put back
 static void home_icon_go(void) {
     char err[400];
     if (U.hs_icon && !titleinfo_icon_fit(&U.hs_icon, &U.hs_icon_n, HOME_ICON_MAX)) {
@@ -3028,7 +2919,7 @@ static void home_icon_go(void) {
 
 static void draw_home(void) {
     const int rowh = 88, per = LIST_H / rowh;
-    int rows = U.home_count + 1;   // the installs, then the add row
+    int rows = U.home_count + 1;
     ensure_visible(TAB_HOME, rows, per);
     Rect area = {LEFT_X, LIST_Y, LEFT_W, per * rowh};
     list_rows(area, rowh, U.scroll[TAB_HOME], rows, per, U.sel[TAB_HOME]);
@@ -3112,7 +3003,7 @@ static void convert_activate(void) {
     if (!n->ok) { message(C_BAD, "The dump cannot be used", "%s: %s", n->file, n->err); return; }
     int gi = n->title_id ? find_by_title(nsp_base_id(n->title_id)) : -1;
     int hw = gi < 0 ? home_whole(nsp_base_id(n->title_id)) : -1;
-    if (hw >= 0) {   // installed whole on HOME: the DLC goes in with it
+    if (hw >= 0) {
         U.home = U.home_installs[hw];
         U.home_dlc_n = 0;
         if (!nup_is_name(n->path) && !home_dlc_has(U.home.app_id, n->title_id)) U.home_dlc[U.home_dlc_n++] = U.sel[TAB_CONVERT];
@@ -3147,7 +3038,7 @@ static void convert_activate(void) {
                      g->dlc_names[0] ? g->dlc_names : n->name);
         return;
     }
-    if (!U.keys_path[0] && !nup_is_name(n->path)) {   // a .nup needs no keys
+    if (!U.keys_path[0] && !nup_is_name(n->path)) {
         U.dlg = DLG_NONE;
         message(C_WARN, "prod.keys is missing", "Put your console's prod.keys at SD:/switch/prod.keys.");
         return;
@@ -3155,7 +3046,7 @@ static void convert_activate(void) {
     U.act = ACT_DLC_ADD;
     U.dlg_color = C_ACCENT;
     U.dlc_all = false;
-    U.dlc_all_n = 0;  // this game's dumps on the card that are not built in yet, this one too
+    U.dlc_all_n = 0;
     for (int i = 0; i < U.nsp_count; i++)
         if (U.nsps[i].kind == NSP_DLC && nsp_base_id(U.nsps[i].title_id) == nsp_base_id(n->title_id) &&
             !lib_dlc_built_in(g, U.nsps[i].title_id))
@@ -3170,7 +3061,6 @@ static void convert_activate(void) {
                  "\n\nDon't do this while its host game is running.");
 }
 
-// ---- Saves
 static void draw_saves(void) {
     Library *L = &U.lib;
     Rect c = {LEFT_X, LIST_Y, LEFT_W, LIST_H - 8};
@@ -3218,7 +3108,6 @@ static void draw_saves(void) {
     if (!L->play_user_set)
         notice_bottom(c.x + 20, c.y + c.h - 20, c.w - 40, C_WARN, NULL, "Press Y to choose who plays.");
 
-    // backups
     Rect d = {RIGHT_X, LIST_Y, RIGHT_W, LIST_H - 8};
     panel(d);
     snprintf(v, sizeof(v), "Backups (%d)", L->backup_count);
@@ -3244,7 +3133,6 @@ static void draw_saves(void) {
     scrollbar(area, U.scroll[TAB_SAVES], L->backup_count, per);
 }
 
-// ---- Mods
 static void load_mods(void) {
     Library *L = &U.lib;
     U.mod_row_count = 0;
@@ -3270,7 +3158,6 @@ static void load_mods(void) {
     U.mods_loaded = true;
 }
 
-// a mod's state: the tag on its row and a line for the details
 static void mod_state(const ModSet *s, int k, const char **tag, Color *c, const char **line) {
     if (k < 0) { *tag = "Built in"; *c = C_WARN; *line = "Its folder is gone. Press X to take it off."; return; }
     const ModInfo *m = &s->mods[k];
@@ -3321,7 +3208,6 @@ static void draw_mods(void) {
     }
     scrollbar(area, U.scroll[TAB_MODS], U.mod_row_count, per);
 
-    // detail
     panel(d);
     const ModRow *mr = &U.mod_rows[U.sel[TAB_MODS]];
     const Game *g = row_game(mr->game);
@@ -3361,7 +3247,6 @@ static void draw_mods(void) {
     snprintf(v, sizeof(v), "%016llX", (unsigned long long)g->title_id);
     info_row(x, y, w, "Folder", v, C_DIM);
     y += INFO_H;
-    // what X does, or why it can't yet
     const char *why = row_blocker(mr->game), *nt = NULL, *nb = NULL;
     char body[300];
     Color nc = C_INFO;
@@ -3451,7 +3336,6 @@ static void mods_confirm(void) {
     }
 }
 
-// ---- Log
 static void draw_log(void) {
     Rect d = {LEFT_X, LIST_Y, EDGE_X + EDGE_W - LEFT_X, LIST_H - 8};
     panel(d);
@@ -3486,7 +3370,6 @@ static void draw_log(void) {
     scrollbar((Rect){d.x + d.w - 20, d.y + 54, 0, d.h - 74}, max_scroll - U.log_scroll, U.log_lines, per);
 }
 
-// ---- frame
 static void redraw(void) {
     Canvas *c = plat_frame_begin();
     gfx_begin(c);
@@ -3495,7 +3378,7 @@ static void redraw(void) {
 }
 
 void ui_draw(void) {
-    if (U.dlg == DLG_NONE && lib_cleanup_note()[0]) {   // once, after the start that cleaned up
+    if (U.dlg == DLG_NONE && lib_cleanup_note()[0]) {
         message(C_ACCENT, "Old loader cleaned up", "%s%s", lib_cleanup_note(),
                 U.lib.old_loader_gone ? "\n\nRestart the console to turn kaiHEN's LayeredFS on." : "");
         lib_cleanup_note_clear();
@@ -3510,7 +3393,6 @@ void ui_draw(void) {
     switch (U.tab) {
     case TAB_LIBRARY: {
         draw_library();
-        // Y deletes here (B is what people press to close things); Convert's Y reloads the library too
         bool add = U.lib.count && U.lib.games[U.sel[TAB_LIBRARY]].unknown;
         Hint h[] = {{"A", add ? "Choose" : "Switch"}, {"X", "Patches"}, {"Y", "Delete"}, {"-", "Hosts"}, {"LR", "Pages"},
                     {"+", "Exit"}};
@@ -3710,7 +3592,7 @@ bool ui_input(uint64_t b) {
         return true;
     }
     if (U.dlg == DLG_CONFIRM) {
-        if (U.act == ACT_HOME_ADD && (b & (BTN_A | BTN_X))) {   // X: on the SD card, A: in system memory
+        if (U.act == ACT_HOME_ADD && (b & (BTN_A | BTN_X))) {
             HomeWhere w = b & BTN_X ? HOME_SD : HOME_NAND;
             if (U.home_ok[w]) {
                 U.home_where = w;
@@ -3728,7 +3610,7 @@ bool ui_input(uint64_t b) {
             U.home_remove_prompt = !U.home_remove_prompt;
             home_add_text();
         } else if (b & BTN_B) {
-            bool back = U.act == ACT_SET_USER, back_hosts = U.act == ACT_ADD_HOST;   // back to the list
+            bool back = U.act == ACT_SET_USER, back_hosts = U.act == ACT_ADD_HOST;
             int sel = U.host_sel, top = U.host_top;
             U.dlg = DLG_NONE;
             if (U.act == ACT_HOME_ADD) {
@@ -3742,7 +3624,6 @@ bool ui_input(uint64_t b) {
         return true;
     }
     if (U.auto_compat) {
-        // Once, at start: the active game gets its look (and its patches) without being asked.
         U.auto_compat = false;
         int a = lib_active(&U.lib);
         if (a >= 0 && lib_compat_wanted(&U.lib, a)) {

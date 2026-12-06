@@ -32,8 +32,6 @@ const char *pkg_kind_name(int kind) {
     return kind >= 0 && kind < 4 ? N[kind] : "dump";
 }
 
-// ---- containers
-
 static bool add_entry(Pkg *p, const char *name, uint64_t offset, uint64_t size) {
     if (p->count >= PKG_MAX_ENTRIES) return false;
     PkgEntry *e = &p->entries[p->count++];
@@ -72,7 +70,6 @@ static bool read_pfs0(Pkg *p, char *err, size_t errn) {
     return true;
 }
 
-// HFS0: the partitions of a cartridge image. Returns the number of entries, -1 on damage.
 static int read_hfs0(Pkg *p, uint64_t at, char names[][64], uint64_t *offs, uint64_t *sizes, int max) {
     uint8_t h[16];
     if (!rd(p, at, h, 16) || memcmp(h, "HFS0", 4)) return -1;
@@ -139,8 +136,6 @@ static void parse_ticket(Pkg *p, const uint8_t *data, size_t n) {
     t->device_id = rd64(body + 0x158);
 }
 
-// ---- NCAs
-
 static int nca_entry_read(void *user, uint64_t off, void *buf, size_t n) {
     Pkg *p = user;
     return rd(p, off, buf, n) ? 0 : -1;
@@ -188,8 +183,6 @@ static bool section_key(Nca *n) {
         const PkgTicket *t = NULL;
         for (int i = 0; i < p->ticket_count; i++)
             if (!p->tickets[i].bad && !memcmp(p->tickets[i].rights_id, h + 0x230, 16)) t = &p->tickets[i];
-        // the title key, still encrypted with the title KEK: from a common ticket in the dump, else from the
-        // user's title.keys (its "rights ID = title key" lines are in the keys text, keys_read)
         uint8_t title_key[16];
         char rights[33];
         for (int b = 0; b < 16; b++) snprintf(rights + 2 * b, 3, "%02x", h[0x230 + b]);
@@ -296,7 +289,6 @@ bool nca_section_at(Nca *n, int i, NcaSection *s) {
     if (!start || start >= end) return false;
     uint8_t digest[32];
     fsha256(fs, 0x200, digest);
-    // a sparse section keeps only part of its data, packed: its packed bytes must lie in the file
     bool sparse = !memcmp(fs + 0x158, "BKTR", 4);
     int32_t sparse_count = (int32_t)rd32(fs + 0x160);
     bool inside = sparse ? sparse_count >= 0 && (!sparse_count || rd64(fs + 0x168) + rd64(fs + 0x148) + rd64(fs + 0x150) <= n->size)
@@ -318,7 +310,6 @@ bool nca_section_at(Nca *n, int i, NcaSection *s) {
 }
 
 static bool raw_plain_part(Nca *n, uint64_t off, uint8_t *buf, size_t len) {
-    // the first 0x4000 bytes of an .ncz are the NCA's own, as stored
     return n->pkg->read(n->pkg->user, n->e->offset + off, buf, len) == 0;
 }
 
@@ -338,7 +329,7 @@ bool nca_read_raw(Nca *n, uint64_t off, void *buf, size_t len) {
         if (!s) return false;
         size_t k = s->offset + s->size - off < len ? (size_t)(s->offset + s->size - off) : len;
         if (!ncz_read(n->ncz, off, out, k)) return false;
-        if (s->crypto != 1) {  // encrypted again with the key and counter the .ncz lists
+        if (s->crypto != 1) {
             uint8_t c[16];
             nca_counter(0, off, c);
             memcpy(c, s->counter, 8);
@@ -377,7 +368,7 @@ bool nca_read_ctr(Nca *n, uint64_t off, void *buf, size_t len, uint64_t upper) {
         if (!ncz_read(n->ncz, off, out, k)) return false;
         nca_counter(upper, off, ours);
         bool same = s->crypto != 1 && !memcmp(s->key, n->key, 16) && !memcmp(s->counter, ours, 8);
-        if (!same) {  // back to the stored bytes, then decrypted the way the caller asked
+        if (!same) {
             if (s->crypto != 1) {
                 uint8_t c[16];
                 nca_counter(0, off, c);
@@ -395,7 +386,7 @@ bool nca_read_ctr(Nca *n, uint64_t off, void *buf, size_t len, uint64_t upper) {
 
 bool nca_read_ctr_at(Nca *n, uint64_t pos, uint64_t ctr_off, void *buf, size_t len, uint64_t upper) {
     if ((pos ^ ctr_off) & 15) return false;
-    if (!nca_read_raw(n, pos, buf, len)) return false;   // the stored bytes (an .ncz gives them back as stored too)
+    if (!nca_read_raw(n, pos, buf, len)) return false;
     uint8_t c[16];
     nca_counter(upper, ctr_off, c);
     ctr_crypt(n->key, c, (size_t)(ctr_off & 15), buf, buf, len);
@@ -403,12 +394,10 @@ bool nca_read_ctr_at(Nca *n, uint64_t pos, uint64_t ctr_off, void *buf, size_t l
 }
 
 bool nca_section_read(Nca *n, const NcaSection *s, uint64_t off, void *buf, size_t len) {
-    if (s->sparse || off + len > s->end - s->start) return false;   // a sparse section is read through its map
+    if (s->sparse || off + len > s->end - s->start) return false;
     if (s->encryption == 1) return nca_read_raw(n, s->start + off, buf, len);
     return nca_read_ctr(n, s->start + off, buf, len, s->upper);
 }
-
-// ---- content lists
 
 static bool parse_cnmt(const uint8_t *c, size_t size, PkgMeta *m) {
     if (size < 0x20) return false;
@@ -643,8 +632,6 @@ int pkg_programs(Pkg *base, Pkg *update, PkgProgram *out, int max) {
     return n;
 }
 
-// ---- control data
-
 const PkgNacpLanguage pkg_nacp_languages[NACP_LANGUAGE_COUNT] = {
     {"AmericanEnglish", "en-us", NULL}, {"BritishEnglish", "en-gb", NULL}, {"Japanese", "ja", "ja-jp"},
     {"French", "fr", "fr-fr"}, {"German", "de", "de-de"}, {"LatinAmericanSpanish", "es-419", NULL},
@@ -654,7 +641,6 @@ const PkgNacpLanguage pkg_nacp_languages[NACP_LANGUAGE_COUNT] = {
     {"BrazilianPortuguese", "pt-br", NULL}, {"Polish", "pl", "pl-pl"}, {"Thai", "th", "th-th"},
 };
 
-// A root file of a small RomFS image in memory.
 static const uint8_t *romfs_file(const uint8_t *img, size_t size, const char *name, size_t *len) {
     if (size < 0x50 || rd64(img) != 0x50) return NULL;
     uint64_t fmo = rd64(img + 0x38), fms = rd64(img + 0x40), fdo = rd64(img + 0x48);
@@ -736,8 +722,6 @@ int pkg_nacp_names(const uint8_t *nacp, size_t len, char *name, size_t namen, ch
     return lang;
 }
 
-// Control data a repacker made up (NSP Box: "original control not preserved") names the game after its folder
-// in every language, "DonkeyKongBananza", with no publisher. A real game always has a publisher.
 bool pkg_name_made_up(const uint8_t *nacp) {
     if (nacp[NACP_TITLES_FORMAT] == 1) return false;
     bool any = false;
@@ -752,8 +736,6 @@ bool pkg_name_made_up(const uint8_t *nacp) {
     return any;
 }
 
-// Such a name with spaces between its words: "Donkey Kong Bananza", "Mario Kart 8 Deluxe", "Super Mario 3D
-// World", "HD Remaster"; '_' is a space. Bytes past ASCII are kept as they are.
 void pkg_name_words(const char *in, size_t len, char *out, size_t cap) {
     size_t o = 0;
     if (!cap) return;
@@ -809,6 +791,7 @@ static bool read_control(Pkg *p, int entry, PkgControl *out) {
     }
     if (pkg_name_made_up(nacp)) pkg_name_words((const char *)nacp + lang * 0x300, 0x200, out->name, sizeof(out->name));
     if (lang >= NACP_LANGUAGE_COUNT) lang = 0;
+    out->languages = rd32(nacp + 0x302c);
     snprintf(out->display_version, sizeof(out->display_version), "%.*s", 0x10, (const char *)nacp + 0x3060);
     out->add_on_base_id = rd64(nacp + 0x3070);
     out->save_user = rd64(nacp + 0x3080);

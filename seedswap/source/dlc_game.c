@@ -19,9 +19,8 @@ _Static_assert(DLC_IDS_TEXT > 17 * AOC_MAX_ADD_ONS, "game.ini dlc holds AOC_MAX_
 #define HEADER_MAX 0x8000
 
 static const struct { uint64_t id; const char *name; } KNOWN[] = {
-    {0x0100152000023001ull, "Booster Course Pass"},  // Mario Kart 8 Deluxe
-    // Switch 2 Edition upgrade packs (System/AoCUpgradeVersion.txt and NVN2 shaders in their files)
-    {0x01007EF00011F003ull, "Switch 2 Edition upgrade"},  // The Legend of Zelda: Breath of the Wild
+    {0x0100152000023001ull, "Booster Course Pass"},
+    {0x01007EF00011F003ull, "Switch 2 Edition upgrade"},
 };
 
 const char *dlc_known_name(uint64_t title_id) {
@@ -51,7 +50,6 @@ static bool unhex(const char *s, uint8_t *out, size_t n) {
     return true;
 }
 
-// game.ini: set a key (value NULL removes it). *text is replaced.
 static void ini_set(char **text, const char *key, const char *value) {
     const char *t = *text ? *text : "";
     size_t kl = strlen(key), cap = strlen(t) + (value ? strlen(value) : 0) + kl + 4;
@@ -86,7 +84,6 @@ static bool exists(const char *path, int64_t *size) {
     return ok;
 }
 
-// ---- one code image: the same image with sdk's four bodies replaced, written to `part`
 typedef struct {
     uint8_t header[HEADER_MAX];
     size_t header_size;
@@ -106,9 +103,6 @@ static bool load_entry(VfsFile *f, const Image *x, const char *name, uint8_t **d
     return false;
 }
 
-// Whether a module of the game image (sdk and rtld aside) mounts add-on content: 1 yes, 0 never, -1 not
-// known. A game that never does only counts and lists its add-ons (Super Smash Bros. Ultimate: unlocks),
-// so the files in a pack do not matter to it.
 static bool has_text(const uint8_t *buf, size_t n, const char *text) {
     size_t k = strlen(text);
     for (size_t i = 0; i + k <= n; i++)
@@ -198,7 +192,7 @@ static int image_mounts_add_ons(const char *exefs, VfsFile *rf, const uint8_t ro
         NsoImage nso = {0};
         char why[100];
         if (!load_entry(f, x, n, &data, &size, &index)) verdict = -1;
-        else if (size >= 4 && !memcmp(data, "NSO0", 4)) {  // main.npdm and the like are not code
+        else if (size >= 4 && !memcmp(data, "NSO0", 4)) {
             if (load_code(data, size, &nso, why, sizeof(why))) verdict = -1;
             else {
                 modules++;
@@ -255,7 +249,7 @@ static bool patch_image(const char *src, const char *part, const int *indices, i
     }
     res->changed = changed;
     if (nso_build(&sdk_nso, 1, &new_sdk, &new_size)) { snprintf(err, errn, "The new sdk could not be built."); goto out; }
-    {   // check: the rebuilt sdk loads, and its code is what was intended
+    {
         NsoImage back = {0};
         bool same = !nso_load(new_sdk, new_size, &back, why, sizeof(why)) && back.size[0] == sdk_nso.size[0] &&
                     !memcmp(back.image, sdk_nso.image, back.image_size < sdk_nso.image_size ? back.image_size : sdk_nso.image_size);
@@ -305,7 +299,6 @@ static bool patch_image(const char *src, const char *part, const int *indices, i
     o = NULL;
     sha256_final(&ctx, digest);
     if (!w) { snprintf(err, errn, "Writing %s failed: %s", part, vfs_last_error()); goto out; }
-    // read back
     {
         VfsFile *r = vfs_open(VFS_SD, part, false);
         uint8_t back[32];
@@ -337,14 +330,13 @@ out:
     return ok;
 }
 
-// The DLC images already built into the game (to build them in again next to a new one).
 typedef struct {
     int index;
     uint8_t *image;
     size_t size;
     uint64_t at;
     char name[16];
-    int is_signed;          // from game.ini dlc_signed: 1 / 0; -1 when game.ini does not say (older record)
+    int is_signed;
     char label[40];
 } Built;
 
@@ -356,13 +348,10 @@ static bool id_listed(const char *list, uint64_t id) {
     return false;
 }
 
-// Whether the new dump may go in (dumpcheck.h): it is compared with the packs built in already whose
-// signature is known, and with the other dumps of the same game on the card (read with the keys).
 static DlcVerdict judge_new(const DlcPackage *pkg, const char *label, const Built *built, int nbuilt,
                             const char *const *siblings, int nsiblings, const char *nsp_path, const char *keys,
                             char *msg, size_t msgn) {
     DlcPack me = {label, pkg->image, pkg->image ? pkg->image_size : 0, pkg->is_signed ? 1 : 0};
-    // signed, or a .nup file dump, whose files are each checked against the dump's own list as they are copied
     if (pkg->is_signed || pkg->from_nup) { msg[0] = 0; return DLC_OK; }
     if (pkg->stream) {
         snprintf(msg, msgn, "%s isn't signed by Nintendo, and it is too big to check here. Use an original dump of it.",
@@ -419,10 +408,9 @@ static bool sha_region(VfsFile *f, int64_t off, int64_t size, uint8_t out[32]) {
     return ok;
 }
 
-// One add-on dump to build in (dlc_add_set).
 typedef struct {
     DlcPackage pkg;
-    Nup *nup;                  // a .nup file dump: pkg describes it, its RomFS image is built as it is copied
+    Nup *nup;
     const NupTitle *nup_title;
     int index;
     char name[96], file[16];
@@ -430,7 +418,6 @@ typedef struct {
     uint8_t sha[32];
 } NewPack;
 
-// A .nup that holds one add-on content's files and nothing else (a Switch 2 Edition upgrade pack): no keys needed.
 static bool nup_pack_read(VfsFile *f, NewPack *p, char *err, size_t errn) {
     char e2[300];
     Nup *n = nup_open(vfs_cb, f, (uint64_t)vfs_size(f), e2, sizeof(e2));
@@ -467,7 +454,6 @@ static bool is_nup_file(VfsFile *f) {
     return read_at(f, 0, h, 4) && nup_is_header(h, 4);
 }
 
-// Adds a sentence about a dump that is left out to out->skipped.
 static void skip_note(DlcResult *out, const char *text) {
     size_t at = strlen(out->skipped);
     if (at + 8 < sizeof(out->skipped)) snprintf(out->skipped + at, sizeof(out->skipped) - at, "%s%s", at ? " " : "", text);
@@ -503,8 +489,6 @@ static bool copy_progress(void *user, uint64_t done, uint64_t total) {
     return c->cb(c->from + (c->to - c->from) * (float)((double)done / (double)(total ? total : 1)), text);
 }
 
-// strict (one dump, dlc_add): any problem stops with its sentence. Otherwise (dlc_add_many) a dump that
-// cannot go in is left out with a sentence in out->skipped, and the others go in together.
 static bool dlc_add_set(const char *const *paths, int npaths, bool strict, const char *keys_path, const char *folder,
                         const char *game_dir, uint64_t program_id, int64_t version_code, const char *const *siblings,
                         int nsiblings, ProgressFn cb, DlcResult *out, char *err, size_t errn) {
@@ -528,14 +512,13 @@ static bool dlc_add_set(const char *const *paths, int npaths, bool strict, const
     uint8_t old_header[0x50], base_header[0x50];
     if (!np || npaths < 1) { snprintf(err, errn, "No add-on content was given."); goto out; }
 
-    // 1. the dumps, and what is built in already
     if (cb) cb(0.01f, "Reading the add-on content…");
     keys = keys_read(keys_path);
     if (!keys) {
         bool all_nup = true;
         for (int k = 0; k < npaths; k++) all_nup &= nup_is_name(paths[k]);
         if (!all_nup) { snprintf(err, errn, "The keys file %s could not be read.", keys_path); goto out; }
-        keys = strdup("");   // a .nup needs none
+        keys = strdup("");
     }
     ini = read_text(VFS_SD, ini_path, 16384);
     if (!ini) ini = strdup("");
@@ -645,7 +628,6 @@ static bool dlc_add_set(const char *const *paths, int npaths, bool strict, const
             nbuilt++;
         }
     }
-    // a dump that is not an original: refused when it lacks what the game's original packs hold
     {
         if (cb) cb(0.03f, "Checking that the dumps are originals…");
         int mounts = -2, warned = 0;
@@ -657,7 +639,7 @@ static bool dlc_add_set(const char *const *paths, int npaths, bool strict, const
             DlcVerdict v = judge_new(&p->pkg, p->name, built, nbuilt, siblings, nsiblings, paths[k], keys, msg,
                                      sizeof(msg));
             if (v == DLC_REFUSE && mounts == -2) mounts = image_mounts_add_ons(exefs, rf, old_header);
-            if (v == DLC_REFUSE && mounts == 0) {  // its files are never opened
+            if (v == DLC_REFUSE && mounts == 0) {
                 app_log("DLC: let in, as this game never opens add-on files; the dump check said: %s", msg);
                 snprintf(msg, sizeof(msg), "%s isn't signed by Nintendo. This game never opens add-on files, so it "
                          "was added anyway.", p->name);
@@ -710,14 +692,12 @@ static bool dlc_add_set(const char *const *paths, int npaths, bool strict, const
         indices[count] = np[k].index;
         files[count++] = (RomfsNewFile){np[k].file, np[k].pkg.image, np[k].pkg.image_size, 0};
     }
-    // sort by index, as the PC tools do
     for (int i = 1; i < count; i++)
         for (int j = i; j > 0 && indices[j] < indices[j - 1]; j--) {
             int t = indices[j]; indices[j] = indices[j - 1]; indices[j - 1] = t;
             RomfsNewFile tf = files[j]; files[j] = files[j - 1]; files[j - 1] = tf;
         }
 
-    // 3. the RomFS plan (from the tables of the game without DLC)
     if (!romfs_plan(vfs_cb, rf, base_header, (uint64_t)romfs_size, AOC_DIRECTORY, files, count, &plan, err, errn)) goto out;
     out->tail_bytes = (int64_t)(plan.tail_size + plan.streamed);
     int64_t free_space = vfs_free_space(VFS_SD);
@@ -727,7 +707,6 @@ static bool dlc_add_set(const char *const *paths, int npaths, bool strict, const
         goto out;
     }
 
-    // 4. the code images, written beside the old ones and read back
     uint8_t digest[32], digest_nc[32];
     if (!patch_image(exefs, part, indices, count, digest, out, cb, 0.05f, 0.45f, err, errn)) goto out;
     bool have_nocompat = exists(nocompat, NULL);
@@ -736,7 +715,6 @@ static bool dlc_add_set(const char *const *paths, int npaths, bool strict, const
         goto out;
     }
 
-    // 5. romfs.bin: the tail, then the header; both read back
     if (cb) cb(0.82f, "Appending the add-on content to romfs.bin…");
     {
         uint8_t want[32], got[32], head[0x50];
@@ -753,7 +731,7 @@ static bool dlc_add_set(const char *const *paths, int npaths, bool strict, const
             w = zero_fill(rf, cursor, (int64_t)plan.file_offset[i]);
             VfsFile *src = w ? vfs_open(VFS_SD, paths[k], false) : NULL;
             Copying cp = {cb, np[k].name, 0.82f, 0.88f};
-            if (src && np[k].nup) {   // the RomFS image built from the .nup's files, each checked as it is read
+            if (src && np[k].nup) {
                 nup_set_reader(np[k].nup, vfs_cb, src);
                 w = nup_romfs_write(np[k].nup, np[k].nup_title, rf_write, rf, plan.file_offset[i], np[k].sha,
                                     copy_progress, &cp, err, errn);
@@ -801,7 +779,6 @@ static bool dlc_add_set(const char *const *paths, int npaths, bool strict, const
             }
             free(back);
         }
-        // the new tables hold the game's own files and the new ones
         w = w && romfs_count_files(vfs_cb, rf, plan.new_header) == romfs_count_files(vfs_cb, rf, base_header) + count;
         if (!w) {
             snprintf(err, errn, "romfs.bin does not read back as intended after the header was rewritten; the old "
@@ -810,7 +787,6 @@ static bool dlc_add_set(const char *const *paths, int npaths, bool strict, const
         }
     }
 
-    // 6. swap the images in; keep the ones without DLC the first time
     if (cb) cb(0.95f, "Putting the new game image in place…");
     {
         char old_key[17] = "", new_key[17] = "";
@@ -829,7 +805,7 @@ static bool dlc_add_set(const char *const *paths, int npaths, bool strict, const
             else vfs_delete(VFS_SD, nocompat);
             vfs_rename(VFS_SD, nocompat_part, nocompat);
         }
-        if (out->first) {  // Nintendo's patch records of the image without DLC go with it
+        if (out->first) {
             static const char *RECORDS[][2] = {{"compat.ini", "compat-nodlc.ini"}, {"compat.json", "compat-nodlc.json"}};
             for (int i = 0; i < 2; i++) {
                 char from[300], to[300];
@@ -843,7 +819,6 @@ static bool dlc_add_set(const char *const *paths, int npaths, bool strict, const
         if (compat_image_key(exefs, new_key) && old_key[0]) compat_rekey(game_dir, old_key, new_key);
     }
 
-    // 7. game.ini
     {
         char ids_text[DLC_IDS_TEXT] = "", names[DLC_NAMES_TEXT] = "", v[64];
         bool names_full = false;
@@ -857,18 +832,17 @@ static bool dlc_add_set(const char *const *paths, int npaths, bool strict, const
             if (names_full) continue;
             size_t at = strlen(names);
             snprintf(item, sizeof(item), "%s%s", i ? ", " : "", n[0] ? n : fallback);
-            if (at + strlen(item) + 24 >= sizeof(names)) {  // the rest as a number
+            if (at + strlen(item) + 24 >= sizeof(names)) {
                 snprintf(names + at, sizeof(names) - at, " and %d more", count - i);
                 names_full = true;
             } else snprintf(names + at, sizeof(names) - at, "%s", item);
         }
         ini_set(&ini, "dlc", ids_text);
         ini_set(&ini, "dlc_names", names);
-        // which of them are original dumps (signed by Nintendo), for the next one's check
         char signed_ids[DLC_IDS_TEXT] = "";
         for (int i = 0; i < count; i++) {
             uint64_t id = base_id + (uint64_t)indices[i];
-            int fresh = -1;  // one of the new ones
+            int fresh = -1;
             for (int k = 0; k < npaths; k++)
                 if (np[k].take && np[k].pkg.title_id == id) fresh = k;
             bool s = fresh >= 0 ? np[fresh].pkg.is_signed : signed_known && id_listed(signed_list, id);
@@ -886,7 +860,7 @@ static bool dlc_add_set(const char *const *paths, int npaths, bool strict, const
             snprintf(v, sizeof(v), "%lld", (long long)romfs_size);
             ini_set(&ini, "romfs_base_size", v);
         }
-        ini_set(&ini, "romfs_sha256", NULL);  // the whole file was not hashed here
+        ini_set(&ini, "romfs_sha256", NULL);
         hexs(digest, 32, hex);
         ini_set(&ini, "exefs_sha256", hex);
         if (!write_text(VFS_SD, ini_path, ini)) app_log("DLC: game.ini could not be written");
@@ -1045,7 +1019,7 @@ bool dlc_remove(const char *folder, const char *game_dir, char *err, size_t errn
         vfs_delete(VFS_SD, to);
         vfs_rename(VFS_SD, from, to);
     }
-    if (have_header) {  // romfs.bin: its old header back; the tail stays, unused
+    if (have_header) {
         VfsFile *rf = vfs_open(VFS_SD, romfs, true);
         uint8_t head[0x50];
         bool w = rf && vfs_write(rf, 8, base + 8, 0x48) == 0 && vfs_flush(rf) == 0 && read_at(rf, 0, head, 0x50) &&

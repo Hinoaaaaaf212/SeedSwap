@@ -29,10 +29,10 @@ struct Wb {
     int nbuf;
     uint8_t *buf[NBUF];
     Job job[NBUF];
-    int head, tail, cur;   // next slot to fill; next to write (the writer's); the slot wb_buf handed out (-1: none)
+    int head, tail, cur;
     PlatSem *free_sem, *full_sem;
     PlatThread *thread;
-    int failed, stop;      // set by one thread, read by the other (atomics)
+    int failed, stop;
     char err[200];
     uint64_t bytes, wait_ms;
     bool finished, threaded;
@@ -88,7 +88,6 @@ Wb *wb_start(WbWriteFn write, void *user, WbErrFn why, size_t size) {
     if (w->nbuf >= 2 && (w->free_sem = plat_sem_new(w->nbuf)) && (w->full_sem = plat_sem_new(0)))
         w->thread = plat_thread_start(writer, w);
     if (!w->thread) {
-        // one buffer, written at once
         for (int i = 1; i < w->nbuf; i++) free(w->buf[i]), w->buf[i] = NULL;
         w->nbuf = 1;
         if (w->free_sem) plat_sem_free(w->free_sem);
@@ -118,7 +117,7 @@ static void add_sample(Wb *w, uint64_t off, const uint8_t *data, size_t len) {
     if (w->ns == w->cap) {
         int cap = w->cap ? 2 * w->cap : 64;
         Sample *s = realloc(w->s, (size_t)cap * sizeof(Sample));
-        if (!s) return;   // fewer samples, nothing worse
+        if (!s) return;
         w->s = s;
         w->cap = cap;
     }
@@ -133,7 +132,7 @@ static void note(Wb *w, uint64_t off, const uint8_t *data, size_t n) {
     uint64_t end = off + n;
     for (uint64_t m = (off + w->every - 1) / w->every * w->every; m < end; m += w->every)
         add_sample(w, m, data + (m - off), end - m < w->slen ? (size_t)(end - m) : w->slen);
-    if (end > w->end_at) {   // the furthest write so far: its last bytes
+    if (end > w->end_at) {
         size_t len = n < w->slen ? n : w->slen;
         w->end.off = end - len;
         w->end.len = (uint32_t)len;

@@ -43,13 +43,12 @@ static void wr64(uint8_t *p, uint64_t v) {
 
 void aoc_image_name(int index, char out[16]) { snprintf(out, 16, "%04d.romfs", index); }
 
-// ---- the module's dynamic symbols (64-bit modules only)
 typedef struct {
     const uint8_t *image;
     uint64_t size;
     uint64_t strtab, symtab, strsz;
     uint32_t count;
-    uint64_t rel[2][2];  // JMPREL/PLTRELSZ, RELA/RELASZ
+    uint64_t rel[2][2];
 } Syms;
 
 static bool syms_open(const NsoImage *nso, Syms *s) {
@@ -108,7 +107,6 @@ static bool imports(const Syms *s, const char *name) {
     return false;
 }
 
-// The PLT stub of an imported symbol: adrp x16 ; ldr x17, [x16, #off] ; add x16, x16, #off ; br x17
 static long plt_stub(const NsoImage *nso, const Syms *s, const char *name) {
     long index = sym_find(s, name, false);
     if (index < 0) return -1;
@@ -143,11 +141,10 @@ static uint64_t adrp_target(uint32_t word, uint32_t at) {
     return (uint64_t)((int64_t)(at & ~0xFFFu) + pages * 4096);
 }
 
-// The string a call passes in x0, formed by adrp + add (with up to `reach` instructions between).
 static bool string_argument(const NsoImage *nso, uint32_t call, char *out, size_t n) {
     const int reach = 10;
     if (call < 4 * reach) return false;
-    unsigned moved = 1;  // bit set: registers that end up in x0
+    unsigned moved = 1;
     for (uint32_t at = call - 4; at + 4 * reach >= call; at -= 4) {
         uint32_t w = rd32(nso->image + at);
         if ((w & 0xFFE0FFFFu) == 0xAA0003E0u) moved |= 1u << ((w >> 16) & 31);
@@ -174,9 +171,6 @@ static bool string_argument(const NsoImage *nso, uint32_t call, char *out, size_
     return false;
 }
 
-// The RomFS mount name from the game's own paths, for a MountRom call whose name is a run-time string (Super
-// Smash Bros. Ultimate keeps it in a std::string member). nn::ro reads NRR files only from the RomFS's /.nrr
-// folder, so a game that loads NROs names them "<mount>:/.nrr/...". True when main has exactly one such name.
 static bool nrr_mount_name(const NsoImage *main, char *out, size_t n) {
     static const char KEY[] = ":/.nrr/";
     const uint8_t *img = main->image, *end = img + main->image_size;
@@ -194,7 +188,7 @@ static bool nrr_mount_name(const NsoImage *main, char *out, size_t n) {
             word = (start[i] >= 'a' && start[i] <= 'z') || (start[i] >= 'A' && start[i] <= 'Z') ||
                    (start[i] >= '0' && start[i] <= '9') || start[i] == '_';
         if (!word) continue;
-        if (have && (strlen(out) != len || memcmp(out, start, len))) return false;   // two names: undecided
+        if (have && (strlen(out) != len || memcmp(out, start, len))) return false;
         memcpy(out, start, len);
         out[len] = 0;
         have = true;
@@ -206,15 +200,11 @@ static bool word_char(uint8_t c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
 }
 
-// A character of a string: one byte, or a UTF-16 unit (wide) below 0x80.
 static int char_at(const uint8_t *img, const uint8_t *end, const uint8_t *p, bool wide) {
     if (p < img || p >= end || (wide && end - p < 2)) return -1;
     return wide ? (p[1] ? -1 : p[0]) : p[0];
 }
 
-// A name used in paths ("rom:/...") that is also a string of its own ("rom"): the mount name of a game that forms
-// it at run time. Returns how many such names there are (2: more than one), the name in out when there is one.
-// wide: in UTF-16 strings, as HashLink (Haxe) games keep their text (Dead Cells: "data:/" and "data").
 static int path_mount_name(const NsoImage *main, bool wide, char *out, size_t n) {
     static const char *const OTHERS[] = {"save", "sd", "sdmc", "cache", "temp", "tmp", "bcat", "host", "aoc",
                                          "addcont", "cont", "http", "https", "ftp", "file", "mms"};
@@ -241,7 +231,7 @@ static int path_mount_name(const NsoImage *main, bool wide, char *out, size_t n)
         for (size_t k = 0; k < sizeof(OTHERS) / sizeof(*OTHERS) && !other; k++)
             other = !strcasecmp(OTHERS[k], word);
         if (other || (found && !strcmp(out, word))) continue;
-        uint8_t alone[36];   // the word between two zero characters
+        uint8_t alone[36];
         size_t alen = (len + 2) * u;
         memset(alone, 0, sizeof(alone));
         for (size_t i = 0; i < len; i++) alone[(i + 1) * u] = (uint8_t)word[i];
@@ -276,7 +266,7 @@ bool aoc_module_loads(const NsoImage *nso) {
 
 bool aoc_module_mounts(const NsoImage *nso) {
     Syms s;
-    if (!syms_open(nso, &s)) return true;  // not known: as if it did
+    if (!syms_open(nso, &s)) return true;
     for (uint32_t i = 0; i < s.count; i++)
         if (!sym_value(&s, i) && strstr(sym_name(&s, i), "MountAddOnContent")) return true;
     return false;
@@ -329,7 +319,7 @@ bool aoc_locate(const NsoImage *sdk, const NsoImage *main, AocSites *out, char *
         uint32_t w = rd32(main->image + at);
         if (w >> 26 != 0x25 || branch_target(w, at) != stub) continue;
         char name[32];
-        if (!string_argument(main, at, name, sizeof(name))) {   // a run-time name: decided below
+        if (!string_argument(main, at, name, sizeof(name))) {
             if (!unnamed++) first_unnamed = at;
             continue;
         }
@@ -366,7 +356,6 @@ bool aoc_locate(const NsoImage *sdk, const NsoImage *main, AocSites *out, char *
     return true;
 }
 
-// ---- the bodies
 enum { L_DONE, L_TABLE, L_NEXT, L_OUT, L_BAD, L_TEMPLATE, L_DIGIT, L_COUNT };
 enum { F_B, F_BL, F_CBZ, F_CBNZ, F_TBNZ31, F_BNE, F_BHI, F_BGE, F_BLT, F_ADR };
 
@@ -419,9 +408,7 @@ static void msub_w(Asm *a, int d, int n, int m, int ra) { emit(a, 0x1B008000u | 
 static void strb_post(Asm *a, int t, int n, int imm) { emit(a, 0x38000400u | (uint32_t)(imm & 0x1FF) << 12 | (uint32_t)n << 5 | (uint32_t)t); }
 static void ldr_w_index(Asm *a, int t, int n, int m) { emit(a, 0xB8605800u | (uint32_t)m << 16 | (uint32_t)n << 5 | (uint32_t)t); }
 static void str_w_index(Asm *a, int t, int n, int m) { emit(a, 0xB8205800u | (uint32_t)m << 16 | (uint32_t)n << 5 | (uint32_t)t); }
-// ldrh wt, [xn, wm, uxtw #1]
 static void ldrh_w_index(Asm *a, int t, int n, int m) { emit(a, 0x78605800u | (uint32_t)m << 16 | (uint32_t)n << 5 | (uint32_t)t); }
-// adrp xd, the page of `target` (a module offset, as a->base is)
 static void adrp_to(Asm *a, int d, uint32_t target) {
     uint32_t at = a->base + 4 * (uint32_t)a->n;
     int64_t pages = ((int64_t)(target & ~0xFFFu) - (int64_t)(at & ~0xFFFu)) / 4096;
@@ -460,8 +447,6 @@ static void asm_init(Asm *a, uint32_t base) {
     for (int i = 0; i < L_COUNT; i++) a->label[i] = -1;
 }
 
-// w1 = index. Writes "<rom>:/__aoc/<iiii>.romfs" to [sp + slot]; branches to L_BAD for an index above
-// AOC_MAX_INDEX (and every negative one). Uses x9-x14; w1 is consumed.
 static void path_onto_stack(Asm *a, int slot, int digits_at) {
     movz_w(a, 9, AOC_MAX_INDEX, 0);
     cmp_w(a, 1, 9);
@@ -517,7 +502,7 @@ static bool build_bodies(const AocSites *s, const int *indices, int count, Bodie
     emit(&a, RET);
     ok = ok && put(b, AOC_COUNT, &a, NULL, 0);
 
-    asm_init(&a, s->target[AOC_LIST]);  // x0 = int *out, w1 = offset, w2 = count
+    asm_init(&a, s->target[AOC_LIST]);
     mov_x(&a, 12, 0);
     movz_w(&a, 0, 0, 0);
     branch_to(&a, F_TBNZ31, L_DONE, 0, 1);
@@ -537,7 +522,7 @@ static bool build_bodies(const AocSites *s, const int *indices, int count, Bodie
     label(&a, L_TABLE);
     ok = ok && put(b, AOC_LIST, &a, table, 4 * (size_t)count);
 
-    asm_init(&a, s->target[AOC_QUERY]);  // x0 = size_t *out, w1 = index
+    asm_init(&a, s->target[AOC_QUERY]);
     stp_pre(&a, FP, LR, -0x60);
     add_x(&a, FP, SP, 0);
     str_x(&a, 19, SP, 0x10);
@@ -566,7 +551,7 @@ static bool build_bodies(const AocSites *s, const int *indices, int count, Bodie
     label(&a, L_TEMPLATE);
     ok = ok && put(b, AOC_QUERY, &a, template, PATH_ROOM);
 
-    asm_init(&a, s->target[AOC_MOUNT]);  // x0 = name, w1 = index, x2 = cache, x3 = cache size
+    asm_init(&a, s->target[AOC_MOUNT]);
     stp_pre(&a, FP, LR, -0x70);
     add_x(&a, FP, SP, 0);
     stp(&a, 19, 20, SP, 0x10);
@@ -602,9 +587,6 @@ static bool build_bodies(const AocSites *s, const int *indices, int count, Bodie
     label(&a, L_TEMPLATE);
     ok = ok && put(b, AOC_MOUNT, &a, template, PATH_ROOM);
 
-    // Many add-ons: the table no longer fits in ListAddOnContent's own room (Smash Ultimate's is 132 bytes, about
-    // 19 entries), so it goes, as 16-bit numbers, behind the mount body (or the query body), and the list code
-    // reaches it with adrp + add (those functions can be over 1 MiB away).
     if (ok && b->size[AOC_LIST] > s->room[AOC_LIST]) {
         int host = b->size[AOC_MOUNT] + 2 * (size_t)count <= s->room[AOC_MOUNT] ? AOC_MOUNT : AOC_QUERY;
         if (b->size[host] + 2 * (size_t)count > s->room[host] || b->size[host] + 2 * (size_t)count > sizeof(b->blob[host])) {
@@ -616,7 +598,7 @@ static bool build_bodies(const AocSites *s, const int *indices, int count, Bodie
             b->blob[host][b->size[host]++] = (uint8_t)indices[i];
             b->blob[host][b->size[host]++] = (uint8_t)(indices[i] >> 8);
         }
-        b->size[host] = (b->size[host] + 3) & ~(size_t)3;   // the room is whole instructions
+        b->size[host] = (b->size[host] + 3) & ~(size_t)3;
         asm_init(&a, s->target[AOC_LIST]);
         mov_x(&a, 12, 0);
         movz_w(&a, 0, 0, 0);
@@ -680,7 +662,6 @@ int aoc_apply(NsoImage *sdk, const AocSites *s, const int *indices_in, int count
     return changed;
 }
 
-// ---- running the bodies in the interpreter
 #define BASE 0x10000000ull
 #define STACK 0x7000000ull
 #define HEAP 0x6000000ull
@@ -753,7 +734,6 @@ static int svc(A64 *cpu, uint32_t number, void *user) {
     return A64_OK;
 }
 
-// Runs one function. Returns false when it did not return cleanly; *w0 is its result.
 static bool run(Sim *m, const uint8_t *code, uint64_t code_size, int key, uint64_t x0, uint64_t x1, uint64_t x2,
                 uint64_t x3, uint32_t *w0, uint8_t *stack, uint8_t *stop) {
     A64 cpu;
@@ -788,7 +768,6 @@ bool aoc_check(const NsoImage *sdk, const AocSites *s, const int *indices_in, in
     if (count < 0 || count > AOC_MAX_ADD_ONS) return false;
     memcpy(indices, indices_in, sizeof(int) * (size_t)count);
     qsort(indices, (size_t)count, sizeof(int), cmp_int);
-    // a copy of the module's text with each called function replaced by "svc #k; ret"
     uint64_t code_size = (sdk->size[0] + 0xFFF) & ~0xFFFull;
     uint8_t *code = calloc(1, code_size), *stack = malloc(REGION), *heap = malloc(REGION), *stop = calloc(1, 0x1000);
     bool ok = code && stack && heap && stop;
@@ -840,7 +819,7 @@ bool aoc_check(const NsoImage *sdk, const AocSites *s, const int *indices_in, in
             m.calls[1].d != 0x4000)
             FAIL("MountAddOnContent(%d) does not mount %s.", indices[i], path);
     }
-    int missing = 0;  // the smallest number that was not built in
+    int missing = 0;
     for (int i = 0; i < count; i++)
         if (indices[i] == missing) missing++;
     const int64_t BAD[][2] = {{missing, 0x202}, {AOC_MAX_INDEX + 1, AOC_NOT_FOUND}, {-1, AOC_NOT_FOUND}, {1 << 20, AOC_NOT_FOUND}};
@@ -874,7 +853,6 @@ out:
     return ok;
 }
 
-// ---- the RomFS append
 #define NONE 0xFFFFFFFFu
 #define DIR_FIXED 0x18
 #define FILE_FIXED 0x20
@@ -1045,7 +1023,6 @@ bool romfs_plan(RomfsReadFn read, void *user, const uint8_t header[0x50], uint64
         memcpy(dm, t.dir_meta, (size_t)t.h[4]);
         memcpy(fh, t.file_hash, (size_t)t.h[6]);
         memcpy(fm, t.file_meta, (size_t)t.h[8]);
-        // the directory: a child of the root, first in the root's list of children
         uint32_t bucket = 4 * (name_hash(0, directory, name_len) % (uint32_t)(t.h[2] / 4));
         uint8_t *d = dm + new_dir;
         wr32(d, 0);

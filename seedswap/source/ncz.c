@@ -8,34 +8,31 @@
 
 #define NCA_PLAIN 0x4000u
 #define IN_CHUNK (1u << 20)
-#define WINDOW (24u << 20)        // decompressed bytes kept: the largest read plus some history
-#define KEEP (2u << 20)           // history kept when the window moves on (small reads just behind)
+#define WINDOW (24u << 20)
+#define KEEP (2u << 20)
 
 struct Ncz {
     NczReadFn read;
     void *user;
-    uint64_t start, size;        // the .ncz in the dump
+    uint64_t start, size;
     NczSection *sec;
     int nsec;
     uint64_t nca_size;
-    uint64_t body;               // where the compressed data starts, relative to start
-    // NCZBLOCK
+    uint64_t body;
     bool block;
     uint32_t block_size, nblocks;
     uint64_t total;
-    uint64_t *block_at;          // compressed offset of each block, relative to start
+    uint64_t *block_at;
     uint32_t *block_csize;
-    // solid
     ZSTD_DStream *ds;
     uint8_t *in;
     size_t in_len, in_pos;
-    uint64_t in_next;            // next compressed byte to read, relative to start
+    uint64_t in_next;
     bool ended;
-    // decompressed window: NCA bytes [win_off, win_off + win_len)
     uint8_t *win;
     uint64_t win_off;
     size_t win_len;
-    uint8_t *scratch;            // a decompressed block
+    uint8_t *scratch;
     uint64_t restarts;
     char err[160];
 };
@@ -98,7 +95,7 @@ Ncz *ncz_open(NczReadFn read, void *user, uint64_t start, uint64_t size, char *e
         z->nsec++;
     }
     free(table);
-    if (ok && z->nsec && z->sec[0].offset > NCA_PLAIN) {  // the unencrypted part before the first section
+    if (ok && z->nsec && z->sec[0].offset > NCA_PLAIN) {
         memmove(z->sec + 1, z->sec, sizeof(NczSection) * (size_t)z->nsec);
         memset(z->sec, 0, sizeof(NczSection));
         z->sec[0].offset = NCA_PLAIN;
@@ -109,7 +106,7 @@ Ncz *ncz_open(NczReadFn read, void *user, uint64_t start, uint64_t size, char *e
     uint64_t at = NCA_PLAIN;
     for (int i = 0; ok && i < z->nsec; i++) {
         NczSection *s = &z->sec[i];
-        if (s->offset < at) {  // a section that starts inside the plain header
+        if (s->offset < at) {
             if (s->offset + s->size <= at) ok = false;
             else {
                 s->size -= at - s->offset;
@@ -203,9 +200,8 @@ const NczSection *ncz_section(const Ncz *z, uint64_t off) {
     return NULL;
 }
 
-// Decompresses until the window reaches `until` (NCA offset), keeping KEEP bytes before `from`.
 static bool solid_fill(Ncz *z, uint64_t from, uint64_t until) {
-    if (from > z->win_off + KEEP) {  // drop what lies too far behind
+    if (from > z->win_off + KEEP) {
         uint64_t drop = from - KEEP - z->win_off;
         if (drop >= z->win_len) {
             z->win_off += z->win_len;
@@ -217,7 +213,7 @@ static bool solid_fill(Ncz *z, uint64_t from, uint64_t until) {
         }
     }
     while (z->win_off + z->win_len < until) {
-        if (z->win_len == WINDOW) {  // full: keep the newest half
+        if (z->win_len == WINDOW) {
             size_t drop = WINDOW / 2;
             if (z->win_off + drop > from) return fail(z, "A read from the compressed dump was larger than expected.");
             memmove(z->win, z->win + drop, WINDOW - drop);
@@ -279,7 +275,7 @@ bool ncz_read(Ncz *z, uint64_t off, void *buf, size_t n) {
         return true;
     }
     while (n) {
-        if (off < z->win_off) {  // behind the window: start the stream over
+        if (off < z->win_off) {
             z->restarts++;
             if (!solid_restart(z)) return false;
         }

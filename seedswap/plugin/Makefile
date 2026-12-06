@@ -1,6 +1,4 @@
 # SPDX-License-Identifier: GPL-2.0-only
-# seedswap-sig.nso, SeedSwap's signature patch plugin for kaiHEN. Needs libkaihen 20261201.1 or newer
-# (kaihen/patch.h, henGetFilesystemProcess); build.sh puts that release's package into the devkit image first.
 ifeq ($(strip $(DEVKITPRO)),)
 $(error "Please set DEVKITPRO in your environment")
 endif

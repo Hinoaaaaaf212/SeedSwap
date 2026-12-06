@@ -57,7 +57,6 @@ void aes128_init(Aes128 *ctx, const uint8_t key[16]) {
         }
         w[i] = w[i - 4] ^ t;
     }
-    // the decryption schedule is the encryption one in reverse round order (straight inverse cipher)
     for (int r = 0; r <= 10; r++)
         for (int c = 0; c < 4; c++) ctx->dec[4 * r + c] = w[4 * (10 - r) + c];
 }
@@ -77,7 +76,7 @@ void aes128_encrypt_block(const Aes128 *ctx, const uint8_t in[16], uint8_t out[1
     add_key(s, ctx->enc);
     for (int round = 1; round <= 10; round++) {
         for (int i = 0; i < 16; i++) s[i] = SBOX[s[i]];
-        for (int c = 0; c < 4; c++)  // shift rows: row r of column c comes from column c + r
+        for (int c = 0; c < 4; c++)
             for (int r = 0; r < 4; r++) t[4 * c + r] = s[4 * ((c + r) % 4) + r];
         if (round != 10) {
             for (int c = 0; c < 4; c++) {
@@ -100,7 +99,7 @@ void aes128_decrypt_block(const Aes128 *ctx, const uint8_t in[16], uint8_t out[1
     memcpy(s, in, 16);
     add_key(s, ctx->dec);
     for (int round = 1; round <= 10; round++) {
-        for (int c = 0; c < 4; c++)  // inverse shift rows
+        for (int c = 0; c < 4; c++)
             for (int r = 0; r < 4; r++) t[4 * ((c + r) % 4) + r] = s[4 * c + r];
         for (int i = 0; i < 16; i++) t[i] = INV[t[i]];
         memcpy(s, t, 16);
@@ -161,7 +160,7 @@ static void xts(const uint8_t key[32], uint64_t first_sector, const uint8_t *in,
             if (enc) aes128_encrypt_block(&data, b, b);
             else aes128_decrypt_block(&data, b, b);
             for (int i = 0; i < 16; i++) dst[i] = b[i] ^ t[i];
-            uint8_t carry = 0;  // tweak times x in GF(2^128), little-endian bytes
+            uint8_t carry = 0;
             for (int i = 0; i < 16; i++) {
                 uint8_t next = t[i] >> 7;
                 t[i] = (uint8_t)(t[i] << 1 | carry);

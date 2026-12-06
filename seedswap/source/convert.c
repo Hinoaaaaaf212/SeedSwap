@@ -18,7 +18,6 @@
 
 #define DEVICE_SAVE "_ZN2nn2fs19MountDeviceSaveDataEPKc"
 
-// What is known about the programs of titles that hold several (pc/fixes PROGRAM_NOTES)
 static const struct {
     uint64_t id;
     const char *name, *note;
@@ -36,8 +35,8 @@ static int vfs_cb(void *user, uint64_t off, void *buf, size_t n) {
 
 typedef struct {
     VfsFile *f[2];
-    Pkg *base, *update;   // update may be == base
-    Nup *nup;             // a .nup instead (no packages: the game's files, the update's tree in the same file)
+    Pkg *base, *update;
+    Nup *nup;
 } Dumps;
 
 static void dumps_close(Dumps *d) {
@@ -57,7 +56,7 @@ static const char *base_name(const char *path) {
 static bool dumps_open(const char *base_path, const char *update_path, const char *keys_path, Dumps *d, char *err,
                        size_t errn) {
     memset(d, 0, sizeof(*d));
-    if (nup_is_name(base_path)) {   // no keys needed: nothing in it is encrypted
+    if (nup_is_name(base_path)) {
         if (update_path && update_path[0] && strcmp(update_path, base_path)) {
             snprintf(err, errn, "A .nup already holds its update; it can't be combined with another update dump.");
             return false;
@@ -74,7 +73,7 @@ static bool dumps_open(const char *base_path, const char *update_path, const cha
             dumps_close(d);
             return false;
         }
-        if (!nup_base(d->nup)) {   // add-on content only (a Switch 2 Edition upgrade pack): DLC, added to its game
+        if (!nup_base(d->nup)) {
             snprintf(err, errn, "%s is DLC, not a game. Add the game to the library first, then add this to it.",
                      base_name(base_path));
             dumps_close(d);
@@ -116,7 +115,6 @@ static bool dumps_open(const char *base_path, const char *update_path, const cha
     }
     if (!d->update && pkg_meta(d->base, META_PATCH, 0) && update_path && update_path[0]) d->update = d->base;
     if (!d->update && pkg_meta(d->base, META_PATCH, 0) && pkg_meta(d->base, META_APPLICATION, 0)) d->update = d->base;
-    // roles: a base game, and an update that belongs to it
     char what[300];
     const PkgMeta *app = pkg_meta(d->base, META_APPLICATION, 0);
     if (!app) {
@@ -150,7 +148,6 @@ static const PkgMeta *patch_of(const Dumps *d) {
     return NULL;
 }
 
-// A game's name when its dump gives none: the dump's file name, else the console's name for it, else its ID.
 static void name_fallback(char *name, size_t n, uint64_t program_id, const char *path) {
     if (lib_name_ok(name)) return;
     nsp_name_from_file(path, name, n);
@@ -263,8 +260,6 @@ const char *convert_blocker(const Library *L, const ConvertPlan *plan, int progr
             return why;
         }
     }
-    // room: the new game data and code image beside whatever is there. Packed game data is staged as stored and
-    // then unpacked beside it, at least as large again (the exact size is checked once it is known).
     uint64_t need = c->romfs_size * (c->romfs_packed ? 2 : 1) + STAGE_EXEFS_PAD + 64ull * 1024 * 1024;
     if (plan->sd_free >= 0 && (uint64_t)plan->sd_free < need) {
         snprintf(why, sizeof(why), "Not enough room on the SD card: the game needs %.2f GB while it is built, %.2f GB are "
@@ -274,8 +269,6 @@ const char *convert_blocker(const Library *L, const ConvertPlan *plan, int progr
     }
     return NULL;
 }
-
-// ---- progress over the whole run
 
 static ProgressFn g_cb;
 static float g_from, g_to;
@@ -289,14 +282,11 @@ static void phase(ProgressFn cb, float from, float to) {
     g_to = to;
 }
 
-// ---- files
-
 static bool exists(const char *path, int64_t *size) {
     bool dir = false;
     return vfs_stat(VFS_SD, path, &dir, size) == 0 && !dir;
 }
 
-// SHA-256 of a file on the card, read back in 1 MiB pieces; *size gets its size.
 static bool file_sha(const char *path, uint8_t out[32], int64_t *size) {
     VfsFile *f = vfs_open(VFS_SD, path, false);
     uint8_t *buf = malloc(1u << 20);
@@ -328,7 +318,6 @@ static bool write_checked(const char *path, const uint8_t *data, size_t n, char 
         return false;
     }
     vfs_close(f);
-    // read back and compare
     uint8_t want[32], got_digest[32];
     int64_t got_size = -1;
     fsha256(data, n, want);
@@ -351,7 +340,6 @@ static void append(char *dst, size_t n, const char *sep, const char *text) {
     snprintf(dst + at, n - at, "%s%s", at ? sep : "", text);
 }
 
-// The records that describe one image or the game data, removed with the old version.
 static const char *OLD_RECORDS[] = {"compat.ini", "compat.json", "exefs-nocompat.nsp", "exefs-plain.nsp", "exefs-nodlc.nsp",
                                     "exefs-nocompat-nodlc.nsp", "compat-nodlc.ini", "compat-nodlc.json"};
 
@@ -398,7 +386,6 @@ static bool ini_write(const char *path, const IniField *f, int nf) {
     return ok;
 }
 
-// add-on content the game had: built in again from its dumps on the card
 static void dlc_again(const char *old_ids, const char *keys_path, const char *folder, const char *gdir, uint64_t program_id,
                       int64_t version_code, ConvertResult *res) {
     if (!old_ids[0]) return;
@@ -407,11 +394,11 @@ static void dlc_again(const char *old_ids, const char *keys_path, const char *fo
     char ids[DLC_IDS_TEXT], added[sizeof(res->dlc)] = "", failed[sizeof(res->dlc)] = "";
     int nadded = 0;
     snprintf(ids, sizeof(ids), "%s", old_ids);
-    const char *siblings[MAX_NSPS];   // the game's DLC dumps on the card: compared with when one is not an original
+    const char *siblings[MAX_NSPS];
     int nsib = 0;
     for (int i = 0; i < n; i++)
         if (list[i].kind == NSP_DLC && nsp_base_id(list[i].title_id) == (program_id & ~0xFFFull)) siblings[nsib++] = list[i].path;
-    const char *paths[MAX_NSPS];      // the dumps found again, built in together
+    const char *paths[MAX_NSPS];
     int npaths = 0;
     for (char *tok = strtok(ids, ","); tok; tok = strtok(NULL, ",")) {
         uint64_t want = strtoull(tok, NULL, 16);
@@ -506,7 +493,6 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
         goto done;
     }
 
-    // 1. code: the update's when there is one
     if (d.nup ? !nup_exefs(d.nup, nt, c->program_id, &x, err, errn)
               : !stage_exefs(have_patch ? &patch : &base, c->program_id, &x, err, errn))
         goto done;
@@ -518,8 +504,6 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
             if (!strcmp(x.files[i].name, "main")) {
                 snprintf(main_why, sizeof(main_why), "%s", e2);
                 main_bytes = x.files[i].size;
-                // A main whose memory is over 2 GiB with its .bss (Super Mario Galaxy, issue 7): read without the
-                // .bss for a look only. It stays as dumped; no fix goes into it.
                 if (strstr(e2, "too large") && x.files[i].size >= 0x100 && (main_copy = malloc(x.files[i].size))) {
                     memcpy(main_copy, x.files[i].data, x.files[i].size);
                     memset(main_copy + 0x3c, 0, 4);
@@ -545,7 +529,6 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
     unsigned changed = 0;
     uint32_t text_before[STAGE_MAX_FILES];
     for (int i = 0; i < nmods; i++) text_before[i] = nsos[i].size[0];
-    // other games' saves the game's own NPDM lets it open (a demo's); a host's NPDM doesn't (issue 17)
     uint64_t owners[16], others[16];
     int nowners = npdm_save_owners(x.game_npdm, x.game_npdm_size, owners, 16), nothers = 0;
     for (int i = 0; i < nowners && i < 16; i++)
@@ -556,15 +539,14 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
             snprintf(ids + strlen(ids), sizeof(ids) - strlen(ids), "%s%016llx", i ? "," : "", (unsigned long long)others[i]);
         app_log("convert %s: its NPDM lets it open other games' saves: %s", id, ids);
     }
-    bool checks = nothers && fixes_checks_other_saves(main_nso);   // before the fix takes the calls away
+    bool checks = nothers && fixes_checks_other_saves(main_nso);
     nfix = fixes_apply(c->program_id, others, nothers, mods, nmods, fixes, 5, &changed);
-    if (nothers && !checks) {   // no IsSaveDataExisting call: the fix has nothing to do, the risk stays
+    if (nothers && !checks) {
         char line[200];
         snprintf(line, sizeof(line), "The game may read another game's save (a demo's). A host can't open it, so if "
                  "that save is on the console the game may close.");
         append(res->warnings, sizeof(res->warnings), " ", line);
     }
-    // Nintendo's settings for the game, from the console's own list (compat_words.c)
     CompatWords words;
     char words_why[200] = "";
     int words_state = cw_for_game(c->program_id, plan->app_id,
@@ -577,14 +559,48 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
         snprintf(line, sizeof(line), "Nintendo's settings for this game couldn't be read (%s).", words_why);
         append(res->warnings, sizeof(res->warnings), " ", line);
     } else if (words_state == CW_NONE) app_log("convert %s: Nintendo's settings: %s", id, words_why);
+    uint32_t languages = 0;
+    if (d.nup) {
+        NupControl nc;
+        if (nt && nup_control(d.nup, nt, &nc)) {
+            if (nc.nacp.size >= 0x3030) {
+                const uint8_t *q = nc.nacp.data + 0x302c;
+                languages = (uint32_t)q[0] | (uint32_t)q[1] << 8 | (uint32_t)q[2] << 16 | (uint32_t)q[3] << 24;
+            }
+            free(nc.record);
+        }
+    } else {
+        PkgControl lc;
+        if (pkg_control(d.base, have_patch ? d.update : NULL, c->index, &lc)) {
+            languages = lc.languages;
+            pkg_control_free(&lc);
+        }
+    }
+    FixRecord lang_fix;
+    if (fixes_language(mods, nmods, languages, &lang_fix, &changed))
+        app_log("convert %s: the game follows the console's language (%s)", id, lang_fix.note);
+    else
+        app_log("convert %s: language left to the host: %s", id, lang_fix.reason);
     FixRecord abort_fix;
     if (fixes_abort_log(mods, nmods, &abort_fix, &changed))
         app_log("convert %s: aborts noted in the save (%s)", id, abort_fix.note);
     else
         app_log("convert %s: aborts not noted: %s", id, abort_fix.reason);
+    unsigned own = 0;
+    for (int i = 0; i < nfix; i++)
+        if (fixes[i].status == FIX_APPLIED && !strcmp(fixes[i].id, "md2-cache-storage"))
+            own |= FIX_HOST_CACHE1 | FIX_HOST_CACHE2;
+    FixRecord host_fix[3];
+    int nhost = fixes_host_sdk(c->program_id, mods, nmods, own, host_fix, 3, &changed);
+    for (int i = 0; i < nhost; i++)
+        if (host_fix[i].status == FIX_APPLIED)
+            app_log("convert %s: %s (%d changes%s%s)", id, host_fix[i].title, host_fix[i].count,
+                    host_fix[i].note[0] ? ", " : "", host_fix[i].note);
+        else
+            app_log("convert %s: not done: %s: %s", id, host_fix[i].title, host_fix[i].reason);
     for (int i = 0; i < nmods; i++) {
         if (!(changed >> i & 1)) continue;
-        unsigned segments = nsos[i].size[0] != text_before[i] ? 1u : 0u;  // which segments the fixes touched
+        unsigned segments = nsos[i].size[0] != text_before[i] ? 1u : 0u;
         for (int k = 0; k < nfix; k++)
             for (int j = 0; fixes[k].status == FIX_APPLIED && j < fixes[k].count; j++) {
                 const FixChange *fc = &fixes[k].changes[j];
@@ -597,7 +613,7 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
             snprintf(err, errn, "The fixed %s could not be packed again.", mods[i].name);
             goto done;
         }
-        if (nsos[i].size[0] != text_before[i]) {  // the text grew (added code): its size field too
+        if (nsos[i].size[0] != text_before[i]) {
             for (int b = 0; b < 4; b++) built[0x18 + b] = (uint8_t)(nsos[i].size[0] >> (8 * b));
         }
         StageFile *sf = stage_file(&x, mods[i].name);
@@ -654,9 +670,7 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
             snprintf(line, sizeof(line), "Fix not applied: %s (%s).", fixes[i].title, fixes[i].reason);
             append(res->warnings, sizeof(res->warnings), " ", line);
         }
-    have_ctl = !d.nup && pkg_control(d.base, have_patch ? d.update : NULL, c->index, &ctl);   // a .nup has no control data
-    // the account save the game may grow to; SeedSwap makes the play user's save this big when the game
-    // is switched in (with the device-save fix the device save lives in the account save too)
+    have_ctl = !d.nup && pkg_control(d.base, have_patch ? d.update : NULL, c->index, &ctl);
     uint64_t save_data = 0, save_journal = 0;
     if (have_ctl) {
         save_data = ctl.save_user_max > ctl.save_user ? ctl.save_user_max : ctl.save_user;
@@ -668,9 +682,9 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
         }
         app_log("convert %s: save %llu + %llu MiB", id, (unsigned long long)(save_data >> 20),
                 (unsigned long long)(save_journal >> 20));
-        // cache storage comes from the running title's control data, so a host normally has none (issue 17)
         bool cache_fix = false;
         for (int i = 0; i < nfix; i++) cache_fix |= fixes[i].status == FIX_APPLIED && !strcmp(fixes[i].id, "md2-cache-storage");
+        for (int i = 0; i < nhost; i++) cache_fix |= host_fix[i].status == FIX_APPLIED && !strcmp(host_fix[i].id, FIX_CACHE_RAMDISK);
         if (ctl.cache_storage) {
             app_log("convert %s: cache storage %llu + %llu MiB%s", id, (unsigned long long)(ctl.cache_storage >> 20),
                     (unsigned long long)(ctl.cache_storage_journal >> 20), cache_fix ? " (the fix does without it)" : "");
@@ -682,14 +696,12 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
             }
         }
     }
-    // temporary storage comes from the running title's control data too, and hosts declare none (nx2-flow issue 52)
     if (fixes_mounts_temp_storage(main_nso)) {
         app_log("convert %s: it mounts temporary storage (nn::fs::MountTemporaryStorage)", id);
         append(res->warnings, sizeof(res->warnings), " ", "The game uses temporary storage, which a host doesn't have, "
                "so in a host it closes at start. On HOME it has its own.");
     }
 
-    // 2. the game data, then the code image, both as .part beside what is there
     if (!exists(gdir, NULL)) {
         bool dir = false;
         new_dir = vfs_stat(VFS_SD, gdir, &dir, NULL) != 0;
@@ -727,7 +739,6 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
         goto done;
     }
 
-    // 3. in place: the active game's files are in the host's folder; records stay in the game's folder
     if (old && old->active) {
         char what[96];
         if (!saves_backup_now(L, "before its update", NULL, err, errn)) {
@@ -761,7 +772,6 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
         }
     }
 
-    // 4. game.ini
     int64_t version_code = have_patch ? (int64_t)plan->update_version : (int64_t)plan->base_version;
     char version[40], when[32], num[32], name[128], sha_r[65], sha_e[65], notes[320], source[200], fixes_ids[120] = "";
     char words_ini[96] = "", words_record[20] = "";
@@ -773,7 +783,7 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
     uint8_t ed[32];
     fsha256(image, stage_image_size(unpadded), ed);
     if (rr.sha_known) hexs(rr.sha256, 32, sha_r);
-    else sha_r[0] = 0;   // the pieces did not come in order: no romfs_sha256 (a push from the PC then sends romfs.bin again)
+    else sha_r[0] = 0;
     hexs(ed, 32, sha_e);
     for (int i = 0; i < nfix; i++)
         if (fixes[i].status == FIX_APPLIED) append(fixes_ids, sizeof(fixes_ids), ",", fixes[i].id);
@@ -794,7 +804,7 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
     if (old_ini) {
         ini_get(old_ini, "version", old_version, sizeof(old_version));
         old_code = ini_get_i64(old_ini, "version_code", version_code_from_text(old_version));
-        if (old_code == version_code) {  // the same version again: its verdict, notes and history stay
+        if (old_code == version_code) {
             char old_notes[320] = "";
             ini_get(old_ini, "status", status, sizeof(status));
             ini_get(old_ini, "previous_version", prev, sizeof(prev));
@@ -847,7 +857,6 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
         goto done;
     }
 
-    // 5. Nintendo's patches (when the patcher is on the card), then add-on content it had
     snprintf(path, sizeof(path), "%s/exefs.nsp", folder);
     if (compat_patcher_present()) {
         CompatInfo info;
@@ -857,7 +866,6 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
             if (info.state == COMPAT_ST_APPLIED)
                 snprintf(res->compat, sizeof(res->compat), "%d applied", info.changes);
             else snprintf(res->compat, sizeof(res->compat), "none needed");
-            // exefs_sha256 describes the image the game runs with, as push_prepared.py records it
             int64_t n = 0;
             if (info.state == COMPAT_ST_APPLIED && file_sha(path, ed, &n)) {
                 for (int i = 0; i < nf; i++)

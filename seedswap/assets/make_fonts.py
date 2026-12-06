@@ -17,13 +17,13 @@ FONT = HERE / "fonts" / "Ubuntu[wdth,wght].ttf"
 OUT_C = HERE.parent / "source" / "font_data.c"
 OUT_H = HERE.parent / "source" / "font_data.h"
 
-# (enum name, pixel size, weight axis value)
 FACES = [
     ("FONT_SMALL", 19, 400),
     ("FONT_BODY", 23, 400),
     ("FONT_BODY_BOLD", 23, 600),
     ("FONT_TITLE", 28, 700),
     ("FONT_HERO", 40, 700),
+    ("FONT_HEAD", 32, 400),
 ]
 EXTRA = [0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2026, 0x2122,
          0x2190, 0x2191, 0x2192, 0x2193, 0x2713, 0x2715, 0x25B6, 0x25CF]
@@ -53,10 +53,8 @@ def render_face(size, weight):
         w, h = mask.size
         img = Image.frombytes("L", (w, h), bytes(mask)) if w and h else None
         adv = round(font.getlength(chr(cp)))
-        # offset is relative to the text origin (top of the ascent box)
         glyphs.append([cp, 0, 0, w, h, offset[0], offset[1], adv])
         bitmaps.append(img)
-    # shelf packing
     x = y = shelf = 0
     for g, img in zip(glyphs, bitmaps):
         w, h = g[3], g[4]

@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// ZBIC: how Switch 2 code files compress their segments (NSO flag 0x80): zstd frames with the magic "ZBIC" whose
-// entropy tables are written with binary interpolative coding. Decoded with Atmosphere's zstd (vendor/zstd-zbic).
-// The build makes every symbol here local except zbic_decompress, so it does not clash with the stock zstd that
-// .nsz files use.
-#define __EMSCRIPTEN__ 1   // in zstd.inc this only turns multithreading off
+#define __EMSCRIPTEN__ 1
 #define ZSTD_ZBIC_SUPPORT 1
 #define NDEBUG 1
 #include "vendor/zstd-zbic/zstd.inc"

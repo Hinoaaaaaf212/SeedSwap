@@ -1,25 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// SeedSwap PC preview backend (Linux/WSL). Not part of the NRO.
-//   SEEDSWAP_SD     directory that stands in for the SD card root
-//   SEEDSWAP_SAVES  directory with one subdirectory per user uid (hex) = that user's Seedsow save;
-//                   another host's saves are in SEEDSWAP_SAVES/<title id hex>/<uid hex>
-//   SEEDSWAP_APPS   optional installed games "id=name,id=name" (apps_list)
-//   SEEDSWAP_SWITCH2 optional IDs of SEEDSWAP_APPS that are Switch 2 games, "id,id"
-//   SEEDSWAP_SAVE_LOCKED optional user IDs whose Seedsow save can't be opened (save_find_files), "uid,uid"
-//   SEEDSWAP_USERS  optional "uid=name,uid=name" nicknames
-//   SEEDSWAP_SCRIPT button script, one step per frame group: e.g. "R,_,DOWN,A,shot:lib" where
-//                   "_" is an idle frame and "shot:<name>" writes <SEEDSWAP_OUT>/<name>.ppm
-//   SEEDSWAP_OUT    directory for screenshots
-//   SEEDSWAP_TIME   fixed clock text "2026-11-20 19:00" (default) for reproducible frames
-//   SEEDSWAP_HOME   directory that stands in for ncm's SD storage and ns's records (home_* calls):
-//                   placeholders/, contents/<id>.nca, meta/<key>.bin, records/<app>.txt (one key per line),
-//                   launch/<app>.txt, avm/version-list.bin (the version list's 16-byte entries); a record also
-//                   counts for an ID in SEEDSWAP_APPS. System memory: the first four in SEEDSWAP_HOME/nand.
-//                   SEEDSWAP_HOME_FAIL=<call name> makes that call fail (home_placeholder_write, ...;
-//                   home_open_sd / home_open_nand: that storage can't be opened)
-//   SEEDSWAP_NAND_FREE bytes free in system memory (home_free_space); unset: unknown
-//   SEEDSWAP_NET    set: plat_https_get downloads with curl; else it fails
-//   SEEDSWAP_KEYBOARD the text plat_keyboard "types"; unset: cancelled
 #define _GNU_SOURCE
 #include "platform.h"
 #include "sigcmd.h"
@@ -49,8 +28,8 @@ static uint64_t g_down, g_frames;
 static char g_save_dir[600];
 static bool g_save_open, g_quit;
 static char g_shot[128];
-static Uid g_mounted;       // the user whose save is open
-static int64_t g_pending;   // bytes written to the save since the last commit
+static Uid g_mounted;
+static int64_t g_pending;
 
 struct PVfsFile { int fd; VfsRoot r; };
 
@@ -112,7 +91,6 @@ static void *thread_entry(void *p) {
     return NULL;
 }
 
-// SEEDSWAP_NO_THREAD=1: as if no thread could be started (the copy then writes in the caller's thread)
 PlatThread *plat_thread_start(void (*fn)(void *), void *arg) {
     const char *no = getenv("SEEDSWAP_NO_THREAD");
     if (no && *no == '1') return NULL;
@@ -151,14 +129,12 @@ void plat_sem_free(PlatSem *s) {
     free(s);
 }
 void plat_keep_awake(bool on) { (void)on; }
-// SEEDSWAP_STOP_PATCHER set: B is "pressed" during every long job that can be stopped.
 bool plat_poll_stop(void) { return getenv("SEEDSWAP_STOP_PATCHER") != NULL; }
 
 bool plat_now(char *out, size_t n, bool compact) {
     const char *fixed = getenv("SEEDSWAP_TIME");
     if (!fixed) fixed = "2026-11-20 19:00";
     if (!compact) { snprintf(out, n, "%s", fixed); return true; }
-    // "2026-11-20 19:00" -> "20261120T190000" (+ frame counter so names stay unique)
     snprintf(out, n, "%.4s%.2s%.2sT%.2s%.2s%02llu", fixed, fixed + 5, fixed + 8, fixed + 11, fixed + 14,
              (unsigned long long)(g_frames % 60));
     return true;
@@ -182,7 +158,6 @@ void plat_frame_end(void) {
     fprintf(stderr, "wrote %s\n", path);
 }
 
-// ---- files
 int pvfs_stat(VfsRoot r, const char *path, bool *is_dir, int64_t *size) {
     if (r == VFS_SAVE && !g_save_open) return -1;
     char p[1024];
@@ -241,7 +216,6 @@ int pvfs_create(VfsRoot r, const char *path, int64_t size) {
     return 0;
 }
 
-// SEEDSWAP_LOCKED: comma-separated SD paths that refuse to open (a resident loader's report file)
 static bool locked(VfsRoot r, const char *path) {
     const char *l = getenv("SEEDSWAP_LOCKED");
     if (r != VFS_SD || !l) return false;
@@ -312,7 +286,6 @@ int64_t vfs_free_space(VfsRoot r) {
     return statvfs(g_sd, &s) == 0 ? (int64_t)s.f_bavail * (int64_t)s.f_frsize : -1;
 }
 
-// ---- saves: SEEDSWAP_SAVES/<uid hex>/ (Seedsow), SEEDSWAP_SAVES/<title id>/<uid hex>/ (other hosts)
 static uint64_t g_title = SEEDSOW_TITLE;
 static char g_title_dir[600];
 
@@ -352,7 +325,6 @@ int save_list_users_of(uint64_t title, Uid *out, int max) {
     return n;
 }
 
-// the same second line of defence as on the console
 static Uid g_allowed;
 static bool g_allowed_set;
 
@@ -456,10 +428,6 @@ int save_mount(const Uid *uid, bool write) {
     g_pending = 0;
     return 0;
 }
-// Save capacity, as on the console: SEEDSWAP_SAVES/<uid hex>.size holds "<data> <journal>" in bytes
-// (no file: Seedsow's 32 + 32 MiB). Files in the save take whole 16 KiB blocks; the save as a whole
-// must fit its data size, and what is written between two commits must fit its journal.
-// SEEDSWAP_NO_EXTEND=1: growing fails (a console without room).
 static void size_file(const Uid *uid, char *out, size_t n) {
     char h[33];
     for (int i = 0; i < 16; i++) snprintf(h + i * 2, 3, "%02x", uid->b[i]);
@@ -526,7 +494,6 @@ int save_extend(const Uid *uid, int64_t data, int64_t journal) {
     return 0;
 }
 
-// called before a file of this size is created in the open save
 static int save_room_for(int64_t size) {
     int64_t d, j;
     if (save_get_size(&g_mounted, &d, &j) != 0) return 0;
@@ -575,8 +542,6 @@ int plat_layeredfs(void) {
 
 #define SIGNATURE_SETTING "/kaihen/layeredfs/signature_patches.txt"
 
-// SEEDSWAP_SIG: hen, plugin, plugin-nofs, plugin-oldhen, plugin-outdated or none; unset, hen at level 3 (as
-// before the plugin) and none below
 SigSource plat_signature_source(void) {
     const char *s = getenv("SEEDSWAP_SIG");
     if (!s) return plat_layeredfs() >= 3 ? SIGSRC_HEN : SIGSRC_NONE;
@@ -593,7 +558,6 @@ int plat_hen_protocol(void) {
     return p ? atoi(p) : 14;
 }
 
-// HEN's choice or the plugin's, in their files on the card
 static const char *signature_setting(void) {
     return plat_signature_source() == SIGSRC_HEN ? SIGNATURE_SETTING : SIGCMD_SETTING;
 }
@@ -615,7 +579,6 @@ int plat_signature_patches_set(bool on) {
     return write_text(VFS_SD, path, on ? "on\n" : "off\n") ? 0 : 0xf602;
 }
 
-// a stand-in for the plugin: the PC build carries none
 int plat_signature_plugin_install(void) {
     static const char stand_in[] = "seedswap-sig (PC preview)\n";
     char *t = read_text(VFS_SD, SIGCMD_PLUGIN_FILE, 64);
@@ -652,7 +615,7 @@ int plat_error_reports(ErrorReport *out, int max) {
     const char *s = getenv("SEEDSWAP_ERPT");
     if (!s) return -1;
     int n = 0;
-    while (*s && n < max) {   // "time,code,program;...", newest first
+    while (*s && n < max) {
         ErrorReport *e = &out[n];
         memset(e, 0, sizeof(*e));
         char *end = NULL;
@@ -692,9 +655,6 @@ int apps_list(AppEntry *out, int max) {
     return n;
 }
 
-// ---- Nintendo's compatibility patcher: in the preview, a file named by SEEDSWAP_SYSTEM_PATCHER
-// stands in for the console's system (unset: the system has none to give, as on a console
-// where kaiHEN gives no access). SEEDSWAP_SYSTEM_PATCHER_FAIL=<text> fails with that text.
 int plat_read_system_patcher(uint8_t **out, size_t *size, char *err, size_t errn) {
     *out = NULL;
     *size = 0;
@@ -722,7 +682,6 @@ int plat_read_system_patcher(uint8_t **out, size_t *size, char *err, size_t errn
     return 0;
 }
 
-// ---- HOME installs (preview): files under SEEDSWAP_HOME
 static char g_home_err[200];
 static bool g_home_is_open;
 static HomeWhere g_home_where;
@@ -732,7 +691,6 @@ static int home_failed(const char *call) {
     if (f && !strcmp(f, call)) { snprintf(g_home_err, sizeof(g_home_err), "%s failed (preview: SEEDSWAP_HOME_FAIL)", call); return 1; }
     return 0;
 }
-// in the open storage's folder (system memory: nand/), except launch/ and avm/, which are the console's
 static int home_path_in(char *out, size_t n, HomeWhere where, const char *dir, const char *name, const char *ext) {
     const char *h = getenv("SEEDSWAP_HOME");
     if (!h) { snprintf(g_home_err, sizeof(g_home_err), "no SEEDSWAP_HOME (preview)"); return -1; }
@@ -770,7 +728,7 @@ int home_record_exists(uint64_t app) {
     snprintf(id, sizeof(id), "%016llx", (unsigned long long)app);
     const char *a = getenv("SEEDSWAP_APPS");
     if (a && strstr(a, id)) return 1;
-    for (int w = HOME_SD; w <= HOME_NAND; w++) {   // ns's records are the console's, whichever storage they name
+    for (int w = HOME_SD; w <= HOME_NAND; w++) {
         if (home_path_in(path, sizeof(path), (HomeWhere)w, "records", id, ".txt")) return -1;
         if (access(path, F_OK) == 0) return 1;
     }
@@ -894,15 +852,58 @@ int home_meta_remove(const uint8_t key[16]) {
     unlink(path);
     return 0;
 }
-int home_record_push(uint64_t app, const uint8_t (*keys)[16], int n) {
+int home_record_push_with(uint64_t app, const uint8_t (*keys)[16], int n, const uint8_t (*more)[24], int nm) {
     if (!g_home_is_open || home_failed("home_record_push")) return -1;
-    char id[17], path[600], line[40];
+    char id[17], path[600], line[56];
     snprintf(id, sizeof(id), "%016llx", (unsigned long long)app);
     if (home_path(path, sizeof(path), "records", id, ".txt")) return -1;
     FILE *f = fopen(path, "ab");
     if (!f) return -1;
     for (int i = 0; i < n; i++) { hexs(keys[i], 16, line); fprintf(f, "%s\n", line); }
+    for (int i = 0; i < nm; i++) { hexs(more[i], 24, line); fprintf(f, "%s\n", line); }
     fclose(f);
+    return 0;
+}
+int home_record_push(uint64_t app, const uint8_t (*keys)[16], int n) {
+    return home_record_push_with(app, keys, n, NULL, 0);
+}
+static int hexval(char c) {
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+}
+int home_record_list(uint64_t app, uint8_t (*out)[24], int max, int *n) {
+    *n = 0;
+    if (!g_home_is_open || home_failed("home_record_list")) return -1;
+    char id[17], path[600], line[128];
+    snprintf(id, sizeof(id), "%016llx", (unsigned long long)app);
+    for (int w = HOME_SD; w <= HOME_NAND; w++) {
+        if (home_path_in(path, sizeof(path), (HomeWhere)w, "records", id, ".txt")) return -1;
+        FILE *f = fopen(path, "rb");
+        while (f && fgets(line, sizeof(line), f)) {
+            size_t l = strcspn(line, "\r\n");
+            if (l != 32 && l != 48) continue;
+            if (*n >= max) { fclose(f); snprintf(g_home_err, sizeof(g_home_err), "too many parts"); return -1; }
+            uint8_t *r = out[*n];
+            memset(r, 0, 24);
+            bool ok = true;
+            for (size_t i = 0; i < l / 2; i++) {
+                int hi = hexval(line[2 * i]), lo = hexval(line[2 * i + 1]);
+                if (hi < 0 || lo < 0) ok = false;
+                else r[i] = (uint8_t)(hi << 4 | lo);
+            }
+            if (!ok) continue;
+            if (l == 32) r[16] = w == HOME_NAND ? 4 : 5;
+            (*n)++;
+        }
+        if (f) fclose(f);
+    }
+    const char *a = getenv("SEEDSWAP_APPS");
+    if (!*n && a && strstr(a, id) && max > 0) {
+        memset(out[0], 0, 24);
+        for (int i = 0; i < 8; i++) out[0][i] = (uint8_t)(app >> (8 * i));
+        out[0][12] = 0x80;
+        out[0][16] = 5;
+        *n = 1;
+    }
     return 0;
 }
 int home_record_delete(uint64_t app) {
@@ -1077,8 +1078,6 @@ int home_version_list_write(const VersionEntry *e, uint32_t count) {
     return ok ? 0 : -1;
 }
 
-// ---- HTTPS and the keyboard on the PC
-
 bool plat_https_get(const char *url, uint8_t **out, size_t *n, size_t max, HttpsProgressFn progress, void *user,
                     char *err, size_t errn) {
     *out = NULL;
@@ -1091,7 +1090,6 @@ bool plat_https_get(const char *url, uint8_t **out, size_t *n, size_t max, Https
         snprintf(err, errn, "Stopped.");
         return false;
     }
-    // the console's rule on every request and redirect: curl follows none itself
     char cur[1100];
     snprintf(cur, sizeof(cur), "%s", url);
     for (int hop = 0; hop < 8; hop++) {

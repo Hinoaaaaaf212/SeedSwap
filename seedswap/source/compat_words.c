@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Nintendo's per-game settings for hosted games (see compat_words.h and pc/fixes/compat_words.py).
 #include "compat_words.h"
 
 #include <stdio.h>
@@ -12,7 +11,7 @@
 
 #define NAME "ApplicationCompatibilityInfo.json"
 #define ANY_VERSION 0xFFFFFFFFull
-#define PAGE_LIMIT (0x1000u - 0xD8u)   // the block's words up to +0xd0 stay inside the argument page
+#define PAGE_LIMIT (0x1000u - 0xD8u)
 #define MAX_DATA (16u << 20)
 #define TITLE "Nintendo's Switch 2 settings for this game"
 
@@ -25,18 +24,16 @@ static void wr32(uint8_t *p, uint32_t v) {
     for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i));
 }
 
-// ---- JSON: only what the records need; anything else is skipped (or refused when malformed)
-
 typedef struct {
     const char *p, *end;
     int depth;
 } Js;
 
 typedef struct {
-    bool ok;        // a number (JSON integer, or a string in the form the PC accepts)
+    bool ok;
     bool negative;
-    bool overflow;  // more than 64 bits
-    uint64_t value; // the value mod 2^64 (two's complement when negative)
+    bool overflow;
+    uint64_t value;
 } Num;
 
 static bool is_space(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
@@ -53,7 +50,6 @@ static bool js_lit(Js *j, const char *word) {
     return true;
 }
 
-// A string; its bytes go to out when given (escapes decoded; \u below 0x80 as that character, else '?').
 static bool js_string(Js *j, char *out, size_t n, size_t *len) {
     size_t k = 0;
     if (j->p >= j->end || *j->p != '"') return false;
@@ -96,7 +92,6 @@ static bool js_string(Js *j, char *out, size_t n, size_t *len) {
     return true;
 }
 
-// Digits with wraparound (the value mod 2^64), as Python's `value & 0xffffffffffffffff` sees it.
 static bool digits(const char *s, size_t n, int base, Num *out) {
     if (!n) return false;
     uint64_t v = 0;
@@ -117,7 +112,6 @@ static bool digits(const char *s, size_t n, int base, Num *out) {
     return true;
 }
 
-// The forms pc/fixes/compat_words.py NUMBER_TEXT accepts: [+-] then 0x<hex>, 0, or [1-9][0-9]*
 static Num number_text(const char *s, size_t n, bool json_integer) {
     Num r = {0};
     while (!json_integer && n && is_space(s[0])) s++, n--;
@@ -140,7 +134,6 @@ static Num number_text(const char *s, size_t n, bool json_integer) {
 
 static bool js_skip(Js *j);
 
-// A value; a number (or a string holding one) is returned in *num, anything else is skipped.
 static bool js_value(Js *j, Num *num) {
     *num = (Num){0};
     js_ws(j);
@@ -150,7 +143,7 @@ static bool js_value(Js *j, Num *num) {
         char text[80];
         size_t len = 0;
         if (!js_string(j, text, sizeof(text), &len)) return false;
-        if (len < sizeof(text)) *num = number_text(text, len, false);   // longer: not a number anyone writes
+        if (len < sizeof(text)) *num = number_text(text, len, false);
         return true;
     }
     if (c == '-' || (c >= '0' && c <= '9')) {
@@ -160,7 +153,7 @@ static bool js_value(Js *j, Num *num) {
         bool integer = true;
         for (size_t i = 0; i < n; i++)
             if (in_set(start[i], ".eE+") || (i && start[i] == '-')) integer = false;
-        if (integer) *num = number_text(start, n, true);   // JSON integers only; 1.0 and 1e3 are not numbers
+        if (integer) *num = number_text(start, n, true);
         return n > 0;
     }
     return js_skip(j);
@@ -210,7 +203,6 @@ static bool js_skip(Js *j) {
     return ok;
 }
 
-// Walks an object: for each key, fn is called with the parser at the value, and must consume it.
 typedef bool (*KeyFn)(Js *j, const char *key, void *user);
 
 static bool js_object(Js *j, KeyFn fn, void *user) {
@@ -257,7 +249,7 @@ static bool record_key(Js *j, const char *key, void *user) {
         memset(r->words, 0, sizeof(r->words));
         js_ws(j);
         if (j->p < j->end && *j->p == '{') return js_object(j, layer_key, r);
-        return js_skip(j);   // not an object: no words
+        return js_skip(j);
     }
     Num n;
     if (!js_value(j, &n)) return false;
@@ -265,7 +257,6 @@ static bool record_key(Js *j, const char *key, void *user) {
         r->id_ok = n.ok && !n.negative && !n.overflow;
         r->id = n.value;
     } else if (!strcmp(key, "target_max_version")) {
-        // not a number: applies to every version (as when it is missing)
         r->limit = !n.ok ? ANY_VERSION : n.overflow && !n.negative ? UINT64_MAX : n.value;
         r->limit_ok = !n.ok || !n.negative;
     }
@@ -281,7 +272,7 @@ typedef struct {
 static bool records_array(Js *j, Doc *d) {
     js_ws(j);
     if (j->p >= j->end || *j->p != '[') return false;
-    d->info->count = 0;   // a later "records" replaces an earlier one, as in Python's json
+    d->info->count = 0;
     j->p++;
     js_ws(j);
     if (j->p < j->end && *j->p == ']') {
@@ -304,7 +295,7 @@ static bool records_array(Js *j, Doc *d) {
             r->limit_ok = true;
             if (!js_object(j, record_key, r)) return false;
             d->info->count++;
-        } else if (!js_skip(j)) return false;   // not an object: not a record
+        } else if (!js_skip(j)) return false;
         js_ws(j);
         if (j->p < j->end && *j->p == ',') {
             j->p++;
@@ -331,8 +322,6 @@ static bool top_key(Js *j, const char *key, void *user) {
     return js_skip(j);
 }
 
-// ---- RomFS: the file table only (the JSON lies in the root of system data 0400000000000848)
-
 static bool romfs_find(const uint8_t *data, size_t size, const char *name, const uint8_t **out, size_t *out_n) {
     if (size < 0x50 || rd64(data) != 0x50) return false;
     uint64_t meta = rd64(data + 0x38), meta_size = rd64(data + 0x40), fdata = rd64(data + 0x48);
@@ -343,7 +332,7 @@ static bool romfs_find(const uint8_t *data, size_t size, const char *name, const
         uint64_t off = rd64(data + at + 8), len = rd64(data + at + 16);
         uint32_t name_len = rd32(data + at + 28);
         if (at + 0x20 + name_len > meta + meta_size || off > size - fdata || len > size - fdata - off) return false;
-        if (name_len == nl && !memcmp(data + at + 0x20, name, nl)) {   // the last one, as the PC's dict keeps it
+        if (name_len == nl && !memcmp(data + at + 0x20, name, nl)) {
             *out = data + fdata + off;
             *out_n = (size_t)len;
             found = true;
@@ -398,7 +387,7 @@ bool cw_lookup(const CwInfo *info, uint64_t program_id, uint64_t app_id, uint64_
         for (int i = 0; i < info->count; i++) {
             const CwRecord *r = &info->records[i];
             if (!r->id_ok || r->id != wanted[w] || !r->limit_ok || version > r->limit) continue;
-            if (!best || r->limit < best->limit) best = r;   // the narrowest; the first of equals
+            if (!best || r->limit < best->limit) best = r;
         }
         if (!best) continue;
         out->record_id = wanted[w];
@@ -411,8 +400,6 @@ bool cw_lookup(const CwInfo *info, uint64_t program_id, uint64_t app_id, uint64_
     }
     return false;
 }
-
-// ---- where the data comes from
 
 static uint8_t *read_source(size_t *n, int *state, char *why, size_t whyn) {
     uint8_t *buf = NULL;
@@ -438,7 +425,7 @@ static uint8_t *read_source(size_t *n, int *state, char *why, size_t whyn) {
     }
     *n = (size_t)size;
 #else
-    const char *path = getenv("SEEDSWAP_COMPAT_INFO");   // the PC preview: a dump of the system data, or the JSON
+    const char *path = getenv("SEEDSWAP_COMPAT_INFO");
     if (!path || !path[0]) {
         *state = CW_UNAVAILABLE;
         return NULL;
@@ -464,7 +451,7 @@ static uint8_t *read_source(size_t *n, int *state, char *why, size_t whyn) {
 
 int cw_for_game(uint64_t program_id, uint64_t app_id, uint64_t version, CompatWords *out, char *why, size_t whyn) {
     static CwInfo info;
-    static int state = -2;   // not read yet
+    static int state = -2;
     static char reason[160];
     memset(out, 0, sizeof(*out));
     if (state == -2) {
@@ -483,8 +470,6 @@ int cw_for_game(uint64_t program_id, uint64_t app_id, uint64_t version, CompatWo
     snprintf(why, whyn, out->record_id ? "the record has no application-layer settings" : "no record for this game");
     return CW_NONE;
 }
-
-// ---- the code (pc/fixes/compat_words.py build_cave)
 
 enum { X1 = 1, X9 = 9, X10 = 10, X11 = 11, HEAD_WORDS = 10 };
 enum { R1 = 1, R2 = 2, R3 = 3, R12 = 12, HEAD32_WORDS = 21, MAX_WORDS = HEAD32_WORDS + 2 * CW_FIELDS * 5 + 3 };
@@ -517,10 +502,8 @@ static uint32_t branch(uint32_t from, uint32_t to, bool link) {
     return (link ? 0x94000000u : 0x14000000u) | (((to - from) >> 2) & 0x3FFFFFF);
 }
 
-// The first instruction of nnosInitialize, re-encoded to run at `to`; false when it reads the PC in a
-// way that is not re-encoded (as compat_words.py relocate()).
 static bool relocate(uint32_t w, uint32_t from, uint32_t to, uint32_t *out) {
-    if ((w & 0x7C000000u) == 0x14000000u) {   // b, bl
+    if ((w & 0x7C000000u) == 0x14000000u) {
         int64_t off = w & 0x3FFFFFF;
         if (off & 0x2000000) off -= 1 << 26;
         int64_t target = (int64_t)from + off * 4;
@@ -528,7 +511,7 @@ static bool relocate(uint32_t w, uint32_t from, uint32_t to, uint32_t *out) {
         *out = branch(to, (uint32_t)target, w & 0x80000000u);
         return true;
     }
-    if ((w & 0x9F000000u) == 0x90000000u) {   // adrp
+    if ((w & 0x9F000000u) == 0x90000000u) {
         int64_t pages = (int64_t)(((w >> 5) & 0x7FFFF) << 2 | ((w >> 29) & 3));
         if (pages & (1 << 20)) pages -= 1 << 21;
         int64_t target = (int64_t)(from & ~0xFFFu) + pages * 4096;
@@ -553,20 +536,20 @@ static int build_cave(uint32_t cave, uint32_t hook, uint32_t displaced, const ui
         if (!words[i]) continue;
         body[nb++] = ldr64(X10, X9, FIELD_OFFSETS[i]);
         nb += mov_wide(X11, words[i], body + nb);
-        body[nb++] = 0xAA000000u | X11 << 16 | X10 << 5 | X10;   // orr x10, x10, x11
+        body[nb++] = 0xAA000000u | X11 << 16 | X10 << 5 | X10;
         body[nb++] = str64(X10, X9, FIELD_OFFSETS[i]);
     }
     uint32_t out_at = cave + 4u * (uint32_t)(HEAD_WORDS + nb);
     int n = 0;
-    w[n++] = 0xB4000000u | (((out_at - cave) >> 2) & 0x7FFFF) << 5 | X1;   // cbz  x1, out
-    w[n++] = ldr64(X9, X1, 0);                                             // ldr  x9, [x1]
-    n += mov_wide(X10, 0x1000ull | 1ull << 32, w + n);                      // mov  x10, #0x100001000
-    w[n++] = 0xEB000000u | X10 << 16 | X9 << 5 | 31;                        // cmp  x9, x10
-    w[n++] = cond_branch(cave + 20, out_at, 0x1);                          // b.ne out
-    w[n++] = ldr64(X9, X1, 8);                                             // ldr  x9, [x1, #8]
-    w[n++] = 0xCB000000u | X1 << 16 | X9 << 5 | X10;                        // sub  x10, x9, x1
-    w[n++] = 0xF100001Fu | PAGE_LIMIT << 10 | X10 << 5;                     // cmp  x10, #0xf28
-    w[n++] = cond_branch(cave + 36, out_at, 0x8);                          // b.hi out
+    w[n++] = 0xB4000000u | (((out_at - cave) >> 2) & 0x7FFFF) << 5 | X1;
+    w[n++] = ldr64(X9, X1, 0);
+    n += mov_wide(X10, 0x1000ull | 1ull << 32, w + n);
+    w[n++] = 0xEB000000u | X10 << 16 | X9 << 5 | 31;
+    w[n++] = cond_branch(cave + 20, out_at, 0x1);
+    w[n++] = ldr64(X9, X1, 8);
+    w[n++] = 0xCB000000u | X1 << 16 | X9 << 5 | X10;
+    w[n++] = 0xF100001Fu | PAGE_LIMIT << 10 | X10 << 5;
+    w[n++] = cond_branch(cave + 36, out_at, 0x8);
     memcpy(w + n, body, sizeof(uint32_t) * (size_t)nb);
     n += nb;
     *ok = relocate(displaced, hook, out_at, &w[n]);

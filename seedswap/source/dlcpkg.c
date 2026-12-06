@@ -23,7 +23,7 @@ static bool ends_with(const char *s, const char *suffix) {
 
 typedef struct {
     uint8_t rights_id[16];
-    uint8_t title_key[16];        // still encrypted with the title KEK
+    uint8_t title_key[16];
     bool common;
     int key_generation;
     uint64_t device_id;
@@ -69,7 +69,6 @@ static void parse_ticket(Ctx *c, const uint8_t *data, size_t n) {
     t->device_id = rd64(body + 0x158);
 }
 
-// The NCA header, decrypted.
 static bool nca_header(Ctx *c, const Pfs0Entry *e, uint8_t header[0xc00]) {
     uint8_t raw[0xc00];
     if (e->size < 0xc00 || !read_at(c, e->offset, raw, sizeof(raw))) return fail(c, "%s is cut short.", e->name);
@@ -85,8 +84,6 @@ static int key_generation(const uint8_t *header) {
     return g > 0 ? g - 1 : 0;
 }
 
-// The key for the NCA's sections: from the title key (rights ID set) or from the key area. The title key comes
-// from a common ticket in the dump, else from the user's title.keys (its lines are in the keys text, keys_read).
 static bool section_key(Ctx *c, const Pfs0Entry *e, const uint8_t *header, uint8_t key[16]) {
     char name[48];
     int gen = key_generation(header);
@@ -95,7 +92,7 @@ static bool section_key(Ctx *c, const Pfs0Entry *e, const uint8_t *header, uint8
         const Ticket *t = NULL;
         for (int i = 0; i < c->ticket_count; i++)
             if (!c->tickets[i].bad && !memcmp(c->tickets[i].rights_id, header + 0x230, 16)) t = &c->tickets[i];
-        uint8_t title_key[16];   // still encrypted with the title KEK
+        uint8_t title_key[16];
         char rights[33];
         for (int b = 0; b < 16; b++) snprintf(rights + 2 * b, 3, "%02x", header[0x230 + b]);
         if (t && t->common) memcpy(title_key, t->title_key, 16);
@@ -135,9 +132,9 @@ static bool section_key(Ctx *c, const Pfs0Entry *e, const uint8_t *header, uint8
 }
 
 typedef struct {
-    uint64_t start, end;       // within the NCA
-    const uint8_t *fs;         // its 0x200-byte header
-    uint8_t upper[8];          // the counter's upper half
+    uint64_t start, end;
+    const uint8_t *fs;
+    uint8_t upper[8];
 } Section;
 
 static bool find_section(Ctx *c, const Pfs0Entry *e, const uint8_t *header, int fs_type, Section *s) {
@@ -153,13 +150,12 @@ static bool find_section(Ctx *c, const Pfs0Entry *e, const uint8_t *header, int 
         s->start = start;
         s->end = end;
         s->fs = fs;
-        for (int k = 0; k < 8; k++) s->upper[k] = fs[0x147 - k];  // little-endian u64 -> big-endian bytes
+        for (int k = 0; k < 8; k++) s->upper[k] = fs[0x147 - k];
         return true;
     }
     return fail(c, "%s has no section of the expected kind.", e->name);
 }
 
-// Reads and decrypts size bytes at off within a section (off relative to the section start).
 static bool section_read(Ctx *c, const Pfs0Entry *e, const Section *s, const Aes128 *aes, uint64_t off, uint8_t *out,
                          size_t size) {
     uint64_t abs = s->start + off;
@@ -172,8 +168,6 @@ static bool section_read(Ctx *c, const Pfs0Entry *e, const Section *s, const Aes
     return true;
 }
 
-// Checks data against a table of SHA-256 hashes, one per block (the last block may be hashed
-// zero-padded or as it is).
 static bool blocks_ok(const uint8_t *table, size_t table_size, const uint8_t *data, size_t size, size_t block) {
     uint8_t digest[32];
     for (size_t i = 0, at = 0; at < size; i++, at += block) {
@@ -262,7 +256,7 @@ static bool read_meta(Ctx *c, DlcPackage *out, char data_name[40]) {
         if (!ends_with(e->name, ".nca")) continue;
         uint8_t header[0xc00];
         if (!nca_header(c, e, header)) return false;
-        if (header[0x205] != 1) continue;  // not the Meta NCA
+        if (header[0x205] != 1) continue;
         out->is_signed = nca_header_signed(header);
         uint8_t key[16];
         Section s;
@@ -305,7 +299,7 @@ static bool read_meta(Ctx *c, DlcPackage *out, char data_name[40]) {
             for (unsigned r = 0; r < records; r++) {
                 size_t at = 0x20 + extended + 0x38 * r;
                 if (at + 0x38 > cnmt_size) break;
-                if (cnmt[at + 0x36] != 2) continue;  // data
+                if (cnmt[at + 0x36] != 2) continue;
                 if (data_name[0]) { ok = false; break; }
                 for (int b = 0; b < 16; b++) snprintf(data_name + 2 * b, 3, "%02x", cnmt[at + 0x20 + b]);
                 strcat(data_name, ".nca");

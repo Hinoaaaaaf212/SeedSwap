@@ -1,7 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// SeedSwap platform backend for kaiHEN (libounce). Display: linear RGBA8888
-// framebuffer, double buffered. Files: the SD card and the Seedsow account
-// save through fsp-srv (HEN's FS proxy root, as mxdump/mxwrite use it).
 #include "platform.h"
 #include "pkg.h"
 #include "vfs_raw.h"
@@ -82,7 +79,7 @@ static uint64_t map_buttons(uint64_t b) {
     return o;
 }
 
-static bool g_exit;   // the system asked the app to close (seen once by appletMainLoop)
+static bool g_exit;
 
 bool plat_loop(void) {
     if (g_exit || !appletMainLoop()) return false;
@@ -113,8 +110,6 @@ static void thread_entry(void *p) {
     t->fn(t->arg);
 }
 
-// The writer runs at the main thread's priority, on another core the process may use when there is one (it
-// mostly waits on fsp-srv or ncm; the main thread decrypts, hashes and unpacks meanwhile).
 PlatThread *plat_thread_start(void (*fn)(void *), void *arg) {
     PlatThread *t = calloc(1, sizeof(*t));
     if (!t) return NULL;
@@ -155,7 +150,7 @@ PlatSem *plat_sem_new(int count) {
 void plat_sem_wait(PlatSem *s) { semaphoreWait(&s->s); }
 void plat_sem_post(PlatSem *s) { semaphoreSignal(&s->s); }
 void plat_sem_free(PlatSem *s) { free(s); }
-void plat_keep_awake(bool on) { (void)appletSetAutoSleepDisabled(on); }  // best effort: an error changes nothing
+void plat_keep_awake(bool on) { (void)appletSetAutoSleepDisabled(on); }
 
 bool plat_poll_stop(void) {
     if (g_exit || !appletMainLoop()) {
@@ -185,7 +180,6 @@ Canvas *plat_frame_begin(void) {
 }
 void plat_frame_end(void) { framebufferEnd(&g_fb); }
 
-// ---- files
 static FsFileSystem *fsys(VfsRoot r) { return r == VFS_SAVE ? (g_save_open ? &g_save : NULL) : &g_sd; }
 
 int pvfs_stat(VfsRoot r, const char *path, bool *is_dir, int64_t *size) {
@@ -311,7 +305,6 @@ int64_t vfs_free_space(VfsRoot r) {
     return s;
 }
 
-// ---- account saves of the host title (Seedsow unless save_set_title chose another)
 static uint64_t g_title = SEEDSOW_TITLE;
 
 void save_set_title(uint64_t title) {
@@ -339,10 +332,6 @@ int save_list_users_of(uint64_t title, Uid *out, int max) {
     return n;
 }
 
-// Second line of defence (model.c and users.c refuse these too): only the play user's save is ever
-// mounted; save_find_files only looks whether files exist in another one, read-only. (Which user has the
-// exploit save is not asked of the account service: under kaiHEN its preselected and last opened users
-// are whoever last started a game.)
 static Uid g_allowed;
 static bool g_allowed_set;
 
@@ -461,7 +450,6 @@ void save_unmount(void) {
     g_save_open = false;
 }
 
-// the save data ID of the allowed user's account save for the title (0: none)
 static u64 save_id_of(const Uid *uid) {
     FsSaveDataInfoReader reader;
     if (R_FAILED(fsOpenSaveDataInfoReader(&reader, FsSaveDataSpaceId_User))) return 0;
@@ -532,8 +520,6 @@ bool user_name(const Uid *uid, char *out, size_t n) {
     return ok && out[0];
 }
 
-// Names for the games whose control data gave none, from ns's title list (20.0+), as KaiDump does. The buffer is
-// ns's transfer memory: if ns does not answer in time it is left alone, not freed. Not asked again once it failed.
 static void apps_titles(AppEntry *out, int n) {
     static bool broken;
     int idx[256], k = 0;
@@ -584,13 +570,8 @@ static void apps_titles(AppEntry *out, int n) {
     free(buf);
 }
 
-// Control data is the NACP (0x4000) and the icon. A Switch 2 game's icon can be larger than the 0x20000 that
-// NsApplicationControlData has room for, and a buffer too small for it fails the whole request (no name either),
-// so the buffer has room for a much larger one.
 #define APPS_CONTROL_SIZE (sizeof(NacpStruct) + 0x100000)
 
-// One game's control data: GetApplicationControlData2 (newer systems), then the older command, from the
-// storage, the cache and the storage only.
 static Result apps_control(u64 id, void *buf, u64 *size) {
     static const NsApplicationControlSource sources[] = {NsApplicationControlSource_Storage,
                                                          NsApplicationControlSource_CacheOnly,
@@ -608,7 +589,6 @@ static Result apps_control(u64 id, void *buf, u64 *size) {
     return first;
 }
 
-// ---- the console's error reports, through erpt:r as tools/erptdump reads them (never made, flagged or deleted)
 #define ERPT_LIST_BYTES 0x15e8u
 #define ERPT_INFO_BYTES 0x70u
 #define ERPT_BODY_BYTES 0x100000u
@@ -618,7 +598,6 @@ typedef struct { uint8_t b[0x14]; } ErptReportId;
 
 static uint32_t erpt_rd32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
 
-// The string after msgpack key `key` (fixstr or str8) in a report's body.
 static bool erpt_field(const uint8_t *b, size_t n, const char *key, char *out, size_t cap) {
     size_t k = strlen(key);
     for (size_t i = 0; i + 1 + k + 2 < n; i++) {
@@ -651,7 +630,7 @@ int plat_error_reports(ErrorReport *out, int max) {
         if (R_SUCCEEDED(rc)) n = 0;
         bool used[ERPT_ROWS] = {0};
         while (R_SUCCEEDED(rc) && n < max) {
-            int pick = -1;   // the newest row not taken yet
+            int pick = -1;
             int64_t best = 0;
             for (u32 i = 0; i < count; i++) {
                 int64_t t = (int64_t)((uint64_t)erpt_rd32(list + 8 + i * ERPT_INFO_BYTES + 0x40) |
@@ -701,7 +680,7 @@ int apps_list(AppEntry *out, int max) {
             e->id = recs[i].application_id;
             e->name[0] = 0;
             e->platform = -1;
-            NsApplicationDeliveryInfo di;   // its platform: Switch 1 (0) or Switch 2
+            NsApplicationDeliveryInfo di;
             s32 total = 0;
             memset(&di, 0, sizeof(di));
             if (R_SUCCEEDED(nsGetApplicationDeliveryInfo(&di, 1, e->id, 0, &total)) && total >= 1)
@@ -727,11 +706,6 @@ int apps_list(AppEntry *out, int max) {
     return n;
 }
 
-// ---- Nintendo's compatibility patcher, from the console's own system
-// kaiHEN gives every libounce program a clone of Loader's fsp-ldr root: as the program's "fsp-ldr"
-// override, and through HEN's command 23 (GetLoaderRoot). Its command 0, OpenCodeFileSystem, opens a
-// program's code the way Loader does when it starts that program; kaiHEN reads game policies the
-// same way (common/policy_package.cpp). Nothing is written.
 #define CMPTLDR_PROGRAM 0x0400000000000052ULL
 #define HEN_GET_LOADER_ROOT 23
 #define PATCHER_MAX (16u << 20)
@@ -741,7 +715,7 @@ static Result open_loader_root(Service *out, bool *owned) {
     Handle h = smGetServiceOverride(smEncodeName("fsp-ldr"));
     if (h != INVALID_HANDLE) {
         serviceCreate(out, h);
-        out->own_handle = 0;   // the override belongs to hbloader's setup: never close it
+        out->own_handle = 0;
         return 0;
     }
     Service ro, hen;
@@ -759,13 +733,6 @@ static Result open_loader_root(Service *out, bool *owned) {
     return 0;
 }
 
-// HEN's homebrew commands (libkaihen's protocol.h): 0 GetStatus (its protocol version), 24 GetLayeredFsStatus
-// (phase 10 is Ready), 22 OpenPlugin, and 27 SetSignaturePatches / 28 GetSignaturePatches, which only the HEN
-// of ouncebrew/kaihen#34 has (in kaiHEN 20261201.1, protocol 14, 27 is GetFilesystemProcess, which SeedSwap
-// hands its plugin; SeedSwap sends 27 as SetSignaturePatches only where 28 answers). From 20261201 an unknown command answers sf's
-// UnknownCommandId (0x1ba0a), before it libnx's BadInput; 20261201 has romfs.bin in parts, romfs.replace and
-// exefs/main.npdm (level 3) but no signature patches. 20261128's HEN (213444 bytes) is the one build with
-// LayeredFS that leaves Switch 1 games out.
 #define HEN_GET_STATUS 0
 #define HEN_OPEN_PLUGIN 22
 #define HEN_GET_LAYEREDFS_STATUS 24
@@ -781,7 +748,6 @@ static Result hen_open(Service *hen) {
     return rc;
 }
 
-// asked once a run: what HEN answers doesn't change while it runs
 static int g_level = -2;
 static bool g_hen_patches;
 
@@ -803,7 +769,6 @@ int plat_layeredfs(void) {
     return g_level = vfs_stat(VFS_SD, "/kaihen/bin/hen/main", &dir, &size) == 0 && size == 213444 ? 1 : 2;
 }
 
-// SeedSwap's plugin (sigcmd.h), through HEN; false when HEN doesn't list it
 static bool plugin_open(Service *out) {
     Service hen;
     if (R_FAILED(hen_open(&hen))) return false;
@@ -827,7 +792,6 @@ static bool plugin_status(SigCmdStatus *st) {
     return R_SUCCEEDED(rc) && st->version >= 1;
 }
 
-// FS's process from HEN, handed to the plugin: it can't ask HEN itself (sigcmd.h). Once a run.
 static void plugin_give_fs(void) {
     static bool tried;
     if (tried || plat_hen_protocol() < 14) return;
@@ -908,14 +872,13 @@ int plat_signature_patches_set(bool on) {
     return (int)rc;
 }
 
-// the plugin, built into the NRO (sigplugin.S)
 extern const uint8_t seedswap_sig_nso[];
 extern const uint8_t seedswap_sig_nso_end[];
 
 int plat_signature_plugin_install(void) {
     size_t n = (size_t)(seedswap_sig_nso_end - seedswap_sig_nso);
     VfsFile *f = vfs_open(VFS_SD, SIGCMD_PLUGIN_FILE, false);
-    if (f) {   // the same build already: nothing to do
+    if (f) {
         bool same = vfs_size(f) == (int64_t)n;
         uint8_t *have = same ? malloc(n) : NULL;
         size_t got = 0;
@@ -932,9 +895,6 @@ int plat_signature_plugin_install(void) {
     return ok ? 1 : -1;
 }
 
-// FS's OpenCodeFileSystem as Loader calls it: the program's code verification data comes back with its code
-// files. The game can be on the SD card, in the console's memory or on a game card, and a 04 program is
-// Switch 2 content (attributes 1) unless it was installed from a Switch 1 format dump.
 int plat_read_program_policy(uint64_t program, uint8_t **npdm, size_t *n, uint8_t info[0x1a4]) {
     static const u8 STORAGES[] = {NcmStorageId_SdCard, NcmStorageId_BuiltInUser, NcmStorageId_GameCard};
     *npdm = NULL;
@@ -1040,10 +1000,6 @@ int plat_read_system_patcher(uint8_t **out, size_t *size, char *err, size_t errn
     return 0;
 }
 
-// ---- HOME installs: ncm on the SD card (storage 5) or in system memory (4) and ns's application records. ns command IDs on 23.0.1
-// (IApplicationManagerInterface): 16 PushApplicationRecord {u8 event, 7 pad, u64 id} + in-buffer of
-// {NcmContentMetaKey, u8 storage, 7 pad}; 27 DeleteApplicationRecord {u64}; 404 InvalidateApplicationControlCache
-// {u64}. Game Vault pushes the same way.
 static NcmContentStorage g_home_cs;
 static NcmContentMetaDatabase g_home_db;
 static Service g_home_am;
@@ -1218,21 +1174,45 @@ int home_meta_remove(const uint8_t key[16]) {
     return R_FAILED(rc) ? home_fail("remove the content list", rc) : 0;
 }
 
-static int record_push(Service *am, uint8_t storage, uint64_t app, const uint8_t (*keys)[16], int n) {
-    if (n <= 0 || n > 4096) return home_fail("push the HOME record (bad count)", 0);
-    struct Rec { uint8_t key[16]; uint8_t storage; uint8_t pad[7]; } *recs = calloc((size_t)n, sizeof(struct Rec));
+static int record_push_with(Service *am, uint8_t storage, uint64_t app, const uint8_t (*keys)[16], int n,
+                            const uint8_t (*more)[24], int nm) {
+    if (n < 0 || nm < 0 || n + nm <= 0 || n + nm > 4096) return home_fail("push the HOME record (bad count)", 0);
+    struct Rec { uint8_t key[16]; uint8_t storage; uint8_t pad[7]; } *recs = calloc((size_t)(n + nm), sizeof(struct Rec));
     if (!recs) return home_fail("push the HOME record (no memory)", 0);
     for (int i = 0; i < n; i++) { memcpy(recs[i].key, keys[i], 16); recs[i].storage = storage; }
+    for (int i = 0; i < nm; i++) memcpy(&recs[n + i], more[i], 24);
     const struct { u8 event; u8 pad[7]; u64 app; } in = {3, {0}, app};
     Result rc = serviceDispatchIn(am, 16, in,
         .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_In},
-        .buffers = {{recs, sizeof(struct Rec) * (size_t)n}});
+        .buffers = {{recs, sizeof(struct Rec) * (size_t)(n + nm)}});
     free(recs);
     return R_FAILED(rc) ? home_fail("push the HOME record", rc) : 0;
 }
 
+static int record_push(Service *am, uint8_t storage, uint64_t app, const uint8_t (*keys)[16], int n) {
+    return record_push_with(am, storage, app, keys, n, NULL, 0);
+}
+
 int home_record_push(uint64_t app, const uint8_t (*keys)[16], int n) {
     return record_push(&g_home_am, (uint8_t)g_home_storage, app, keys, n);
+}
+
+int home_record_push_with(uint64_t app, const uint8_t (*keys)[16], int n, const uint8_t (*more)[24], int nm) {
+    return record_push_with(&g_home_am, (uint8_t)g_home_storage, app, keys, n, more, nm);
+}
+
+int home_record_list(uint64_t app, uint8_t (*out)[24], int max, int *n) {
+    *n = 0;
+    if (!g_home_open) return home_fail("content storage not open", 0);
+    const struct { s64 offset; u64 app; } in = {0, app};
+    s32 got = 0;
+    Result rc = serviceDispatchInOut(&g_home_am, 17, in, got,
+        .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_Out},
+        .buffers = {{out, 24 * (size_t)max}});
+    if (R_FAILED(rc)) return home_fail("list the game's HOME entry", rc);
+    if (got < 0 || got >= max) return home_fail("list the game's HOME entry (too many parts)", 0);
+    *n = got;
+    return 0;
 }
 
 static int record_delete(Service *am, uint64_t app) {
@@ -1243,8 +1223,6 @@ static int record_delete(Service *am, uint64_t app) {
 int home_record_delete(uint64_t app) {
     return record_delete(&g_home_am, app);
 }
-
-// ---- moving one of SeedSwap's installs between ncm's storages
 
 static NcmContentStorage g_move_src_cs, g_move_dst_cs;
 static NcmContentMetaDatabase g_move_src_db, g_move_dst_db;
@@ -1456,8 +1434,6 @@ int home_control_invalidate(uint64_t app) {
     return R_FAILED(rc) ? home_fail("clear the cached name and icon", rc) : 0;
 }
 
-// ---- the console's version list (avm)
-
 _Static_assert(sizeof(VersionEntry) == sizeof(AvmVersionListEntry), "VersionEntry is avm's entry");
 
 int home_version_list_read(VersionEntry *out, uint32_t max, uint32_t *count) {
@@ -1485,8 +1461,6 @@ int home_version_list_write(const VersionEntry *e, uint32_t count) {
     avmExit();
     return R_FAILED(rc) ? home_fail("write the version list", rc) : 0;
 }
-
-// ---- HTTPS for the HOME name and icon downloads: sockets, the ssl service for TLS, one request per connection
 
 static bool g_net_up;
 
@@ -1545,16 +1519,14 @@ static bool split_url(const char *url, char *host, size_t hn, char *path, size_t
     return true;
 }
 
-// The IPv4 address of host from a public DNS server (Cloudflare's, then Google's), asked directly over UDP: for
-// the store page and its image only (titleinfo_host_policy), which the console's DNS (90DNS) does not resolve.
 static bool dns_public(const char *host, struct in_addr *out, char *err, size_t errn) {
     uint8_t q[300], a[1500];
     size_t qn = 12;
     memset(q, 0, 12);
     q[0] = 0x5e;
-    q[1] = 0x17;              // ID
-    q[2] = 0x01;              // recursion desired
-    q[5] = 1;                 // one question
+    q[1] = 0x17;
+    q[2] = 0x01;
+    q[5] = 1;
     for (const char *label = host; *label;) {
         const char *dot = strchr(label, '.');
         size_t len = dot ? (size_t)(dot - label) : strlen(label);
@@ -1566,9 +1538,9 @@ static bool dns_public(const char *host, struct in_addr *out, char *err, size_t 
     }
     q[qn++] = 0;
     q[qn++] = 0;
-    q[qn++] = 1;              // type A
+    q[qn++] = 1;
     q[qn++] = 0;
-    q[qn++] = 1;              // class IN
+    q[qn++] = 1;
     static const char *const servers[] = {"1.1.1.1", "8.8.8.8"};
     for (size_t s = 0; s < sizeof(servers) / sizeof(servers[0]); s++) {
         int fd = socket(AF_INET, SOCK_DGRAM, 0);
@@ -1588,7 +1560,6 @@ static bool dns_public(const char *host, struct in_addr *out, char *err, size_t 
         size_t at = qn, an = (size_t)(a[6] << 8 | a[7]);
         if ((size_t)got < qn) continue;
         for (size_t i = 0; i < an && at < (size_t)got; i++) {
-            // the record's name: labels or a pointer
             while (at < (size_t)got && a[at] && (a[at] & 0xc0) != 0xc0) at += (size_t)a[at] + 1;
             at += at < (size_t)got && a[at] ? 2 : 1;
             if (at + 10 > (size_t)got) break;
@@ -1600,7 +1571,7 @@ static bool dns_public(const char *host, struct in_addr *out, char *err, size_t 
                 memcpy(&out->s_addr, a + at, 4);
                 return true;
             }
-            at += len;   // a CNAME or other record: the A record follows
+            at += len;
         }
     }
     snprintf(err, errn, "%s could not be looked up (public DNS). Is the console online?", host);
@@ -1622,7 +1593,6 @@ static bool https_report(const NetBuf *b, size_t max, HttpsProgressFn progress, 
     return progress(b->n, total, user);
 }
 
-// A connect that gives up after 10 seconds.
 static bool connect_timed(int fd, const struct sockaddr_in *sa) {
     int fl = fcntl(fd, F_GETFL, 0);
     if (fl < 0 || fcntl(fd, F_SETFL, fl | O_NONBLOCK) < 0) return false;
@@ -1636,7 +1606,6 @@ static bool connect_timed(int fd, const struct sockaddr_in *sa) {
     return fcntl(fd, F_SETFL, fl) == 0 && r == 0;
 }
 
-// cut: the connection failed before the server closed it
 static bool https_once(const char *host, const char *path, bool public_dns, NetBuf *raw, bool *cut, size_t max,
                        HttpsProgressFn progress, void *user, char *err, size_t errn) {
     *cut = false;
@@ -1682,7 +1651,7 @@ static bool https_once(const char *host, const char *path, bool public_dns, NetB
         have_conn = true;
         sslfd = socketSslConnectionSetSocketDescriptor(&c, fd);
         if (sslfd < 0 && errno != ENOENT) rc = MAKERESULT(Module_Libnx, LibnxError_IoError);
-        else fd = -1;   // the ssl service has the socket now
+        else fd = -1;
     }
     if (R_SUCCEEDED(rc)) rc = sslConnectionSetHostName(&c, host, (u32)strlen(host));
     if (R_SUCCEEDED(rc)) rc = sslConnectionDoHandshake(&c, NULL, NULL, NULL, 0);
@@ -1708,7 +1677,7 @@ static bool https_once(const char *host, const char *path, bool public_dns, NetB
                 *cut = true;
                 break;
             }
-            if (!got) break;   // the server closed the connection: the end
+            if (!got) break;
             if (raw->n + got > max + 65536) {
                 snprintf(err, errn, "The answer from %s is too large.", host);
                 raw->n = 0;
@@ -1787,7 +1756,7 @@ bool plat_https_get(const char *url, uint8_t **out, size_t *n, size_t max, Https
             snprintf(err, errn, "%s gave an answer that is not HTTP.", host);
             return false;
         }
-        hend[2] = 0;   // the headers end with their last line's CRLF
+        hend[2] = 0;
         const char *headers = strstr((char *)raw.p, "\r\n") + 2;
         uint8_t *body = (uint8_t *)hend + 4;
         size_t blen = raw.n - (size_t)(body - raw.p);
@@ -1807,7 +1776,6 @@ bool plat_https_get(const char *url, uint8_t **out, size_t *n, size_t max, Https
         NetBuf res = {0};
         bool ok = true;
         if (header_value(headers, "Transfer-Encoding", val, sizeof(val)) && strstr(val, "chunked")) {
-            // chunks: a hex size line, the data, CRLF; a 0 size ends them
             size_t at = 0;
             while (ok) {
                 char *line_end = (char *)memchr(body + at, '\n', blen - at);

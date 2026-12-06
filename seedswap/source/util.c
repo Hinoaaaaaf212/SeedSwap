@@ -40,9 +40,6 @@ void ss_paths_set(const char *root, const char *config) {
     snprintf(JOURNAL_INI, sizeof(JOURNAL_INI), "%s/journal.ini", root);
 }
 
-// SD:/seedswap counts when it is a folder with something in it: an empty one (left by a tool or an unzipped
-// release) doesn't pull a new card back to the old place. Once SeedSwap has used the new places (SD:/config/seedswap
-// is there), it stays with them, even if something later writes into SD:/seedswap (an old PC tool).
 void ss_paths_init(void) {
     bool dir = false, old = false, used_new = false;
     VfsEntry *e = NULL;
@@ -158,7 +155,6 @@ char *keys_read(const char *keys_path) {
         app_log("%s could not be read (more than %u MiB?)", tk, TITLE_KEYS_MAX >> 20);
         return keys;
     }
-    // the title keys after prod.keys' lines: their names (32 hex digits) can't be prod.keys names
     size_t a = strlen(keys), b = strlen(titles);
     char *both = malloc(a + b + 2);
     if (both) {
@@ -185,8 +181,6 @@ static bool write_whole(VfsRoot r, const char *path, const char *text, size_t n)
     return ok;
 }
 
-// The text goes to <path>.new first: a console stopped half way leaves the old file or the new one whole, never
-// an empty or missing game.ini or state.ini (read_text takes <path>.new when <path> is gone).
 bool write_text(VfsRoot r, const char *path, const char *text) {
     size_t n = strlen(text);
     char tmp[600];
@@ -216,14 +210,13 @@ void app_log(const char *fmt, ...) {
     va_end(ap);
     strncat(line, "\n", sizeof(line) - strlen(line) - 1);
     size_t n = strlen(line);
-    if (g_log_len + n >= sizeof(g_log)) {  // keep the newest half
+    if (g_log_len + n >= sizeof(g_log)) {
         size_t drop = g_log_len / 2;
         memmove(g_log, g_log + drop, g_log_len - drop);
         g_log_len -= drop;
     }
     memcpy(g_log + g_log_len, line, n + 1);
     g_log_len += n;
-    // append to LOG_PATH
     const char *path = LOG_PATH;
     bool dir = false;
     int64_t size = 0;

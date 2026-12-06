@@ -18,7 +18,7 @@
 #define META_MAX (32u * 1024 * 1024)
 #define CODEC_RAW 0
 #define CODEC_ZSTD 1
-#define CODEC_LZ4B 2   // nx2-flow's: fixed-size blocks, each stored or one LZ4 block, behind a table of offsets
+#define CODEC_LZ4B 2
 #define TABLE_MAX (512ull * 1024 * 1024)
 #define MAX_TITLES 8
 #define MAX_ENTRIES (1u << 26)
@@ -53,12 +53,11 @@ struct Nup {
     const uint8_t *dirs, *files, *children, *names;
     NupTitle titles[MAX_TITLES];
     uint64_t blob_off[MAX_TITLES], blob_size[MAX_TITLES];
-    int count, base, newest, upgrade;
+    int count, base, newest, upgrade, under;
     uint32_t repaired;
-    // a read cache for the many small files
     uint8_t *cache;
     uint64_t cache_at, cache_len;
-    ZSTD_DCtx *dctx;   // files stored as zstd frames
+    ZSTD_DCtx *dctx;
     uint8_t *zin;
 };
 
@@ -193,7 +192,6 @@ Nup *nup_open(NupReadFn read, void *user, uint64_t size, char *err, size_t errn)
     }
     n->names = t + names_off;
     repair_counts(n);
-    // every entry in bounds
     for (uint32_t i = 0; i < n->ndirs; i++) {
         const uint8_t *e = dir_at(n, i);
         if ((rd32(e + 4) && !name_ok(n, e)) || (uint64_t)rd32(e + 8) + rd32(e + 12) > n->nchildren) {
@@ -215,7 +213,6 @@ Nup *nup_open(NupReadFn read, void *user, uint64_t size, char *err, size_t errn)
             goto bad;
         }
     }
-    // a folder has one parent at most and a tree's root none: walking down from a root always ends
     uint8_t *parents = calloc(n->ndirs, 1);
     if (!parents) {
         fail(err, errn, "Not enough memory.");
@@ -236,7 +233,7 @@ Nup *nup_open(NupReadFn read, void *user, uint64_t size, char *err, size_t errn)
         x->exefs = rd32(r + 12);
         x->romfs = rd32(r + 16);
         x->version = rd32(r + 20);
-        uint8_t kind = r[24];   // then a byte of flags: 1 = an update without its game
+        uint8_t kind = r[24];
         x->update = kind == 1;
         x->addon = kind == 2;
         if (kind > 2) {
@@ -246,13 +243,12 @@ Nup *nup_open(NupReadFn read, void *user, uint64_t size, char *err, size_t errn)
         }
         n->blob_off[i] = rd64(r + 32);
         n->blob_size[i] = rd32(r + 40);
-        bool no_code = x->addon && x->exefs == NUP_NONE;   // add-on content has no code
+        bool no_code = x->addon && x->exefs == NUP_NONE;
         if (x->root >= n->ndirs || (!no_code && x->exefs >= n->ndirs) || x->romfs >= n->ndirs || parents[x->root] ||
             n->blob_off[i] > size || n->blob_size[i] > size - n->blob_off[i] || n->blob_size[i] > META_MAX) {
             tree = false;
             break;
         }
-        // exefs and romfs are folders of the root
         const uint8_t *root = dir_at(n, x->root);
         bool ex = no_code, ro = false;
         for (uint32_t k = 0; k < rd32(root + 12); k++) {
@@ -284,14 +280,29 @@ Nup *nup_open(NupReadFn read, void *user, uint64_t size, char *err, size_t errn)
                 n->upgrade = k;
             }
     }
+    n->under = -1;
+    for (int i = 0; i < n->count && n->base < 0; i++) {
+        const NupTitle *x = &n->titles[i];
+        if (x->update || x->addon || x->title_id >> 56 != 0x04 || !(x->title_id & 0xfff) || (x->title_id & 0xfff) >= 0x10)
+            continue;
+        uint64_t s1 = (x->title_id & 0x00fffffffffff000ull) | 0x0100000000000000ull;
+        for (int k = 0; k < n->count && n->base < 0; k++)
+            if (!n->titles[k].update && !n->titles[k].addon && n->titles[k].title_id == s1) {
+                n->base = i;
+                n->under = k;
+            }
+    }
+    for (int k = 0; n->under >= 0 && k < n->count; k++)
+        if (n->titles[k].update && n->titles[k].romfs != NUP_NONE &&
+            n->titles[k].title_id == (n->titles[n->under].title_id | 0x800) &&
+            (!n->titles[n->under].update || n->titles[k].version > n->titles[n->under].version))
+            n->under = k;
     for (int i = 0; i < n->count; i++)
         if (!n->titles[i].update && !n->titles[i].addon && (n->titles[i].title_id & 0xfff) == 0 && n->base < 0) n->base = i;
     for (int i = 0; i < n->count; i++)
         if (!n->titles[i].update && !n->titles[i].addon && n->titles[i].title_id >> 56 == 0x04 &&
             (n->titles[i].title_id & 0xfff) < 0x10 && n->base < 0)
             n->base = i;
-    // Updates without their game (nup pack marks them standalone): an update's tree is the whole game as the
-    // console mounts it, so the newest update is the game, under the game's own ID.
     for (int i = 0; n->base < 0 && i < n->count; i++) {
         const NupTitle *x = &n->titles[i];
         if (!x->update || x->exefs == NUP_NONE || (x->title_id & 0x7ff)) continue;
@@ -311,13 +322,12 @@ Nup *nup_open(NupReadFn read, void *user, uint64_t size, char *err, size_t errn)
     n->newest = n->base;
     for (int i = 0; n->base >= 0 && i < n->count; i++) {
         const NupTitle *x = &n->titles[i];
-        // some dumps give the update the base game's own ID
         if (x->update && (x->title_id == n->titles[n->base].title_id ||
                           x->title_id == (n->titles[n->base].title_id | 0x800)) &&
             (!n->titles[n->newest].update || x->version > n->titles[n->newest].version))
             n->newest = i;
     }
-    n->cache = malloc(CHUNK);   // without it every read goes to the file
+    n->cache = malloc(CHUNK);
     return n;
 bad:
     nup_close(n);
@@ -327,6 +337,7 @@ bad:
 const NupTitle *nup_base(const Nup *n) { return n->base >= 0 ? &n->titles[n->base] : NULL; }
 const NupTitle *nup_newest(const Nup *n) { return n->newest >= 0 ? &n->titles[n->newest] : NULL; }
 const NupTitle *nup_upgrade(const Nup *n) { return n->upgrade >= 0 ? &n->titles[n->upgrade] : NULL; }
+const NupTitle *nup_under(const Nup *n) { return n->under >= 0 ? &n->titles[n->under] : NULL; }
 
 int nup_addon_count(const Nup *n) {
     int k = 0;
@@ -346,7 +357,6 @@ void nup_set_reader(Nup *n, NupReadFn read, void *user) {
     n->cache_len = 0;
 }
 
-// A field of a record: u16 type, u16 0, u32 length, the value.
 static const uint8_t *field(const uint8_t *b, uint64_t size, uint16_t type, uint32_t *len) {
     for (uint64_t at = 0; at + 8 <= size;) {
         uint32_t l = rd32(b + at + 4);
@@ -413,7 +423,6 @@ NupField nup_preferred_name(NupField list) {
 static NupField record_nacp(const uint8_t *record, uint64_t size) {
     uint32_t len = 0;
     const uint8_t *data = field(record, size, 2, &len);
-    // some .nup files put artwork here
     if (len < NACP_SIZE || !memcmp(data, "\xff\xd8\xff", 3) || !memcmp(data, "\x89PNG\r\n\x1a\n", 8))
         return (NupField){0};
     return (NupField){data, len};
@@ -476,23 +485,16 @@ void nup_name(const Nup *n, char *out, size_t outn) {
     for (int i = 0; i < n->count && !out[0]; i++) name_in(n, i, out, outn);
 }
 
-// ---- the code
-
 static bool dctx_ready(Nup *n) { return n->dctx || (n->dctx = ZSTD_createDCtx()); }
 
-// A frame that needs more memory than there is (or a window over zstd's default limit, 128 MiB).
 static bool zstd_memory(size_t r) {
     return ZSTD_getErrorCode(r) == ZSTD_error_memory_allocation || ZSTD_getErrorCode(r) == ZSTD_error_frameParameter_windowTooLarge;
 }
 
 enum { GOT_OK, GOT_READ, GOT_DAMAGED, GOT_NOMEM };
 
-// ---- codec 2 (LZ4B): "LZ4B", u32 log2 of the block size (12 to 16), u32 blocks, u32 0, then blocks + 1 u64
-// offsets from the start of the stored bytes; a block as long as its share of the file is stored as it is,
-// a shorter one is an LZ4 block.
 #define LZ4B_HEAD 16u
 
-// The block count and size from the head; false when it doesn't fit the file.
 static bool lz4b_head(const uint8_t *h, uint64_t size, uint64_t stored, uint64_t *blocks, uint32_t *shift) {
     uint32_t s = rd32(h + 4);
     if (memcmp(h, "LZ4B", 4) || rd32(h + 12) || s < 12 || s > 16) return false;
@@ -503,7 +505,6 @@ static bool lz4b_head(const uint8_t *h, uint64_t size, uint64_t stored, uint64_t
     return true;
 }
 
-// Block i's bytes in the stored data, checked against the table's other rules.
 static bool lz4b_block(const uint8_t *offs, uint64_t i, uint64_t blocks, uint64_t size, uint64_t stored, uint32_t shift,
                        uint64_t *at, uint64_t *len, uint64_t *raw) {
     uint64_t a = rd64(offs + 8 * i), b = rd64(offs + 8 * (i + 1)), table_end = LZ4B_HEAD + (blocks + 1) * 8;
@@ -524,7 +525,6 @@ static bool lz4b_unpack_block(const uint8_t *src, uint64_t len, uint8_t *dst, ui
     return stage_lz4_block(src, (size_t)len, dst, (size_t)raw);
 }
 
-// A whole LZ4B file from its stored bytes z into out (size bytes).
 static bool lz4b_unpack(const uint8_t *z, uint64_t stored, uint8_t *out, uint64_t size) {
     uint64_t blocks, at, len, raw;
     uint32_t shift;
@@ -536,7 +536,6 @@ static bool lz4b_unpack(const uint8_t *z, uint64_t stored, uint8_t *out, uint64_
     return true;
 }
 
-// A whole file into out (its size), unpacked; not checked against its SHA-256 here.
 static int file_read(Nup *n, const uint8_t *e, uint8_t *out) {
     uint64_t size = rd64(e + 8), stored = rd64(e + 24);
     if (e[0x40] == CODEC_RAW) return n->read(n->user, rd64(e + 16), out, (size_t)size) ? GOT_READ : GOT_OK;
@@ -632,23 +631,18 @@ bool nup_exefs(Nup *n, const NupTitle *t, uint64_t program_id, StageExefs *out, 
     return true;
 }
 
-// ---- the RomFS image
-// Laid out as Nintendo's: the header, the file data from 0x200 (each file 16-byte aligned), then the folder hash
-// table, the folder records, the file hash table and the file records. The data is placed in the order it lies in
-// the .nup, so both files are read and written front to back; files that share their data share it here too.
-
 typedef struct {
-    uint32_t *dir, *dir_parent, *dir_meta;   // per folder of the image (BFS order, dir[0] = the romfs folder)
+    uint32_t *dir, *dir_parent, *dir_meta;
     uint32_t *dir2;
     uint32_t nd;
-    uint32_t *file, *file_parent, *file_meta;  // per file
-    uint64_t *file_off;                          // in the data
+    uint32_t *file, *file_parent, *file_meta;
+    uint64_t *file_off;
     uint32_t nf;
-    uint32_t *order;   // files whose data is copied (one per distinct piece), in the order of the .nup
+    uint32_t *order;
     uint32_t nu;
     uint64_t data_size, tables_at, total;
     uint8_t header[DATA_START];
-    uint8_t *tail;     // from the end of the data to the end: padding and the four tables
+    uint8_t *tail;
     size_t tail_size;
 } Build;
 
@@ -707,9 +701,9 @@ static bool build_plan(Nup *n, const NupTitle *t, Build *b, char *err, size_t er
     b->file = malloc(4 * (size_t)cap_f);
     b->file_parent = malloc(4 * (size_t)cap_f);
     if (!b->dir || !b->dir_parent || !b->dir_meta || !b->dir2 || !b->file || !b->file_parent) goto nomem;
-    const NupTitle *over = t->addon ? NULL : nup_upgrade(n);
-    b->dir[0] = t->romfs;
-    b->dir2[0] = over ? over->romfs : NONE;
+    const NupTitle *over = t->addon ? NULL : nup_upgrade(n), *under = t->addon || over ? NULL : nup_under(n);
+    b->dir[0] = under ? under->romfs : t->romfs;
+    b->dir2[0] = over ? over->romfs : under ? t->romfs : NONE;
     b->dir_parent[0] = 0;
     b->nd = 1;
     for (uint32_t i = 0; i < b->nd; i++) {
@@ -750,7 +744,6 @@ static bool build_plan(Nup *n, const NupTitle *t, Build *b, char *err, size_t er
     b->file_off = malloc(8 * (size_t)(b->nf + 1));
     b->order = malloc(4 * (size_t)(b->nf + 1));
     if (!b->file_meta || !b->file_off || !b->order) goto nomem;
-    // the data: distinct pieces in the .nup's order
     for (uint32_t i = 0; i < b->nf; i++) b->order[i] = i;
     g_sort = n;
     g_files = b->file;
@@ -763,7 +756,7 @@ static bool build_plan(Nup *n, const NupTitle *t, Build *b, char *err, size_t er
         if (nu) {
             uint32_t p = b->order[nu - 1];
             const uint8_t *q = file_at(n, b->file[p]);
-            if (rd64(q + 16) == rd64(e + 16) && rd64(q + 8) == rd64(e + 8)) {   // the same piece of the .nup
+            if (rd64(q + 16) == rd64(e + 16) && rd64(q + 8) == rd64(e + 8)) {
                 if (memcmp(q + 0x20, e + 0x20, 32)) return fail(err, errn, "The .nup's file table is inconsistent: the dump is damaged.");
                 b->file_off[i] = b->file_off[p];
                 continue;
@@ -776,7 +769,6 @@ static bool build_plan(Nup *n, const NupTitle *t, Build *b, char *err, size_t er
     }
     b->nu = nu;
     b->data_size = align_up(at, 16);
-    // records
     uint64_t dmeta = 0, fmeta = 0;
     for (uint32_t i = 0; i < b->nd; i++) {
         b->dir_meta[i] = (uint32_t)dmeta;
@@ -802,7 +794,6 @@ static bool build_plan(Nup *n, const NupTitle *t, Build *b, char *err, size_t er
             *fm = b->tail + (fm_at - data_end);
     memset(dh, 0xff, 4ull * hd);
     memset(fh, 0xff, 4ull * hf);
-    // folders: parent, next sibling, first child folder, first file, next in its hash bucket, name length, name
     for (uint32_t i = 0; i < b->nd; i++) {
         uint8_t *r = dm + b->dir_meta[i];
         wr32(r, b->dir_meta[b->dir_parent[i]]);
@@ -810,7 +801,7 @@ static bool build_plan(Nup *n, const NupTitle *t, Build *b, char *err, size_t er
         wr32(r + 8, NONE);
         wr32(r + 12, NONE);
     }
-    for (uint32_t i = 1; i < b->nd; i++) {   // children of one folder are next to each other
+    for (uint32_t i = 1; i < b->nd; i++) {
         uint8_t *parent = dm + b->dir_meta[b->dir_parent[i]];
         if (i == 1 || b->dir_parent[i - 1] != b->dir_parent[i]) wr32(parent + 8, b->dir_meta[i]);
         else wr32(dm + b->dir_meta[i - 1] + 4, b->dir_meta[i]);
@@ -825,7 +816,6 @@ static bool build_plan(Nup *n, const NupTitle *t, Build *b, char *err, size_t er
         wr32(r + 20, len);
         if (len) memcpy(r + DIR_FIXED, name, len);
     }
-    // files: parent, next sibling, data offset, size, next in its hash bucket, name length, name
     for (uint32_t i = 0; i < b->nf; i++) {
         uint8_t *r = fm + b->file_meta[i];
         const uint8_t *e = file_at(n, b->file[i]);
@@ -861,7 +851,7 @@ bool nup_romfs_size(Nup *n, const NupTitle *t, uint64_t *size, char *err, size_t
 
 typedef struct {
     ProgressFn cb;
-    NupCopyFn copy;   // instead of cb: (done, total) of the phase
+    NupCopyFn copy;
     void *puser;
     uint64_t done, total, last_ms;
 } Progress;
@@ -886,8 +876,8 @@ static void damaged(const Nup *n, const uint8_t *e, const char *what, char *err,
 typedef struct {
     NupWriteFn write;
     void *user;
-    uint64_t to, next;   // where the image starts in the output; the next byte of the image (written front to back)
-    FastSha256 *sha;     // of the whole image, or NULL
+    uint64_t to, next;
+    FastSha256 *sha;
 } Writer;
 
 static bool put(Writer *w, uint64_t off, const void *buf, size_t len) {
@@ -901,7 +891,6 @@ enum { PUT_OK, PUT_READ, PUT_WRITE, PUT_DAMAGED, PUT_NOMEM, PUT_STOPPED };
 
 static int unpack_error(size_t r) { return zstd_memory(r) ? PUT_NOMEM : PUT_DAMAGED; }
 
-// A big file stored as a zstd frame, unpacked through obuf (CHUNK bytes) into the image at dst.
 static int put_packed(Nup *n, const uint8_t *e, Writer *w, uint64_t dst, uint8_t *obuf, FastSha256 *h, Progress *pr,
                       uint64_t copied, uint64_t total) {
     uint64_t size = rd64(e + 8), src = rd64(e + 16), stored = rd64(e + 24), in_at = 0, out_at = 0;
@@ -910,7 +899,7 @@ static int put_packed(Nup *n, const uint8_t *e, Writer *w, uint64_t dst, uint8_t
     ZSTD_inBuffer in = {n->zin, 0, 0};
     while (out_at < size) {
         if (in.pos == in.size) {
-            if (in_at == stored) return PUT_DAMAGED;   // the frame ends before the file does
+            if (in_at == stored) return PUT_DAMAGED;
             size_t len = stored - in_at < ZIN ? (size_t)(stored - in_at) : ZIN;
             if (!rd(n, src + in_at, n->zin, len)) return PUT_READ;
             in_at += len;
@@ -918,7 +907,7 @@ static int put_packed(Nup *n, const uint8_t *e, Writer *w, uint64_t dst, uint8_t
             in.pos = 0;
         }
         ZSTD_outBuffer out = {obuf, size - out_at < CHUNK ? (size_t)(size - out_at) : CHUNK, 0};
-        size_t r = ZSTD_decompressStream(n->dctx, &out, &in);   // a frame that ends early: the next one goes on
+        size_t r = ZSTD_decompressStream(n->dctx, &out, &in);
         if (ZSTD_isError(r)) return unpack_error(r);
         if (out.pos) {
             fsha256_update(h, obuf, out.pos);
@@ -930,7 +919,6 @@ static int put_packed(Nup *n, const uint8_t *e, Writer *w, uint64_t dst, uint8_t
     return PUT_OK;
 }
 
-// A big LZ4B file, block by block through obuf (CHUNK bytes) into the image at dst.
 static int put_lz4b(Nup *n, const uint8_t *e, Writer *w, uint64_t dst, uint8_t *obuf, FastSha256 *h, Progress *pr,
                     uint64_t copied, uint64_t total) {
     uint64_t size = rd64(e + 8), src = rd64(e + 16), stored = rd64(e + 24), blocks, out_at = 0, fill = 0;
@@ -949,7 +937,7 @@ static int put_lz4b(Nup *n, const uint8_t *e, Writer *w, uint64_t dst, uint8_t *
         else if (!lz4b_unpack_block(n->zin, len, obuf + fill, raw)) r = PUT_DAMAGED;
         else {
             fill += raw;
-            if (fill + (1u << shift) <= CHUNK && i + 1 < blocks) continue;   // room for the next block
+            if (fill + (1u << shift) <= CHUNK && i + 1 < blocks) continue;
             fsha256_update(h, obuf, (size_t)fill);
             if (!put(w, dst + out_at, obuf, (size_t)fill)) r = PUT_WRITE;
             out_at += fill;
@@ -961,13 +949,11 @@ static int put_lz4b(Nup *n, const uint8_t *e, Writer *w, uint64_t dst, uint8_t *
     return r;
 }
 
-// The image through w, front to back: the header, the data (in the order it lies in the .nup; alignment gaps
-// zero), then the tables. Every file is checked against its SHA-256 as it is read.
 static bool write_image(Nup *n, const Build *b, uint8_t *wbuf, uint8_t *rbuf, Writer *w, Progress *pr, char *err,
                         size_t errn) {
     uint64_t data_end = DATA_START + b->data_size;
     memcpy(wbuf, b->header, DATA_START);
-    uint64_t wat = 0, wlen = DATA_START, copied = 0;   // wbuf holds the image's bytes [wat, wat + wlen)
+    uint64_t wat = 0, wlen = DATA_START, copied = 0;
     const uint8_t *e = NULL;
     for (uint32_t k = 0; k < b->nu; k++) {
         uint32_t i = b->order[k];
@@ -1029,7 +1015,6 @@ static bool write_image(Nup *n, const Build *b, uint8_t *wbuf, uint8_t *rbuf, Wr
         copied += size;
         if (!big && !tick(pr, size, "Copying the game data", copied, b->data_size)) goto stopped;
     }
-    // the rest of the data area, then the tables
     if (wlen + (data_end - (wat + wlen)) > CHUNK) {
         if (!put(w, wat, wbuf, (size_t)wlen)) goto write_failed;
         wat += wlen;
@@ -1109,8 +1094,6 @@ bool nup_romfs(Nup *n, const NupTitle *t, const char *path, ProgressFn cb, Romfs
     wb_sample(wb, WB_SPOT_EVERY, WB_SPOT_LEN);
     out->threaded = wb_threaded(wb);
 
-    // 1. the image, front to back, written behind: every file checked against its SHA-256 as it is read, the
-    // whole image's SHA-256 taken on the way
     FastSha256 whole;
     fsha256_init(&whole);
     Writer w = {wb_sink, wb, 0, 0, &whole};
@@ -1131,7 +1114,6 @@ bool nup_romfs(Nup *n, const NupTitle *t, const char *path, ProgressFn cb, Romfs
     out->ms = plat_ms() - t0;
     out->wait_ms = wb_wait_ms(wb);
 
-    // 2. the card: the size, then the samples taken while writing read back
     f = vfs_open(VFS_SD, path, false);
     if (!f || vfs_size(f) != (int64_t)b.total) {
         fail(err, errn, "The game data file on the SD card does not have the size it was written with.");
@@ -1157,7 +1139,7 @@ bool nup_romfs(Nup *n, const NupTitle *t, const char *path, ProgressFn cb, Romfs
 write_failed:
     snprintf(err, errn, "Writing to the SD card failed (%s).", wb_failed(wb) ? wb_error(wb) : vfs_last_error());
 done:
-    wb_free(wb);   // before the file: the writer may still hold it
+    wb_free(wb);
     if (f) vfs_close(f);
     if (!ok && created) vfs_delete(VFS_SD, path);
     free(wbuf);

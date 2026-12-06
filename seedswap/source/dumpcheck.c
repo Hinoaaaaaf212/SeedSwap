@@ -7,8 +7,6 @@
 
 #include "compat/nsofile.h"
 
-// Nintendo's public keys for NCA header signature 0 (retail), by signature key generation. Public
-// verification keys only; the same values as in Sphaira (yati/nx/nca.cpp) and hactool.
 static const uint8_t NCA_HEADER_MODULI[2][256] = {
     {
         0xBF, 0xBE, 0x40, 0x6C, 0xF4, 0xA7, 0x80, 0xE9, 0xF0, 0x7D, 0x0C, 0x99, 0x61, 0x1D, 0x77, 0x2F,
@@ -48,9 +46,6 @@ static const uint8_t NCA_HEADER_MODULI[2][256] = {
     },
 };
 
-// ---- RSA public operation: limbs of 32 bits, little-endian, Montgomery multiplication.
-// Sized for the largest key in use (RSA-3072, Switch 2 NPDMs); every call says how many limbs of
-// that it uses, so RSA-2048 (64 limbs) and RSA-3072 (96) share one implementation.
 #define LIMBS_MAX 96
 #define RSA_MAX_BYTES (LIMBS_MAX * 4)
 typedef struct { uint32_t v[LIMBS_MAX]; } Big;
@@ -79,7 +74,7 @@ static int big_cmp(const Big *a, const Big *b, int limbs) {
     return 0;
 }
 
-static void big_sub(uint32_t *a, const uint32_t *b, int limbs) {  // a -= b (the borrow out is dropped)
+static void big_sub(uint32_t *a, const uint32_t *b, int limbs) {
     uint64_t borrow = 0;
     for (int i = 0; i < limbs; i++) {
         uint64_t d = (uint64_t)a[i] - b[i] - borrow;
@@ -88,7 +83,6 @@ static void big_sub(uint32_t *a, const uint32_t *b, int limbs) {  // a -= b (the
     }
 }
 
-// r = a * b / 2^(32 * limbs) mod n (CIOS); a, b < n
 static void mont_mul(Big *r, const Big *a, const Big *b, const Big *n, uint32_t n0inv, int limbs) {
     uint32_t t[LIMBS_MAX + 2] = {0};
     for (int i = 0; i < limbs; i++) {
@@ -121,16 +115,14 @@ static void mont_mul(Big *r, const Big *a, const Big *b, const Big *n, uint32_t 
     *r = out;
 }
 
-// m = s^65537 mod n, over `limbs` 32-bit limbs
 static bool rsa_public(const uint8_t *modulus, const uint8_t *signature, uint8_t *out, int limbs) {
     Big n, s, r2, one = {{0}}, a, sm;
     big_from_be(&n, modulus, limbs);
     big_from_be(&s, signature, limbs);
     if (!(n.v[0] & 1) || !n.v[limbs - 1] || big_cmp(&s, &n, limbs) >= 0) return false;
-    uint32_t inv = n.v[0];                      // n^-1 mod 2^32 by Newton's iteration
+    uint32_t inv = n.v[0];
     for (int i = 0; i < 5; i++) inv *= 2 - n.v[0] * inv;
     uint32_t n0inv = (uint32_t)0 - inv;
-    // r2 = 2^(64 * limbs) mod n, by doubling
     memset(&r2, 0, sizeof(r2));
     r2.v[0] = 1;
     for (int k = 0; k < 2 * 32 * limbs; k++) {
@@ -139,12 +131,12 @@ static bool rsa_public(const uint8_t *modulus, const uint8_t *signature, uint8_t
         r2.v[0] <<= 1;
         if (carry || big_cmp(&r2, &n, limbs) >= 0) big_sub(r2.v, n.v, limbs);
     }
-    mont_mul(&sm, &s, &r2, &n, n0inv, limbs);   // s * R mod n
+    mont_mul(&sm, &s, &r2, &n, n0inv, limbs);
     a = sm;
     for (int i = 0; i < 16; i++) mont_mul(&a, &a, &a, &n, n0inv, limbs);
-    mont_mul(&a, &a, &sm, &n, n0inv, limbs);    // s^65537 * R
+    mont_mul(&a, &a, &sm, &n, n0inv, limbs);
     one.v[0] = 1;
-    mont_mul(&a, &a, &one, &n, n0inv, limbs);   // s^65537
+    mont_mul(&a, &a, &one, &n, n0inv, limbs);
     big_to_be(&a, out, limbs);
     return true;
 }
@@ -165,8 +157,6 @@ static void mgf1_sha256(const uint8_t *seed, size_t seed_len, uint8_t *out, size
     }
 }
 
-// EMSA-PSS-VERIFY with SHA-256 for a `k`-byte key (256 = RSA-2048, 384 = RSA-3072).
-// emBits = 8k - 1: one leading zero bit, then maskedDB (k - 33 bytes), H (32 bytes), 0xBC.
 static bool pss_verify_digest(const uint8_t *modulus, const uint8_t *signature, const uint8_t mhash[32], size_t k) {
     uint8_t em[RSA_MAX_BYTES], db[RSA_MAX_BYTES];
     if (k < 64 || k > RSA_MAX_BYTES || k % 4) return false;
@@ -217,13 +207,12 @@ bool nca_header_signed(const uint8_t *header) {
     unsigned gen = header[0x221];
     if (gen >= 2) return false;
     if (rsa2048_pss_sha256_verify(NCA_HEADER_MODULI[gen], header, header + 0x200, 0x200)) return true;
-    uint8_t flipped[0x200];   // a cartridge dump converted to .nsp: only the distribution flag differs
+    uint8_t flipped[0x200];
     memcpy(flipped, header + 0x200, sizeof(flipped));
     flipped[4] ^= 1;
     return rsa2048_pss_sha256_verify(NCA_HEADER_MODULI[gen], header, flipped, sizeof(flipped));
 }
 
-// ---- RomFS file names
 static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 static uint64_t rd64(const uint8_t *p) { return (uint64_t)rd32(p) | (uint64_t)rd32(p + 4) << 32; }
 
@@ -289,8 +278,7 @@ char *romfs_names(const uint8_t *image, size_t size, int *count) {
     return w.out;
 }
 
-// ---- add-on content
-static bool has_name(const char *names, const char *line) {   // line = "\npath\n"
+static bool has_name(const char *names, const char *line) {
     return strstr(names, line) != NULL;
 }
 
@@ -298,13 +286,13 @@ static DlcVerdict judge(const DlcPack *pack, const DlcPack *others, int n, char 
 
 DlcVerdict dlc_judge(const DlcPack *pack, const DlcPack *others, int n, char *msg, size_t msgn) {
     DlcVerdict v = judge(pack, others, n, msg, msgn);
-    if (msg[0] >= 'a' && msg[0] <= 'z') msg[0] = (char)(msg[0] - 32);   // a sentence ("Add-on content 5 is ...")
+    if (msg[0] >= 'a' && msg[0] <= 'z') msg[0] = (char)(msg[0] - 32);
     return v;
 }
 
 static DlcVerdict judge(const DlcPack *pack, const DlcPack *others, int n, char *msg, size_t msgn) {
     msg[0] = 0;
-    if (pack->is_signed != 0) return DLC_OK;   // signed, or not known: nothing to say
+    if (pack->is_signed != 0) return DLC_OK;
     int count = 0;
     char *mine = romfs_names(pack->image, pack->size, &count);
     if (!mine) {
@@ -318,7 +306,6 @@ static DlcVerdict judge(const DlcPack *pack, const DlcPack *others, int n, char 
                  pack->name);
         return DLC_REFUSE;
     }
-    // the files every original pack of the game holds
     char *common = NULL;
     for (int k = 0; k < n; k++) {
         if (others[k].is_signed != 1) continue;
@@ -326,7 +313,7 @@ static DlcVerdict judge(const DlcPack *pack, const DlcPack *others, int n, char 
         char *theirs = romfs_names(others[k].image, others[k].size, &c);
         if (!theirs) continue;
         if (!common) { common = theirs; continue; }
-        char *keep = malloc(strlen(common) + 1);   // common ∩ theirs
+        char *keep = malloc(strlen(common) + 1);
         if (!keep) { free(theirs); break; }
         size_t used = 0;
         keep[used++] = '\n';

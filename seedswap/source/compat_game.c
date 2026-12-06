@@ -24,7 +24,6 @@ static void hex16(const uint8_t *digest, char out[17]) {
         snprintf(out + 2 * i, 3, "%02x", digest[i]);
 }
 
-// ---- while the patcher runs: the progress bar, the time so far, and B to stop it
 static struct {
     ProgressFn cb;
     float from, to;
@@ -65,7 +64,7 @@ bool compat_ensure_patcher(bool at_start, char *err, size_t errn) {
         snprintf(err, errn, "An earlier copy of the system's patcher didn't finish.");
         return false;
     }
-    vfs_delete(VFS_SD, COMPAT_PATCHER_TRY);   // a stale one, when asked for
+    vfs_delete(VFS_SD, COMPAT_PATCHER_TRY);
     if (!mkdirs(VFS_SD, SYSTEM_DIR) || vfs_create(VFS_SD, COMPAT_PATCHER_TRY, 0) != 0) {
         snprintf(err, errn, "SD:%s/system can't be written (%s).", SS_ROOT, vfs_last_error());
         return false;
@@ -89,7 +88,6 @@ bool compat_ensure_patcher(bool at_start, char *err, size_t errn) {
         app_log("patcher copy: unknown build %s, %zu bytes", hex, n);
         return false;
     }
-    // write beside, read back, then rename into place
     char part[SS_PATH_MAX + 8];
     snprintf(part, sizeof(part), "%s.part", COMPAT_PATCHER);
     vfs_delete(VFS_SD, part);
@@ -119,7 +117,6 @@ static bool read_at(VfsFile *f, int64_t off, void *buf, size_t n) {
     return vfs_read(f, off, buf, n, &got) == 0 && got == n;
 }
 
-// The table of an exefs.nsp: its header bytes, the entries, and which one is main.
 typedef struct {
     uint8_t header[HEADER_MAX];
     size_t header_size;
@@ -140,8 +137,6 @@ static bool exefs_open(VfsFile *f, Exefs *x) {
     return x->main_index >= 0 && x->entries[x->main_index].size >= 0x100;
 }
 
-// Identifies one build of a game image: its size, its file table, and main's NSO header (which
-// holds the hashes of main's code and data).
 static bool exefs_key(VfsFile *f, const Exefs *x, char out[17]) {
     uint8_t nso[0x100], digest[32];
     if (!read_at(f, (int64_t)x->entries[x->main_index].offset, nso, sizeof(nso))) return false;
@@ -221,7 +216,6 @@ void compat_load(const char *exefs_path, const char *game_dir, CompatInfo *out) 
         ini_get(ini, "note", out->note, sizeof(out->note));
     }
     free(ini);
-    // A game that still needs a look, or that failed for want of the patcher, depends on the file.
     if (!compat_patcher_present() && out->state != COMPAT_ST_APPLIED && out->state != COMPAT_ST_NONE)
         out->state = COMPAT_ST_NO_PATCHER;
     else if (out->state == COMPAT_ST_NO_PATCHER)
@@ -237,8 +231,6 @@ static bool stop(CompatInfo *out, const char *game_dir, const char *key, char *e
     return false;
 }
 
-// Writes the new image to `part`: the old one with main replaced, at the old size. The hash of what
-// was written goes to digest.
 static bool write_image(VfsFile *old, const Exefs *x, const uint8_t *new_main, size_t new_main_size, const char *part,
                         uint8_t digest[32], ProgressFn cb) {
     Pfs0Entry entries[64];
@@ -277,7 +269,7 @@ static bool write_image(VfsFile *old, const Exefs *x, const uint8_t *new_main, s
         }
     }
     memset(buf, 0, CHUNK);
-    while (ok && at < x->file_size) {  // the rest is zeros, as in the image it replaces
+    while (ok && at < x->file_size) {
         size_t n = x->file_size - at > CHUNK ? CHUNK : (size_t)(x->file_size - at);
         ok = vfs_write(f, at, buf, n) == 0;
         sha256_update(&ctx, buf, n);
@@ -332,7 +324,7 @@ bool compat_run(const char *exefs_path, const char *game_dir, uint64_t program_i
         stop(out, game_dir, NULL, err, errn, "The game's exefs.nsp could not be read.");
         goto done;
     }
-    {  // what was recorded for this very image, if anything
+    {
         char path[300];
         ini_path(game_dir, path, sizeof(path));
         char *ini = read_text(VFS_SD, path, 4096);
@@ -396,7 +388,6 @@ bool compat_run(const char *exefs_path, const char *game_dir, uint64_t program_i
     app_log("Nintendo patches: program %016llx, %d-bit, patcher %s, routine 0x%x: %d instruction(s) to change",
             (unsigned long long)program_id, report.width, report.version, report.routine, out->changes);
     if (!report.change_count) {
-        // Nothing left to do: either the game needs nothing, or this image already has the patches.
         bool was_applied = !strcmp(old_state, "applied") && !strcmp(old_key, key);
         out->state = was_applied ? COMPAT_ST_APPLIED : COMPAT_ST_NONE;
         if (was_applied) {
@@ -438,11 +429,9 @@ bool compat_run(const char *exefs_path, const char *game_dir, uint64_t program_i
         }
         vfs_close(f);
         f = NULL;
-        // Swap: the image without the patches is kept once; a later patched image replaces the last one.
         mkdirs(VFS_SD, game_dir);
         bool moved = out->have_original ? vfs_delete(VFS_SD, exefs_path) == 0 : vfs_rename(VFS_SD, exefs_path, kept) == 0;
         if (!moved || vfs_rename(VFS_SD, part, exefs_path) != 0) {
-            // Put things back as they were, as far as possible.
             bool dir = false;
             if (vfs_stat(VFS_SD, exefs_path, &dir, NULL) != 0 && !out->have_original) vfs_rename(VFS_SD, kept, exefs_path);
             stop(out, game_dir, key, err, errn, "The patched game could not be moved into place.");

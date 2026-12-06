@@ -1,6 +1,4 @@
 #!/bin/bash
-# Builds plugin/seedswap-sig.nso in the ounce-devkit image (see ../README.md), with libkaihen from kaiHEN
-# 20261201.1. Run in seedswap/:   bash plugin/build.sh
 set -e
 URL=https://github.com/ouncebrew/kaihen/releases/download/20261201.1/libkaihen-20261201.1-1-any.pkg.tar.zst
 SUM=6daf0e3d1930119f7e5d72a5de664e0fdee90d5267bc9feebcc47f8e41147552

@@ -34,7 +34,6 @@ static inline void blend(uint32_t *d, Color c, unsigned a) {
 
 static inline bool in_clip_y(int y) { return y >= g_clip.y && y < g_clip.y + g_clip.h; }
 
-// coverage-scaled pixel
 static inline void plot(int x, int y, Color c, float cov) {
     if (cov <= 0.f || x < g_clip.x || x >= g_clip.x + g_clip.w || !in_clip_y(y)) return;
     if (cov > 1.f) cov = 1.f;
@@ -119,7 +118,6 @@ void gfx_round_outline(Rect r, int rad, int t, Color c) {
     }
 }
 
-// the colour at turn t (0..1) of evenly spaced stops that wrap around
 static Color conic_at(const Color *st, int n, float t) {
     float p = (t - floorf(t)) * (float)n;
     int i = (int)p % n, j = (i + 1) % n;
@@ -154,7 +152,7 @@ void gfx_round_outline_conic(Rect r, int rad, int t, const Color *stops, int n) 
             }
             if (cov <= 0.f) continue;
             float nx = ((float)i + 0.5f - cx) / cx;
-            float turn = (atan2f(-ny, nx) + 3.14159265f) / 6.2831853f;   // 0 at the left, then up and around
+            float turn = (atan2f(-ny, nx) + 3.14159265f) / 6.2831853f;
             plot(r.x + i, y, conic_at(stops, n, 1.f - turn), cov);
         }
     }
@@ -187,7 +185,6 @@ void gfx_image(const Image *img, Rect dst, int rad, uint8_t alpha) {
     }
 }
 
-// ---- text
 static const char *utf8_next(const char *s, uint32_t *cp) {
     const unsigned char *u = (const unsigned char *)s;
     if (u[0] < 0x80) { *cp = u[0]; return s + 1; }
@@ -304,7 +301,6 @@ int gfx_text_wrap(int font, int x, int y, int max_w, int max_lines, Color c, con
     return lines * lh;
 }
 
-// ---- images
 bool img_decode_jpeg(const void *data, int size, Image *out) {
     int w = 0, h = 0, n = 0;
     unsigned char *px = stbi_load_from_memory(data, size, &w, &h, &n, 4);

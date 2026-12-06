@@ -37,7 +37,8 @@ uint64_t nsp_base_id(uint64_t tid) {
     unsigned low = (unsigned)(tid & 0xfff);
     if (low == 0) return tid;
     if (low == 0x800) return tid & ~0xfffULL;
-    return (tid & ~0xfffULL) - 0x1000;  // DLC: base + 0x1000 + index
+    if (tid >> 56 == 0x04 && low < 0x10 && !(tid & 0x1000)) return tid;
+    return (tid & ~0xfffULL) - 0x1000;
 }
 
 const char *nsp_kind_name(int kind) {
@@ -69,7 +70,6 @@ void nsp_name_from_file(const char *file, char *out, size_t outn) {
     if (nsp_name_is_id(out)) out[0] = 0;
 }
 
-// "Super Mario Odyssey [0100000000010000][v0].nsp" -> name, title id, version
 static void parse_file_name(NspInfo *n) {
     const char *f = n->file;
     nsp_name_from_file(f, n->name, sizeof(n->name));
@@ -102,9 +102,8 @@ static void scan_dir(const char *dir, NspInfo *out, int max, int *count) {
         snprintf(n.path, sizeof(n.path), "%s/%s", strcmp(dir, "/") ? dir : "", e[i].name);
         n.size = e[i].size;
         parse_file_name(&n);
-        if (!strcmp(n.container, ".nup")) nsp_inspect(&n);   // its table says whether it is a game or DLC
+        if (!strcmp(n.container, ".nup")) nsp_inspect(&n);
         int at = *count < max ? (*count)++ : -1;
-        // full: a game or an update takes a DLC dump's place, so a game is never hidden behind its DLC
         for (int j = max - 1; at < 0 && n.kind != NSP_DLC && j >= 0; j--)
             if (out[j].kind == NSP_DLC) at = j;
         if (at >= 0) out[at] = n;
@@ -112,7 +111,6 @@ static void scan_dir(const char *dir, NspInfo *out, int max, int *count) {
     free(e);
 }
 
-// games and updates by name, then DLC by name: a game with many DLC dumps doesn't push the others away
 static int cmp_nsp(const void *a, const void *b) {
     const NspInfo *x = a, *y = b;
     int c = (x->kind == NSP_DLC) - (y->kind == NSP_DLC);
@@ -142,9 +140,6 @@ bool nsp_inspect(NspInfo *n) {
     size_t got = 0;
     bool ok = vfs_read(f, 0, h, sizeof(h), &got) == 0 && got == sizeof(h) && !memcmp(h, "PFS0", 4);
     if (!ok && got == sizeof(h) && !memcmp(h, "NUP\x01", 4)) {
-        // a .nup: the game's files; its titles (the base game, an update, add-on content) at the start of its
-        // table (nup.h). The table says what it is, not the file name: a Switch 2 Edition upgrade pack's file
-        // carries the game's ID.
         uint32_t titles = rd32(h + 0x80 + 4);
         if (memcmp(h + 0x80, "TOC\x01", 4) || !titles || titles > 8) {
             vfs_close(f);
@@ -156,13 +151,15 @@ bool nsp_inspect(NspInfo *n) {
         for (uint32_t i = 0; i < titles; i++) {
             const uint8_t *r = h + 0x80 + 0x30 + 0x40 * i;
             uint64_t tid = rd64(r), rec_at = rd64(r + 32);
-            uint32_t what = r[24], rec_size = rd32(r + 40);   // 0 the game, 1 an update, 2 add-on content
-            // a file name without the game's name: the name in the dump's records
+            uint32_t what = r[24], rec_size = rd32(r + 40);
             uint8_t *rec = !n->name[0] && rec_size >= 8 && rec_size <= 8u * 1024 * 1024 ? malloc(rec_size) : NULL;
             if (rec && vfs_read(f, rec_at, rec, rec_size, &got) == 0 && got == rec_size)
                 nup_record_name(rec, rec_size, n->name, sizeof(n->name));
             free(rec);
-            if (what == 0 && (kind_of(tid) == NSP_BASE || ((tid >> 56) == 0x04 && (tid & 0xfff) < 0x10)) && !base) base = tid;
+            if (what == 0 && (kind_of(tid) == NSP_BASE || nsp_base_id(tid) == tid) &&
+                (!base || (base >> 56 == 0x01 && tid >> 56 == 0x04 && (tid & 0xfff) &&
+                           !((base ^ tid) & 0x00fffffffffff000ull))))
+                base = tid;
             if (what == 1 && !(tid & 0x7ff) && rd32(r + 12) != NUP_NONE && (rd32(r + 20) > newest || !upd)) {
                 newest = rd32(r + 20);
                 upd = tid;
@@ -173,9 +170,9 @@ bool nsp_inspect(NspInfo *n) {
             }
         }
         vfs_close(f);
-        if (!base && upd) base = upd & ~0xfffull;   // a standalone update is the game, including when bundled with DLC
+        if (!base && upd) base = upd & ~0xfffull;
         if (base) n->title_id = base;
-        if (!base && addon) {   // DLC
+        if (!base && addon) {
             n->title_id = addon;
             n->version[0] = 0;
             if (addon_version) snprintf(n->version, sizeof(n->version), "v%u", addon_version);
@@ -187,8 +184,6 @@ bool nsp_inspect(NspInfo *n) {
         return true;
     }
     if (!ok && got == sizeof(h)) {
-        // a cartridge image: its header at 0x100 (or after a 0x1000-byte key area); the contents are read
-        // with the keys when it is converted
         bool xci = !memcmp(h + 0x100, "HEAD", 4) ||
                    (vfs_read(f, 0x1000, h, sizeof(h), &got) == 0 && got == sizeof(h) && !memcmp(h + 0x100, "HEAD", 4));
         vfs_close(f);
@@ -230,7 +225,6 @@ bool nsp_inspect(NspInfo *n) {
         if (ends_with(nm, ".tik")) {
             n->ticket = true;
             uint64_t tid;
-            // a dump can hold several titles (a game with its update): the game says what the dump is
             if (strlen(nm) >= 36 && parse_hex16(nm, &tid)) {
                 if (!best || kind_of(tid) < kind_of(best)) best = tid;
                 has_base |= kind_of(tid) == NSP_BASE;
@@ -240,8 +234,6 @@ bool nsp_inspect(NspInfo *n) {
     }
     free(buf);
     if (best) n->title_id = best;
-    // Only what is encrypted with a title key has a ticket, so a game with its update in one dump may
-    // show the update's ticket alone; two content lists and a file name that names the game say more.
     if (has_update && !has_base && n->cnmts >= 2 && kind_of(name_tid) == NSP_BASE && nsp_base_id(best) == name_tid) {
         n->title_id = name_tid;
         has_base = true;
