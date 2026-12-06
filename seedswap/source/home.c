@@ -1239,8 +1239,8 @@ static int control_fix(Nca *n, uint8_t h[0xc00], Deltas *ds, char *name) {
     bool ok = old && cur;
     if (ok) {
         memcpy(old, img + start, (size_t)(end - start));
-        memcpy(cur, old, (size_t)(end - start));
-        nacp_apply(cur + (at - start), what);
+        nacp_apply(img + at, what);
+        memcpy(cur, img + start, (size_t)(end - start));
     }
     free(img);
     uint8_t *fs = h + 0x400 + 0x200 * s.index;
