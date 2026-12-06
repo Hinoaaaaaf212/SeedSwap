@@ -101,6 +101,7 @@ static struct {
     bool home_ours;
     char home_stub[96];
     char home_nup[320];
+    bool home_nup_has_nacp;
     int hs_nsp, hs_sel;
     bool hs_icon_only;
     uint64_t hs_id;
@@ -896,6 +897,7 @@ static bool home_plan(HomeWhere w, HomeTarget *t) {
     memset(t, 0, sizeof(*t));
     t->where = w;
     t->store_languages = U.hs_store_languages;
+    t->keep_save_sizes = nup && U.home_nup_has_nacp;
     if (w == HOME_NAND) {
         t->files = nup ? HOME_FILES_LIBRARY : HOME_FILES_DUMP;
         return false;
@@ -2653,7 +2655,8 @@ static void home_offer_go(void) {
             .publisher = U.hs_publisher, .icon = U.hs_icon, .icon_size = U.hs_icon_n,
             .lookup_id = U.hs_id, .store_languages = U.hs_store_languages,
         };
-        if (!nupkg_build(n->path, &style, U.home_stub, sizeof(U.home_stub), home_progress, err, sizeof(err))) {
+        if (!nupkg_build(n->path, &style, U.home_stub, sizeof(U.home_stub), &U.home_nup_has_nacp,
+                         home_progress, err, sizeof(err))) {
             message(C_BAD, "Can't add to HOME", "%s", err);
             return;
         }

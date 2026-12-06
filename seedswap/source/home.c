@@ -909,6 +909,7 @@ bool home_move_full(uint64_t app, HomeWhere to, const char *exefs, const char *r
     memset(&target, 0, sizeof(target));
     target.where = to;
     target.files = HOME_FILES_LIBRARY;
+    target.keep_save_sizes = true;
     target.exefs = exefs;
     target.romfs = romfs;
     HomeInstall res;
@@ -1036,7 +1037,6 @@ static int fix_header(const Nca *n, uint8_t h[0xc00], char *err, size_t errn) {
 }
 
 #define MAX_DELTAS 16
-#define NACP_VIDEO_CAPTURE 0x3035
 #define NACP_SAVE_USER 0x3080
 #define NACP_SAVE_DEVICE 0x3090
 #define NACP_BCAT_SIZE 0x30a0
@@ -1163,7 +1163,7 @@ static uint8_t *tree_data(Nca *n, const Tree *t) {
 
 static uint32_t g_store_languages, g_languages;
 
-static int nacp_what(const uint8_t *nacp, char *name) {
+static int nacp_what(const uint8_t *nacp, bool keep_save_sizes, char *name) {
     static const uint8_t zero[NACP_BCAT_PASS_LEN];
     int what = 0;
     const uint32_t known = (1u << NACP_LANGUAGE_COUNT) - 1, plain = (1u << NACP_PLAIN_TITLES) - 1;
@@ -1172,11 +1172,12 @@ static int nacp_what(const uint8_t *nacp, char *name) {
                   : !(have & known) ? plain : have;
     if (g_languages != have) what |= CONTROL_LANGS;
     if (rd64(nacp + NACP_BCAT_SIZE) || memcmp(nacp + NACP_BCAT_PASS, zero, NACP_BCAT_PASS_LEN)) what |= CONTROL_NO_BCAT;
-    if (!rd64(nacp + NACP_SAVE_USER) && !rd64(nacp + NACP_SAVE_USER + 8) && !rd64(nacp + NACP_SAVE_DEVICE) &&
-        !rd64(nacp + NACP_SAVE_USER_MAX) && !rd64(nacp + NACP_CACHE_SIZE))
-        what |= CONTROL_SAVE;
+    bool no_common_sizes = !rd64(nacp + NACP_SAVE_USER) && !rd64(nacp + NACP_SAVE_USER + 8) &&
+                           !rd64(nacp + NACP_SAVE_DEVICE) && !rd64(nacp + NACP_SAVE_USER_MAX) &&
+                           !rd64(nacp + NACP_CACHE_SIZE);
+    if (!keep_save_sizes && no_common_sizes && !pkg_nacp_has_storage(nacp)) what |= CONTROL_SAVE;
     bool named = pkg_name_made_up(nacp);
-    if ((what & CONTROL_SAVE || named) && !nacp[NACP_VIDEO_CAPTURE]) what |= CONTROL_CLIPS;
+    if ((no_common_sizes || named) && !nacp[NACP_VIDEO_CAPTURE]) what |= CONTROL_CLIPS;
     if (named) {
         for (int i = 0; i < 16; i++) {
             char words[0x200];
@@ -1214,7 +1215,7 @@ static void nacp_apply(uint8_t *c, int what) {
     }
 }
 
-static int control_fix(Nca *n, uint8_t h[0xc00], Deltas *ds, char *name) {
+static int control_fix(Nca *n, uint8_t h[0xc00], Deltas *ds, bool keep_save_sizes, char *name) {
     Tree t;
     if (!tree_open(n, &t)) return 0;
     NcaSection s = t.s;
@@ -1224,7 +1225,7 @@ static int control_fix(Nca *n, uint8_t h[0xc00], Deltas *ds, char *name) {
     if (!img) return 0;
     size_t nacp_len = 0;
     const uint8_t *nacp = pkg_romfs_file(img, (size_t)size[data], "control.nacp", &nacp_len);
-    int what = nacp && nacp_len >= 0x4000 ? nacp_what(nacp, name) : 0;
+    int what = nacp && nacp_len >= 0x4000 ? nacp_what(nacp, keep_save_sizes, name) : 0;
     if (!what) {
         free(img);
         return 0;
@@ -1298,8 +1299,8 @@ static int control_fix(Nca *n, uint8_t h[0xc00], Deltas *ds, char *name) {
 
 #define CONTROL_FILES 32
 
-static uint8_t *control_icon(Nca *n, const uint8_t *icon, size_t icon_n, size_t *size, int *what, char *name, char *why,
-                             size_t whyn) {
+static uint8_t *control_icon(Nca *n, const uint8_t *icon, size_t icon_n, bool keep_save_sizes, size_t *size, int *what,
+                             char *name, char *why, size_t whyn) {
     *what = 0;
     Tree t;
     if (!tree_open(n, &t)) {
@@ -1335,7 +1336,7 @@ static uint8_t *control_icon(Nca *n, const uint8_t *icon, size_t icon_n, size_t 
         if (!strcmp(fn, "control.nacp") && !nacp) {
             if (len < 0x4000 || !(nacp = malloc(len))) goto done;
             memcpy(nacp, data, len);
-            *what = nacp_what(nacp, name);
+            *what = nacp_what(nacp, keep_save_sizes, name);
             nacp_apply(nacp, *what);
             data = nacp;
         } else if (nlen > 9 && !strncmp(fn, "icon_", 5) && !strcmp(fn + nlen - 4, ".dat")) {
@@ -1359,7 +1360,7 @@ done:
 }
 
 static void control_keep(Nca *n, const uint8_t h[0xc00], const uint8_t header_key[32], uint64_t app,
-                         const uint8_t id[16]) {
+                         const uint8_t id[16], bool keep_save_sizes) {
     char dir[SS_PATH_MAX + 32], path[SS_PATH_MAX + 80];
     kept_dir(app, dir, sizeof(dir));
     kept_path(app, id, path, sizeof(path));
@@ -1370,7 +1371,7 @@ static void control_keep(Nca *n, const uint8_t h[0xc00], const uint8_t header_ke
         Deltas ds = {0};
         char name[0x200] = "";
         memcpy(hh, h, sizeof(hh));
-        control_fix(n, hh, &ds, name);
+        control_fix(n, hh, &ds, keep_save_sizes, name);
         deltas_apply(&ds, 0, b, (size_t)n->size);
         deltas_free(&ds);
         aes128_xts_encrypt(header_key, 0, hh, b, sizeof(hh));
@@ -2195,10 +2196,11 @@ static bool install_item(Job *j, int index, ProgressFn cb, int64_t *done, bool *
     if (h[0x205] == NCA_CONTROL && j->icon) {
         char why[160];
         if (!it->pkg->have_header_key) snprintf(why, sizeof(why), "prod.keys is needed for a new icon");
-        else built = control_icon(&n, j->icon, j->icon_n, &built_n, &control, made_up_name, why, sizeof(why));
+        else built = control_icon(&n, j->icon, j->icon_n, j->t.keep_save_sizes, &built_n, &control, made_up_name,
+                                  why, sizeof(why));
         if (built) {
             app_log("HOME: %s: control data made again with the chosen icon (%zu bytes)", n.e->name, j->icon_n);
-            control_keep(&n, h, it->pkg->header_key, j->info.app_id, it->id);
+            control_keep(&n, h, it->pkg->header_key, j->info.app_id, it->id, j->t.keep_save_sizes);
             memcpy(h, built, sizeof(h));
             j->icon_used = true;
         } else {
@@ -2206,7 +2208,7 @@ static bool install_item(Job *j, int index, ProgressFn cb, int64_t *done, bool *
             j->icon_kept = true;
         }
     }
-    if (h[0x205] == NCA_CONTROL && !built) control = control_fix(&n, h, &ds, made_up_name);
+    if (h[0x205] == NCA_CONTROL && !built) control = control_fix(&n, h, &ds, j->t.keep_save_sizes, made_up_name);
     if (control || built) changed = 1;
     if (control & CONTROL_NO_BCAT) app_log("HOME: %s: control data says the game has no BCAT", n.e->name);
     if (control & CONTROL_LANGS) app_log("HOME: %s: control data lists the languages %#x", n.e->name, g_languages);
@@ -2801,7 +2803,7 @@ static int control_set(uint64_t app, const uint8_t id[16], const char *keys, con
     } else {
         int what = 0;
         char made_up[0x200] = "", why[160];
-        if (!(data = control_icon(&n, icon, icon_n, &dn, &what, made_up, why, sizeof(why)))) {
+        if (!(data = control_icon(&n, icon, icon_n, true, &dn, &what, made_up, why, sizeof(why)))) {
             snprintf(err, errn, "The icon can't be put in: %s.", why);
             goto done;
         }

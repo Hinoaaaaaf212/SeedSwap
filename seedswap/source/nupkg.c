@@ -459,7 +459,7 @@ static void fill_localized(const NupControl *m, int i, bool primary, PkgNacpTitl
 }
 
 static uint8_t *make_control(const Nup *n, char name[0x200], const NupHomeStyle *style, uint64_t id,
-                             char version[32], size_t *size, char *err, size_t errn) {
+                             char version[32], bool *has_nacp, size_t *size, char *err, size_t errn) {
     NupField icon = {style->icon, style->icon && style->icon_size <= UINT32_MAX ? (uint32_t)style->icon_size : 0};
     const NupTitle *newest = nup_newest(n), *game = nup_base(n);
     const NupTitle *order[] = {newest, newest == game ? NULL : game};
@@ -540,6 +540,12 @@ static uint8_t *make_control(const Nup *n, char name[0x200], const NupHomeStyle 
         files[count++] = (StagePfsFile){icon_names[i], chosen.data, chosen.size};
     }
     if (!write_titles(nacp, titles, packed)) goto done;
+    const uint8_t *source = meta[0].nacp.data ? meta[0].nacp.data : meta[1].nacp.data;
+    *has_nacp = source != NULL;
+    if (source) {
+        pkg_nacp_copy_storage(nacp, source);
+        nacp[NACP_VIDEO_CAPTURE] = 2;
+    }
     make_nacp(nacp, languages, id, version);
     img = nupkg_small_romfs(files, count, size);
 done:
@@ -567,7 +573,7 @@ static bool file_sink(void *ctx, const void *data, size_t n) {
 }
 
 bool nupkg_build(const char *nup_path, const NupHomeStyle *style, char *out_path, size_t outn,
-                 ProgressFn cb, char *err, size_t errn) {
+                 bool *has_nacp, ProgressFn cb, char *err, size_t errn) {
     StubNca nca[3];
     memset(nca, 0, sizeof(nca));
     StageExefs x;
@@ -578,6 +584,7 @@ bool nupkg_build(const char *nup_path, const NupHomeStyle *style, char *out_path
     bool ok = false;
     Nup *n = NULL;
     out_path[0] = 0;
+    *has_nacp = false;
     if (cb) cb(-1.0f, "Reading the game's code");
     VfsFile *in = vfs_open(VFS_SD, nup_path, false), *out = NULL;
     if (!in) {
@@ -609,7 +616,7 @@ bool nupkg_build(const char *nup_path, const NupHomeStyle *style, char *out_path
         goto done;
     nca_finish(&nca[0], NCA_PROGRAM, id);
 
-    control = make_control(n, name, style, id, display_version, &control_size, err, errn);
+    control = make_control(n, name, style, id, display_version, has_nacp, &control_size, err, errn);
     if (!control || !ivfc_section(&nca[1], control, control_size)) goto done;
     nca_finish(&nca[1], NCA_CONTROL, id);
 
@@ -668,7 +675,10 @@ bool nupkg_build(const char *nup_path, const NupHomeStyle *style, char *out_path
 done:
     if (out) vfs_close(out);
     if (!ok && out_path[0] && vfs_stat(VFS_SD, out_path, NULL, NULL) == 0) vfs_delete(VFS_SD, out_path);
-    if (!ok) out_path[0] = 0;
+    if (!ok) {
+        out_path[0] = 0;
+        *has_nacp = false;
+    }
     stage_exefs_free(&x);
     for (int i = 0; i < 3; i++) nca_free(&nca[i]);
     free(code);
