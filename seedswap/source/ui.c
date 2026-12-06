@@ -2524,6 +2524,10 @@ static void home_style_download(void) {
     if (get_name) {
         progress_cb(0.0f, "The name, from switchbrew.org");
         got_name = titleinfo_fetch_name(U.hs_id, name, sizeof(name), https_progress, "The name", nerr, sizeof(nerr));
+        if (!got_name && (U.hs_id >> 56) == 0x04) {
+            uint64_t s1 = (U.hs_id & 0x00fffffffffff000ull) | 0x0100000000000000ull;
+            got_name = titleinfo_fetch_name(s1, name, sizeof(name), https_progress, "The name", nerr, sizeof(nerr));
+        }
     }
     progress_cb(get_name ? 0.5f : 0.0f, only ? "The icon, from Nintendo's US store page"
                                          : "The icon and languages, from Nintendo's US store page");
@@ -2532,6 +2536,11 @@ static void home_style_download(void) {
     uint32_t languages = 0;
     bool got_icon = titleinfo_fetch_icon(U.hs_id, &jpeg, &jn, publisher, sizeof(publisher), only ? NULL : &languages,
                                         https_progress, "The icon", ierr, sizeof(ierr));
+    if (!got_icon && (U.hs_id >> 56) == 0x04) {
+        uint64_t s1 = (U.hs_id & 0x00fffffffffff000ull) | 0x0100000000000000ull;
+        got_icon = titleinfo_fetch_icon(s1, &jpeg, &jn, publisher, sizeof(publisher), only ? NULL : &languages,
+                                        https_progress, "The icon", ierr, sizeof(ierr));
+    }
     if (languages) U.hs_store_languages = languages;
     if (got_name) snprintf(U.hs_name, sizeof(U.hs_name), "%s", name);
     if (publisher[0]) snprintf(U.hs_publisher, sizeof(U.hs_publisher), "%s", publisher);

@@ -162,7 +162,7 @@ bool nsp_inspect(NspInfo *n) {
             if (rec && vfs_read(f, rec_at, rec, rec_size, &got) == 0 && got == rec_size)
                 nup_record_name(rec, rec_size, n->name, sizeof(n->name));
             free(rec);
-            if (what == 0 && kind_of(tid) == NSP_BASE && !base) base = tid;
+            if (what == 0 && (kind_of(tid) == NSP_BASE || ((tid >> 56) == 0x04 && (tid & 0xfff) < 0x10)) && !base) base = tid;
             if (what == 1 && !(tid & 0x7ff) && rd32(r + 12) != NUP_NONE && (rd32(r + 20) > newest || !upd)) {
                 newest = rd32(r + 20);
                 upd = tid;
@@ -182,7 +182,7 @@ bool nsp_inspect(NspInfo *n) {
         }
         n->with_update = newest != 0;
         if (!n->version[0] && newest) snprintf(n->version, sizeof(n->version), "v%u", newest);
-        n->kind = n->title_id ? kind_of(n->title_id) : NSP_BASE;
+        n->kind = base ? NSP_BASE : n->title_id ? kind_of(n->title_id) : NSP_BASE;
         n->ok = true;
         return true;
     }

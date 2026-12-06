@@ -366,17 +366,24 @@ static bool job_open(const char *base_path, const char *update_path, const char 
             uint64_t room = 0;
             char why[300];
             bool opened = nca_open(it->pkg, it->entry, &n, e2, sizeof(e2));
+            bool sig_blank = false;
+            if (opened && it->plain) {
+                sig_blank = true;
+                for (int k = 0; k < 0x100; k++)
+                    if (n.header[0x100 + k]) { sig_blank = false; break; }
+            }
             bool read = opened && exefs_npdm(&n, &npdm, &nn, &room);
             if (opened) nca_close(&n);
             bool s2 = (it->program_id >> 56) == 0x04;
             if (read && npdm_acid_key_bits(npdm, nn) == 3072) s2 = true;
-            if (!read && s2) {
+            bool need_donor = s2 || (it->plain && sig_blank);
+            if (!read && need_donor) {
                 free(npdm);
                 snprintf(err, errn, "The game's main.npdm can't be read.");
                 job_close(j);
                 return false;
             }
-            if (s2) {
+            if (need_donor) {
                 it->donor_sig = true;
                 if (!j->donor.npdm) {
                     bool found = find_donor(npdm, nn, room, &j->donor, why, sizeof(why));
@@ -1520,13 +1527,15 @@ static bool find_donor(const uint8_t *game, size_t gn, uint64_t room, Donor *d, 
         snprintf(why, whyn, "The game's main.npdm is damaged.");
         return false;
     }
+    uint32_t gbits = npdm_acid_key_bits(game, gn);
+    bool want_s2 = gbits == 3072 || (npdm_program(game, gn) >> 56) == 0x04;
     if (vfs_list(VFS_SD, HOSTS_DIR, &ents, &count) != 0) count = 0;
     uint64_t aci_size = rd32(game + 0x74);
     for (int k = 0; k < 2 * count && !d->npdm; k++) {
         int i = k % count;
         bool same = k < count;
         uint64_t id;
-        if (!ents[i].is_dir || !hex_id(ents[i].name, &id) || (id >> 56) != 0x04) continue;
+        if (!ents[i].is_dir || !hex_id(ents[i].name, &id) || (want_s2 && (id >> 56) != 0x04)) continue;
         char p[160], w[200] = "", ry[240] = "";
         uint8_t *npdm = NULL, *info = NULL;
         size_t n = 0, in = 0;
@@ -1537,8 +1546,8 @@ static bool find_donor(const uint8_t *game, size_t gn, uint64_t room, Donor *d, 
         ok = ok && read_blob(VFS_SD, p, 0x1000, (void **)&info, &in) && in == 0x1a4;
         if (ok && same) seen++;
         if (!ok) snprintf(ry, sizeof(ry), "its main.npdm or codeinfo.bin could not be read");
-        else if (npdm_acid_key_bits(npdm, n) != 3072)
-            snprintf(ry, sizeof(ry), "its ACID key is not RSA-3072 (%u bits)", npdm_acid_key_bits(npdm, n));
+        else if (npdm_acid_key_bits(npdm, n) != gbits)
+            snprintf(ry, sizeof(ry), "its ACID key is not RSA-%u (%u bits)", gbits, npdm_acid_key_bits(npdm, n));
         else if (!npdm_host_ok(npdm, n, id, info, in, w, sizeof(w))) snprintf(ry, sizeof(ry), "%s", w);
         else if (!acid_range(npdm, n, &off, &size) || off != goff)
             snprintf(ry, sizeof(ry), "its ACID sits at 0x%x (size %u), the game's at 0x%x (size %u)", off, size, goff, gsize);
@@ -1723,17 +1732,25 @@ static int donor_npdm(Nca *n, uint8_t h[0xc00], Deltas *ds, const Donor *d, char
             snprintf(err, errn, "%s", layout);
             goto done;
         }
-        uint8_t *aci_buf = malloc(daci_size ? (size_t)daci_size : 1);
-        uint8_t *aci_packed = malloc(daci_size ? (size_t)daci_size : 1);
+        PolicyLine pol[12];
+        int np = stage_policy(old, (size_t)size, d->npdm, d->n, 0, d->name, pol, 12);
+        bool keep_own = true;
+        for (int j2 = 0; j2 < np; j2++)
+            if (pol[j2].level == POLICY_BLOCKER || pol[j2].level == POLICY_WARNING) keep_own = false;
+        const uint8_t *src_aci = keep_own ? old + aci : d->npdm + daci;
+        uint32_t src_aci_size = keep_own ? aci_size : daci_size;
+        uint8_t *aci_buf = malloc(src_aci_size ? (size_t)src_aci_size : 1);
+        uint8_t *aci_packed = malloc(src_aci_size ? (size_t)src_aci_size : 1);
         if (!aci_buf || !aci_packed) {
             free(aci_buf);
             free(aci_packed);
             snprintf(err, errn, "Not enough memory.");
             goto done;
         }
-        memcpy(aci_buf, d->npdm + daci, daci_size);
-        wr64(aci_buf + 0x10, rd64(h + 0x210) ? rd64(h + 0x210) : rd64(old + aci + 0x10));
-        uint32_t aci_new = aci_pack(aci_buf, daci_size, aci_packed, daci_size);
+        memcpy(aci_buf, src_aci, src_aci_size);
+        if (!keep_own)
+            wr64(aci_buf + 0x10, rd64(h + 0x210) ? rd64(h + 0x210) : rd64(old + aci + 0x10));
+        uint32_t aci_new = aci_pack(aci_buf, src_aci_size, aci_packed, src_aci_size);
         free(aci_buf);
         if (!aci_new) {
             free(aci_packed);
@@ -2094,6 +2111,8 @@ static bool program_rebuild(Job *j, int index, Nca *n, uint8_t h[0xc00], const D
     err[0] = 0;
     if (!(dump = code_pfs(n, ds, &dump_n, err, errn)) || !(code = new_code(j, dump, dump_n, &code_n, err, errn)))
         goto out;
+    free(dump);
+    dump = NULL;
     if (!nupkg_pfs_head(code, code_n, fs, &head, &head_n, &code_sec)) {
         snprintf(err, errn, "Not enough memory.");
         goto out;
@@ -2148,6 +2167,10 @@ static bool program_rebuild(Job *j, int index, Nca *n, uint8_t h[0xc00], const D
     size_t pad = (size_t)(code_sec - head_n - code_n);
     ok = wb_write(w, code_at, head, head_n) && wb_write(w, code_at + head_n, code, code_n) &&
          (!pad || wb_write(w, code_at + head_n + code_n, zero, pad));
+    free(code);
+    code = NULL;
+    free(head);
+    head = NULL;
     // the files, block by block hashed into level 4 (the last block padded with zeros)
     for (uint64_t pos = 0; ok && pos < romfs;) {
         size_t k = romfs - pos < CHUNK ? (size_t)(romfs - pos) : CHUNK, got = 0;
