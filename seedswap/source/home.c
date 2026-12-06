@@ -2660,6 +2660,31 @@ bool home_install(const char *base_path, const char *update_path, const char *ke
     j->info.complete = true;
     j->info.icon = !icon ? 0 : j->icon_used && !j->icon_kept ? 1 : -1;
     if (out) *out = j->info;
+    // Direct HOME installs of Switch 2 titles get standin.nso as exefs/subsdk9 when present on SD
+    // so services outside the donor's signed ACID (2021-0008) work cleanly.
+    if ((app >> 56) == 0x04) {
+        char ssrc[160], edir[128], sdst[160];
+        snprintf(ssrc, sizeof(ssrc), "%s/system/standin.nso", SS_ROOT);
+        void *sbuf = NULL;
+        size_t slen = 0;
+        if (!read_blob(VFS_SD, ssrc, 512 * 1024, &sbuf, &slen))
+            read_blob(VFS_SD, "/nx2-flow/standin.nso", 512 * 1024, &sbuf, &slen);
+        if (sbuf && slen) {
+            snprintf(edir, sizeof(edir), "/kaihen/contents/%016llx/exefs", (unsigned long long)app);
+            snprintf(sdst, sizeof(sdst), "%s/subsdk9", edir);
+            mkdirs(VFS_SD, edir);
+            if (vfs_stat(VFS_SD, sdst, NULL, NULL) == 0) vfs_delete(VFS_SD, sdst);
+            if (vfs_create(VFS_SD, sdst, (int64_t)slen) == 0) {
+                VfsFile *sf = vfs_open(VFS_SD, sdst, true);
+                if (sf) {
+                    if (vfs_write(sf, 0, sbuf, slen) == 0 && vfs_flush(sf) == 0)
+                        app_log("HOME: %016llx: standin.nso -> exefs/subsdk9 (%zu bytes)", (unsigned long long)app, slen);
+                    vfs_close(sf);
+                }
+            }
+            free(sbuf);
+        }
+    }
     app_log("HOME: installed %016llx", (unsigned long long)app);
     ok = true;
 close:
