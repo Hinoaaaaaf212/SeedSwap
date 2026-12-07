@@ -1085,12 +1085,15 @@ static int fix_header(const Nca *n, uint8_t h[0xc00], char *err, size_t errn) {
 #define MADE_UP_SAVE (256ull << 20)
 #define MADE_UP_JOURNAL (128ull << 20)
 #define MADE_UP_TEMP (128ull << 20)
+#define MADE_UP_CACHE (64ull << 20)
+#define MADE_UP_CACHE_JOURNAL (16ull << 20)
 #define CONTROL_NO_BCAT 1
 #define CONTROL_SAVE 2
 #define CONTROL_NAME 4
 #define CONTROL_CLIPS 8
 #define CONTROL_LANGS 16
 #define CONTROL_ACD 32
+#define CONTROL_CACHE 64
 #define NACP_LANGS 0x302c
 
 typedef struct {
@@ -1212,7 +1215,10 @@ static int nacp_what(const uint8_t *nacp, char *name) {
     if (rd64(nacp + NACP_BCAT_SIZE) || memcmp(nacp + NACP_BCAT_PASS, zero, NACP_BCAT_PASS_LEN)) what |= CONTROL_NO_BCAT;
     if (!rd64(nacp + NACP_SAVE_USER) && !rd64(nacp + NACP_SAVE_USER + 8) && !rd64(nacp + NACP_SAVE_DEVICE) &&
         !rd64(nacp + NACP_SAVE_USER_MAX) && !rd64(nacp + NACP_CACHE_SIZE))
-        what |= CONTROL_SAVE;
+        what |= CONTROL_SAVE | CONTROL_CACHE;
+    else if (rd64(nacp + NACP_SAVE_USER) == MADE_UP_SAVE && rd64(nacp + NACP_SAVE_USER + 8) == MADE_UP_JOURNAL &&
+             !rd64(nacp + NACP_CACHE_SIZE))
+        what |= CONTROL_CACHE;
     bool named = nacp[0x3215] == 0 && pkg_name_made_up(nacp);
     if ((what & CONTROL_SAVE || named) && !nacp[NACP_VIDEO_CAPTURE]) what |= CONTROL_CLIPS;
     if (named) {
@@ -1238,6 +1244,13 @@ static void nacp_apply(uint8_t *c, int what) {
         wr64(c + NACP_SAVE_USER, MADE_UP_SAVE);
         wr64(c + NACP_SAVE_USER + 8, MADE_UP_JOURNAL);
         if (!rd64(c + NACP_TEMP_SIZE)) wr64(c + NACP_TEMP_SIZE, MADE_UP_TEMP);
+    }
+    if (what & CONTROL_CACHE) {
+        wr64(c + NACP_CACHE_SIZE, MADE_UP_CACHE);
+        wr64(c + NACP_CACHE_SIZE + 8, MADE_UP_CACHE_JOURNAL);
+        wr64(c + NACP_CACHE_SIZE + 16, MADE_UP_CACHE + MADE_UP_CACHE_JOURNAL);
+        c[NACP_CACHE_SIZE + 24] = 16;
+        c[NACP_CACHE_SIZE + 25] = 0;
     }
     if (what & CONTROL_CLIPS) c[NACP_VIDEO_CAPTURE] = 2;
     if (what & CONTROL_LANGS) wr32(c + NACP_LANGS, g_languages);
@@ -1312,14 +1325,16 @@ static int control_fix(Nca *n, uint8_t h[0xc00], Deltas *ds, char *name) {
     uint64_t lo = UINT64_MAX, hi = 0;
     if (w_root) {
         uint64_t at = (uint64_t)(root_nacp - img);
-        uint64_t rhi = at + (w_root & CONTROL_ACD ? 0x34f0u : w_root & CONTROL_SAVE ? NACP_TEMP_SIZE + 8
+        uint64_t rhi = at + (w_root & CONTROL_ACD ? 0x34f0u
+                             : w_root & (CONTROL_SAVE | CONTROL_CACHE) ? NACP_CACHE_SIZE + 0x1a
                              : NACP_BCAT_PASS + NACP_BCAT_PASS_LEN);
         if (at < lo) lo = at;
         if (rhi > hi) hi = rhi;
     }
     if (w_acd1) {
         uint64_t at = (uint64_t)(acd1_nacp - img);
-        uint64_t ahi = at + (w_acd1 & CONTROL_SAVE ? NACP_TEMP_SIZE + 8 : NACP_BCAT_PASS + NACP_BCAT_PASS_LEN);
+        uint64_t ahi = at + (w_acd1 & (CONTROL_SAVE | CONTROL_CACHE) ? NACP_CACHE_SIZE + 0x1a
+                             : NACP_BCAT_PASS + NACP_BCAT_PASS_LEN);
         if (at < lo) lo = at;
         if (ahi > hi) hi = ahi;
     }
