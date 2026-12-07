@@ -30,14 +30,15 @@ static bool parse_hex16(const char *s, uint64_t *out) {
 static int kind_of(uint64_t tid) {
     if (!tid) return NSP_UNKNOWN;
     unsigned low = (unsigned)(tid & 0xfff);
-    return low == 0 ? NSP_BASE : low == 0x800 ? NSP_UPDATE : NSP_DLC;
+    if ((tid & 0x1000ull) == 0) return low < 0x800 ? NSP_BASE : NSP_UPDATE;
+    return NSP_DLC;
 }
 
 uint64_t nsp_base_id(uint64_t tid) {
     unsigned low = (unsigned)(tid & 0xfff);
     if (low == 0) return tid;
     if (low == 0x800) return tid & ~0xfffULL;
-    if (tid >> 56 == 0x04 && low < 0x10 && !(tid & 0x1000)) return tid;
+    if ((tid & 0x1000ULL) == 0) return tid & ~0xfffULL;
     return (tid & ~0xfffULL) - 0x1000;
 }
 
@@ -139,47 +140,93 @@ bool nsp_inspect(NspInfo *n) {
     uint8_t h[0x400];
     size_t got = 0;
     bool ok = vfs_read(f, 0, h, sizeof(h), &got) == 0 && got == sizeof(h) && !memcmp(h, "PFS0", 4);
-    if (!ok && got == sizeof(h) && !memcmp(h, "NUP\x01", 4)) {
-        uint32_t titles = rd32(h + 0x80 + 4);
-        if (memcmp(h + 0x80, "TOC\x01", 4) || !titles || titles > 8) {
+    if (!ok && got >= 0x80 && !memcmp(h, "NUP\x01", 4)) {
+        uint64_t toc_off = rd64(h + 8);
+        uint8_t toc_hdr[0x30];
+        const uint64_t max_toc_off = (uint64_t)INT64_MAX - 0x30u - 64u * 0x40u;
+        if (toc_off < 0x80 || toc_off > max_toc_off ||
+            (n->size > 0 && toc_off + 0x30u > (uint64_t)n->size) ||
+            vfs_read(f, (int64_t)toc_off, toc_hdr, sizeof(toc_hdr), &got) != 0 ||
+            got != sizeof(toc_hdr) || memcmp(toc_hdr, "TOC\x01", 4)) {
+            vfs_close(f);
+            snprintf(n->err, sizeof(n->err), "a .nup SeedSwap cannot read");
+            return false;
+        }
+        uint32_t titles = rd32(toc_hdr + 4);
+        if (!titles || titles > 64) {
+            vfs_close(f);
+            snprintf(n->err, sizeof(n->err), "a .nup SeedSwap cannot read");
+            return false;
+        }
+        size_t recs_size = 0x40u * (size_t)titles;
+        uint8_t *recs = (n->size <= 0 || toc_off + 0x30u + recs_size <= (uint64_t)n->size) ? malloc(recs_size) : NULL;
+        if (!recs || vfs_read(f, (int64_t)(toc_off + 0x30), recs, recs_size, &got) != 0 || got != recs_size) {
+            free(recs);
             vfs_close(f);
             snprintf(n->err, sizeof(n->err), "a .nup SeedSwap cannot read");
             return false;
         }
         uint32_t newest = 0, addon_version = 0;
-        uint64_t base = 0, addon = 0, upd = 0;
+        uint64_t base_s2 = 0, base0 = 0, base_prog = 0, addon = 0, upd = 0;
+        bool file_named = n->name[0] != 0;
+        int name_rank = 0;
         for (uint32_t i = 0; i < titles; i++) {
-            const uint8_t *r = h + 0x80 + 0x30 + 0x40 * i;
+            const uint8_t *r = recs + 0x40u * (size_t)i;
             uint64_t tid = rd64(r), rec_at = rd64(r + 32);
+            uint32_t exefs_dir = rd32(r + 12);
             uint32_t what = r[24], rec_size = rd32(r + 40);
-            uint8_t *rec = !n->name[0] && rec_size >= 8 && rec_size <= 8u * 1024 * 1024 ? malloc(rec_size) : NULL;
-            if (rec && vfs_read(f, rec_at, rec, rec_size, &got) == 0 && got == rec_size)
-                nup_record_name(rec, rec_size, n->name, sizeof(n->name));
+            bool rec_ok = rec_size >= 8 && rec_size <= 8u * 1024 * 1024 && rec_at <= (uint64_t)INT64_MAX &&
+                          (n->size <= 0 || (rec_at <= (uint64_t)n->size && rec_size <= (uint64_t)n->size - rec_at));
+            bool is_s2 = (tid >> 56) == 0x04;
+            int rank = what == 1 ? (is_s2 ? 5 : 3) : what == 0 ? (is_s2 ? 4 : 2) : 1;
+            uint8_t *rec = !file_named && rank > name_rank && rec_ok ? malloc(rec_size) : NULL;
+            if (rec && vfs_read(f, (int64_t)rec_at, rec, rec_size, &got) == 0 && got == rec_size) {
+                char tmp[sizeof(n->name)] = "";
+                nup_record_name(rec, rec_size, tmp, sizeof(tmp));
+                if (tmp[0]) {
+                    snprintf(n->name, sizeof(n->name), "%s", tmp);
+                    name_rank = rank;
+                }
+            }
             free(rec);
-            if (what == 0 && (kind_of(tid) == NSP_BASE || nsp_base_id(tid) == tid) &&
-                (!base || (base >> 56 == 0x01 && tid >> 56 == 0x04 && (tid & 0xfff) &&
-                           !((base ^ tid) & 0x00fffffffffff000ull))))
-                base = tid;
-            if (what == 1 && !(tid & 0x7ff) && rd32(r + 12) != NUP_NONE && (rd32(r + 20) > newest || !upd)) {
-                newest = rd32(r + 20);
-                upd = tid;
+            if (what == 0) {
+                if ((tid >> 56) == 0x04 && exefs_dir != NUP_NONE && (tid & 0xfff) < 0x800 && !base_s2) base_s2 = tid;
+                else if ((tid & 0xfff) == 0 && !base0) base0 = tid;
+                else if (exefs_dir != NUP_NONE && (tid & 0xfff) < 0x800 && !base_prog) base_prog = tid;
+            }
+            if (what == 1 && exefs_dir != NUP_NONE && ((tid >> 56) == 0x04 || !(tid & 0x7ff))) {
+                uint32_t ver = rd32(r + 20);
+                bool u_s2 = (tid >> 56) == 0x04, cur_s2 = (upd >> 56) == 0x04;
+                if (!upd || (u_s2 && !cur_s2) || (u_s2 == cur_s2 && ver > newest)) {
+                    newest = ver;
+                    upd = tid;
+                }
             }
             if (what == 2 && !addon) {
                 addon = tid;
                 addon_version = rd32(r + 20);
             }
         }
+        free(recs);
         vfs_close(f);
-        if (!base && upd) base = upd & ~0xfffull;
-        if (base) n->title_id = base;
-        if (!base && addon) {
+        uint64_t base = base_s2 ? base_s2 : base0 ? base0 : base_prog;
+        if (!base && upd) base = upd & ~0x800ull;
+        else if (base && upd && (upd >> 56) == 0x04 && (base >> 56) != 0x04 &&
+                 (upd & 0x00FFFFFFFFFFF000ull) == (base & 0x00FFFFFFFFFFF000ull))
+            base = upd & ~0x800ull;
+        if (base) {
+            n->title_id = base;
+            n->kind = NSP_BASE;
+        } else if (addon) {
             n->title_id = addon;
             n->version[0] = 0;
             if (addon_version) snprintf(n->version, sizeof(n->version), "v%u", addon_version);
+            n->kind = NSP_DLC;
+        } else {
+            n->kind = n->title_id ? kind_of(n->title_id) : NSP_BASE;
         }
         n->with_update = newest != 0;
         if (!n->version[0] && newest) snprintf(n->version, sizeof(n->version), "v%u", newest);
-        n->kind = base ? NSP_BASE : n->title_id ? kind_of(n->title_id) : NSP_BASE;
         n->ok = true;
         return true;
     }

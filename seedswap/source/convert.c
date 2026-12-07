@@ -172,7 +172,8 @@ bool convert_plan(const Library *L, const char *base_path, const char *update_pa
     snprintf(plan->base_file, sizeof(plan->base_file), "%s", base_name(base_path));
     if (d.nup) {
         const NupTitle *b = nup_base(d.nup), *t = nup_newest(d.nup);
-        plan->app_id = b->title_id;
+        uint64_t prog_id = t->title_id & ~0x800ull;
+        plan->app_id = prog_id;
         plan->base_version = b->version;
         plan->has_update = t->update;
         plan->update_version = t->update ? t->version : 0;
@@ -180,7 +181,7 @@ bool convert_plan(const Library *L, const char *base_path, const char *update_pa
         snprintf(plan->base_kind, sizeof(plan->base_kind), ".nup");
         if (t->update) snprintf(plan->update_kind, sizeof(plan->update_kind), ".nup");
         ConvertProgram *c = &plan->programs[plan->count++];
-        c->program_id = b->title_id;
+        c->program_id = prog_id;
         c->with_update = t->update;
         nup_name(d.nup, c->name, sizeof(c->name));
         name_fallback(c->name, sizeof(c->name), c->program_id, base_path);
@@ -231,12 +232,17 @@ bool convert_plan(const Library *L, const char *base_path, const char *update_pa
             snprintf(c->name + strlen(c->name), sizeof(c->name) - strlen(c->name), " (program %d)", c->index);
         Nca base, upd;
         char e2[200];
-        if (nca_open(d.base, progs[i].base_entry, &base, e2, sizeof(e2))) {
+        if (progs[i].base_entry >= 0 && nca_open(d.base, progs[i].base_entry, &base, e2, sizeof(e2))) {
             bool up = c->with_update && nca_open(d.update, progs[i].patch_entry, &upd, e2, sizeof(e2));
             stage_romfs_size(&base, up ? &upd : NULL, &c->romfs_size, e2, sizeof(e2));
             c->romfs_packed = stage_romfs_packed(&base, up ? &upd : NULL);
             if (up) nca_close(&upd);
             nca_close(&base);
+        } else if (progs[i].base_entry < 0 && progs[i].patch_entry >= 0 &&
+                   nca_open(d.update, progs[i].patch_entry, &upd, e2, sizeof(e2))) {
+            stage_romfs_size(&upd, NULL, &c->romfs_size, e2, sizeof(e2));
+            c->romfs_packed = stage_romfs_packed(&upd, NULL);
+            nca_close(&upd);
         }
         c->library = library_index(L, c->program_id);
         int64_t code = c->with_update ? (int64_t)plan->update_version : (int64_t)plan->base_version;
@@ -386,8 +392,43 @@ static bool ini_write(const char *path, const IniField *f, int nf) {
     return ok;
 }
 
-static void dlc_again(const char *old_ids, const char *keys_path, const char *folder, const char *gdir, uint64_t program_id,
-                      int64_t version_code, ConvertResult *res) {
+static bool dlc_base_matches_program(uint64_t dlc_app_id, uint64_t program_id) {
+    if (dlc_app_id == (program_id & ~0xFFFull)) return true;
+    return (program_id >> 56) == 0x04 && (dlc_app_id >> 56) == 0x01 &&
+           (dlc_app_id & 0x00FFFFFFFFFFF000ull) == (program_id & 0x00FFFFFFFFFFF000ull);
+}
+
+static bool dlc_id_matches_want(uint64_t list_id, uint64_t want, uint64_t program_id) {
+    if (list_id == want) return true;
+    return (program_id >> 56) == 0x04 && (want >> 56) == 0x04 && (list_id >> 56) == 0x01 &&
+           (list_id & 0x00FFFFFFFFFFFFFFull) == (want & 0x00FFFFFFFFFFFFFFull);
+}
+
+static bool nup_read_control(Nup *n, PkgControl *out) {
+    memset(out, 0, sizeof(*out));
+    uint8_t *nacp = malloc(NACP_SIZE);
+    bool ok = false;
+    if (nacp && nup_nacp(n, nacp)) ok = pkg_control_from_nacp(nacp, NACP_SIZE, out);
+    free(nacp);
+    if (!out->display_version[0]) nup_display_version(n, out->display_version, sizeof(out->display_version));
+    if (!out->publisher[0]) nup_publisher(n, out->publisher, sizeof(out->publisher));
+    if (!out->name[0]) nup_name(n, out->name, sizeof(out->name));
+    bool got_icon = nup_icon(n, &out->icon, &out->icon_size);
+    return ok || got_icon || out->display_version[0] || out->publisher[0];
+}
+
+static bool nup_has_addon_id(const Nup *n, uint64_t want, uint64_t program_id) {
+    if (!n) return false;
+    int count = nup_addon_count(n);
+    for (int i = 0; i < count; i++) {
+        const NupTitle *t = nup_addon(n, i);
+        if (t && dlc_id_matches_want(t->title_id, want, program_id)) return true;
+    }
+    return false;
+}
+
+static void dlc_again(const char *old_ids, const Nup *bundled_nup, const char *keys_path, const char *folder,
+                      const char *gdir, uint64_t program_id, int64_t version_code, ConvertResult *res) {
     if (!old_ids[0]) return;
     NspInfo *list = calloc(MAX_NSPS, sizeof(NspInfo));
     int n = list ? nsp_scan(list, MAX_NSPS) : 0;
@@ -397,14 +438,16 @@ static void dlc_again(const char *old_ids, const char *keys_path, const char *fo
     const char *siblings[MAX_NSPS];
     int nsib = 0;
     for (int i = 0; i < n; i++)
-        if (list[i].kind == NSP_DLC && nsp_base_id(list[i].title_id) == (program_id & ~0xFFFull)) siblings[nsib++] = list[i].path;
+        if (list[i].kind == NSP_DLC && dlc_base_matches_program(nsp_base_id(list[i].title_id), program_id))
+            siblings[nsib++] = list[i].path;
     const char *paths[MAX_NSPS];
     int npaths = 0;
     for (char *tok = strtok(ids, ","); tok; tok = strtok(NULL, ",")) {
         uint64_t want = strtoull(tok, NULL, 16);
+        if (nup_has_addon_id(bundled_nup, want, program_id)) continue;
         int found = -1;
         for (int i = 0; i < n; i++)
-            if (list[i].title_id == want && list[i].kind == NSP_DLC) found = i;
+            if (list[i].kind == NSP_DLC && dlc_id_matches_want(list[i].title_id, want, program_id)) found = i;
         if (found >= 0 && npaths < MAX_NSPS) {
             paths[npaths++] = list[found].path;
             continue;
@@ -435,7 +478,7 @@ static void dlc_again(const char *old_ids, const char *keys_path, const char *fo
             append(failed, sizeof(failed), "; ", line);
         }
     }
-    snprintf(res->dlc, sizeof(res->dlc), "%s", added);
+    if (added[0]) append(res->dlc, sizeof(res->dlc), "; ", added);
     if (failed[0]) append(res->dlc, sizeof(res->dlc), "; ", failed);
     free(list);
 }
@@ -477,25 +520,31 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
     PkgControl ctl = {0};
     bool have_ctl = false;
     char *old_ini = NULL;
-    FixRecord fixes[6];
+    FixRecord fixes[12];
     int nfix = 0;
     if (pi < 0) {
         snprintf(err, errn, "The program is no longer in the dump.");
         goto done;
     }
-    if (!d.nup && !nca_open(d.base, progs[pi].base_entry, &base, err, errn)) goto done;
+    bool have_base = !d.nup && progs[pi].base_entry >= 0;
+    if (have_base && !nca_open(d.base, progs[pi].base_entry, &base, err, errn)) goto done;
     if (!d.nup && progs[pi].patch_entry >= 0) {
         if (!nca_open(d.update, progs[pi].patch_entry, &patch, err, errn)) goto done;
         have_patch = patch_open = true;
+    }
+    if (!d.nup && !have_base && !patch_open) {
+        snprintf(err, errn, "The program is no longer in the dump.");
+        goto done;
     }
     if (cb && !cb(0.0f, "Reading the game's code")) {
         snprintf(err, errn, "Stopped.");
         goto done;
     }
 
-    if (d.nup ? !nup_exefs(d.nup, nt, c->program_id, &x, err, errn)
+    if (d.nup ? !nup_exefs(d.nup, nt, nt->title_id & ~0x800ull, &x, err, errn)
               : !stage_exefs(have_patch ? &patch : &base, c->program_id, &x, err, errn))
         goto done;
+    stage_exefs_strip_injected(&x);
     char main_why[160] = "";
     size_t main_bytes = 0;
     for (int i = 0; i < x.count; i++) {
@@ -539,43 +588,39 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
             snprintf(ids + strlen(ids), sizeof(ids) - strlen(ids), "%s%016llx", i ? "," : "", (unsigned long long)others[i]);
         app_log("convert %s: its NPDM lets it open other games' saves: %s", id, ids);
     }
-    bool checks = nothers && fixes_checks_other_saves(main_nso);
-    nfix = fixes_apply(c->program_id, others, nothers, mods, nmods, fixes, 5, &changed);
-    if (nothers && !checks) {
-        char line[200];
-        snprintf(line, sizeof(line), "The game may read another game's save (a demo's). A host can't open it, so if "
-                 "that save is on the console the game may close.");
-        append(res->warnings, sizeof(res->warnings), " ", line);
+    have_ctl = d.nup ? nup_read_control(d.nup, &ctl) : pkg_control(d.base, have_patch ? d.update : NULL, c->index, &ctl);
+    bool auto_logo = true;
+    if (have_ctl && ctl.has_nacp) {
+        auto_logo = !ctl.logo_manual;
+    } else {
+        auto_logo = !fixes_imports(main_nso, "_ZN2nn2oe17FinishStartupLogoEv");
+        for (int i = 0; auto_logo && i < nmods; i++)
+            if (strcmp(mods[i].name, "sdk") != 0 && fixes_imports(mods[i].nso, "_ZN2nn2oe17FinishStartupLogoEv"))
+                auto_logo = false;
     }
     CompatWords words;
     char words_why[200] = "";
     int words_state = cw_for_game(c->program_id, plan->app_id,
                                   have_patch ? (uint64_t)plan->update_version : (uint64_t)plan->base_version, &words,
                                   words_why, sizeof(words_why));
-    if (words_state == CW_FOUND && nfix < 6) cw_apply(mods, nmods, &words, &fixes[nfix++], &changed);
+    if (words_state == CW_FOUND && nfix < 12) cw_apply(mods, nmods, &words, &fixes[nfix++], &changed);
     else if (words_state == CW_UNREADABLE) {
         char line[260];
         app_log("convert %s: Nintendo's settings not read: %s", id, words_why);
         snprintf(line, sizeof(line), "Nintendo's settings for this game couldn't be read (%s).", words_why);
         append(res->warnings, sizeof(res->warnings), " ", line);
     } else if (words_state == CW_NONE) app_log("convert %s: Nintendo's settings: %s", id, words_why);
-    uint32_t languages = 0;
-    if (d.nup) {
-        NupControl nc;
-        if (nt && nup_control(d.nup, nt, &nc)) {
-            if (nc.nacp.size >= 0x3030) {
-                const uint8_t *q = nc.nacp.data + 0x302c;
-                languages = (uint32_t)q[0] | (uint32_t)q[1] << 8 | (uint32_t)q[2] << 16 | (uint32_t)q[3] << 24;
-            }
-            free(nc.record);
-        }
-    } else {
-        PkgControl lc;
-        if (pkg_control(d.base, have_patch ? d.update : NULL, c->index, &lc)) {
-            languages = lc.languages;
-            pkg_control_free(&lc);
-        }
+    bool checks = nothers && fixes_checks_other_saves(main_nso);
+    unsigned fx_changed = 0;
+    nfix += fixes_apply(c->program_id, others, nothers, auto_logo, mods, nmods, fixes + nfix, 12 - nfix, &fx_changed);
+    changed |= fx_changed;
+    if (nothers && !checks) {
+        char line[200];
+        snprintf(line, sizeof(line), "The game may read another game's save (a demo's). A host can't open it, so if "
+                 "that save is on the console the game may close.");
+        append(res->warnings, sizeof(res->warnings), " ", line);
     }
+    uint32_t languages = have_ctl ? ctl.languages : 0;
     FixRecord lang_fix;
     if (fixes_language(mods, nmods, languages, &lang_fix, &changed))
         app_log("convert %s: the game follows the console's language (%s)", id, lang_fix.note);
@@ -587,9 +632,11 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
     else
         app_log("convert %s: aborts not noted: %s", id, abort_fix.reason);
     unsigned own = 0;
-    for (int i = 0; i < nfix; i++)
-        if (fixes[i].status == FIX_APPLIED && !strcmp(fixes[i].id, "md2-cache-storage"))
-            own |= FIX_HOST_CACHE1 | FIX_HOST_CACHE2;
+    for (int i = 0; i < nfix; i++) {
+        if (fixes[i].status != FIX_APPLIED) continue;
+        if (!strcmp(fixes[i].id, "md2-cache-storage")) own |= FIX_HOST_CACHE1 | FIX_HOST_CACHE2;
+        if (!strcmp(fixes[i].id, "auto-startup-logo")) own |= FIX_HOST_LOGO;
+    }
     FixRecord host_fix[3];
     int nhost = fixes_host_sdk(c->program_id, mods, nmods, own, host_fix, 3, &changed);
     for (int i = 0; i < nhost; i++)
@@ -670,7 +717,6 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
             snprintf(line, sizeof(line), "Fix not applied: %s (%s).", fixes[i].title, fixes[i].reason);
             append(res->warnings, sizeof(res->warnings), " ", line);
         }
-    have_ctl = !d.nup && pkg_control(d.base, have_patch ? d.update : NULL, c->index, &ctl);
     uint64_t save_data = 0, save_journal = 0;
     if (have_ctl) {
         save_data = ctl.save_user_max > ctl.save_user ? ctl.save_user_max : ctl.save_user;
@@ -723,7 +769,8 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
             app_log("convert %s: %u folder(s) in the .nup's table had a file count of 0, put right", id,
                     nup_repaired(d.nup));
     } else {
-        if (!stage_romfs(&base, have_patch ? &patch : NULL, part_romfs, scaled, &rr, err, errn)) goto done;
+        if (!stage_romfs(have_base ? &base : &patch, have_base && have_patch ? &patch : NULL, part_romfs, scaled, &rr, err, errn))
+            goto done;
         app_log("convert %s: romfs.bin %llu bytes, %d levels checked, %s, %llu restarts of compressed reads", id,
                 (unsigned long long)rr.size, rr.levels, rr.patched ? "base + update" : "base", (unsigned long long)rr.restarts);
     }
@@ -874,7 +921,28 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
             }
         } else snprintf(res->compat, sizeof(res->compat), "not applied: %s", e2);
     } else snprintf(res->compat, sizeof(res->compat), "not applied, the patcher file isn't on the SD card");
-    dlc_again(old_dlc, keys_path, folder, gdir, c->program_id, version_code, res);
+    if (d.nup && nup_addon_count(d.nup) > 0) {
+        DlcResult dr;
+        char de[400];
+        const char *one = plan->base_path;
+        phase(cb, 0.99f, 1.0f);
+        if (dlc_add_many(&one, 1, keys_path, folder, gdir, c->program_id, version_code, NULL, 0, scaled, &dr, de,
+                         sizeof(de))) {
+            char line[200];
+            snprintf(line, sizeof(line), "%s (from .nup)", dr.name);
+            append(res->dlc, sizeof(res->dlc), "; ", line);
+            if (dr.skipped[0]) {
+                app_log("convert %s: some bundled .nup add-ons skipped: %s", id, dr.skipped);
+                append(res->warnings, sizeof(res->warnings), " ", dr.skipped);
+            }
+        } else {
+            app_log("convert %s: bundled .nup add-on skipped: %s", id, de);
+            char line[260];
+            snprintf(line, sizeof(line), "Bundled .nup add-on not added: %s", de);
+            append(res->warnings, sizeof(res->warnings), " ", line);
+        }
+    }
+    dlc_again(old_dlc, d.nup, keys_path, folder, gdir, c->program_id, version_code, res);
     bool no_dlc = false;
     char e3[300];
     if (!dlc_none(folder, gdir, &no_dlc, e3, sizeof(e3))) app_log("convert %s: %s", id, e3);

@@ -40,6 +40,20 @@ typedef struct {
     size_t size;
 } StagePfsFile;
 size_t stage_pfs0_header(StagePfsFile *f, int n, uint8_t *out);
+
+#define STAGE_MAX_SUBSDK_HASHES 64
+typedef struct {
+    uint64_t size;
+    uint8_t sha256[32];
+} StageSubsdkHash;
+int stage_scan_kaihen_subsdks(StageSubsdkHash *out, int max);
+bool stage_is_kaihen_builtin_subsdk(const uint8_t *data, size_t size, const uint8_t digest[32]);
+int stage_exefs_strip_subsdks_with(StageExefs *x, const StageSubsdkHash *known, int nknown);
+int stage_exefs_strip_injected(StageExefs *x);
+int stage_pfs_strip_subsdks(StagePfsFile *files, int count, char renamed[][16], const StageSubsdkHash *known,
+                            int nknown);
+int stage_pfs_strip_injected(StagePfsFile *files, int count, char renamed[][16]);
+
 size_t stage_image_size(size_t unpadded);
 bool stage_image(const StageExefs *x, const uint8_t *npdm, size_t npdm_size, size_t npdm_pad, uint8_t **image,
                  size_t *unpadded, char *err, size_t errn);

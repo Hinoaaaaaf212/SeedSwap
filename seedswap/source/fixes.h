@@ -34,8 +34,8 @@ typedef struct {
     NsoImage *nso;
 } FixModule;
 
-int fixes_apply(uint64_t program_id, const uint64_t *other_saves, int nother, FixModule *modules, int count,
-                FixRecord *out, int max, unsigned *changed);
+int fixes_apply(uint64_t program_id, const uint64_t *other_saves, int nother, bool auto_logo, FixModule *modules,
+                int count, FixRecord *out, int max, unsigned *changed);
 #define FIX_SAVE_EXISTING "_ZN2nn2fs18IsSaveDataExistingE"
 bool fixes_checks_other_saves(const NsoImage *main);
 #define FIX_PLAY_STATS "_ZN2nn3pdm30QueryApplicationPlayStatisticsE"

@@ -11,6 +11,7 @@
 #include "compat_game.h"
 #include "crypto.h"
 #include "dumpcheck.h"
+#include "home.h"
 #include "stage.h"
 
 static const uint8_t ACID_MODULI[2][256] = {
@@ -151,14 +152,19 @@ bool npdm_for_game(const uint8_t *host, size_t hn, const uint8_t *game, size_t g
     uint8_t *d = malloc(hn);
     if (!d) return false;
     memcpy(d, host, hn);
+    if (game_aci) {
+        size_t end = gn < 0x70 ? gn : 0x70;
+        memcpy(d + 0x0C, game + 0x0C, end - 0x0C);
+        *out = d;
+        return true;
+    }
     bool s2 = (npdm_program(game, gn) >> 56) == 0x04;
     for (int i = 0; i < 4; i++)
-        if (!s2 || game_aci || META_FIELDS[i][0] >= 0x14)
+        if (!s2 || META_FIELDS[i][0] >= 0x14)
             memcpy(d + META_FIELDS[i][0], game + META_FIELDS[i][0], META_FIELDS[i][1] - META_FIELDS[i][0]);
-    for (int at = 0x14; s2 && !game_aci && at <= 0x1C; at += 8)
+    for (int at = 0x14; s2 && at <= 0x1C; at += 8)
         if (rd32(host + at) > rd32(d + at)) memcpy(d + at, host + at, 4);
-    if (s2 && game_aci) memcpy(d + 0x10, game + 0x10, 4);
-    if (s2 && !game_aci) {
+    if (s2) {
         uint32_t gfx = rd32(game + 0x10);
         if (gfx > rd32(d + 0x10) && NPDM_GFX_RAISABLE(gfx)) memcpy(d + 0x10, game + 0x10, 4);
         d[0x0c] |= game[0x0c] & (0x40 | (rd32(d + 0x14) ? 0x30 : 0));
@@ -301,7 +307,11 @@ void hosts_load(HostSet *s) {
         char q[96];
         snprintf(p, sizeof(p), "%s/%s/main.npdm", HOSTS_DIR, h->hex);
         snprintf(q, sizeof(q), "%s/%s/codeinfo.bin", HOSTS_DIR, h->hex);
-        h->npdm = (exists(p) && exists(q)) || (h->id == SEEDSOW_TITLE && (exists(p) || seedsow_npdm(NULL, NULL)));
+        bool dp = false, dq = false;
+        int64_t sp = 0, sq = 0;
+        bool has_npdm = vfs_stat(VFS_SD, p, &dp, &sp) == 0 && !dp && sp >= 0x80;
+        bool has_ci = vfs_stat(VFS_SD, q, &dq, &sq) == 0 && !dq && sq == 0x1a4;
+        h->npdm = (has_npdm && has_ci) || (h->id == SEEDSOW_TITLE && (has_npdm || seedsow_npdm(NULL, NULL)));
     }
     free(apps);
 }
@@ -412,16 +422,17 @@ static bool kept_same(const Host *h, const uint8_t *npdm, size_t nn, const uint8
     return same;
 }
 
+static uint64_t g_refused[HOSTS_MAX];
+static int g_refused_count;
+
 static bool learn(Host *h, const uint8_t *npdm, size_t nn, const uint8_t *info, const char *from) {
-    static uint64_t refused[HOSTS_MAX];
-    static int refused_count;
     char why[120] = "";
     if (kept_same(h, npdm, nn, info)) return false;
     if (!npdm_host_ok(npdm, nn, h->id, info, 0x1a4, why, sizeof(why))) {
         bool said = false;
-        for (int i = 0; i < refused_count; i++) said |= refused[i] == h->id;
+        for (int i = 0; i < g_refused_count; i++) said |= g_refused[i] == h->id;
         if (!said) {
-            if (refused_count < HOSTS_MAX) refused[refused_count++] = h->id;
+            if (g_refused_count < HOSTS_MAX) g_refused[g_refused_count++] = h->id;
             app_log("host %s: the data from %s is not used: %s", h->hex, from, why);
         }
         return false;
@@ -444,20 +455,45 @@ bool hosts_request(const Host *h) {
     return ok;
 }
 
+static uint64_t g_asked[HOSTS_MAX];
+static int g_asked_count;
+static uint64_t g_stale[HOSTS_MAX];
+static int g_stale_count;
+
+static void id_remove(uint64_t *arr, int *n, uint64_t id) {
+    for (int k = 0; k < *n; ) {
+        if (arr[k] == id) arr[k] = arr[--(*n)];
+        else k++;
+    }
+}
+
+void hosts_forget_asked(uint64_t id) {
+    id_remove(g_asked, &g_asked_count, id);
+    id_remove(g_refused, &g_refused_count, id);
+}
+
+void hosts_mark_stale(uint64_t id) {
+    hosts_forget_asked(id);
+    for (int k = 0; k < g_stale_count; k++)
+        if (g_stale[k] == id) return;
+    if (g_stale_count < HOSTS_MAX) g_stale[g_stale_count++] = id;
+}
+
 int hosts_import(HostSet *s) {
-    static uint64_t asked[HOSTS_MAX];
-    static int asked_count;
     int stored = 0;
     for (int i = 0; i < s->count; i++) {
         Host *h = &s->list[i];
         if (!klfs_covers(h->id)) continue;
-        bool before = false;
-        for (int k = 0; k < asked_count; k++) before |= asked[k] == h->id;
-        if (!before && !h->npdm) {
-            if (asked_count < HOSTS_MAX) asked[asked_count++] = h->id;
+        bool before = false, stale = false;
+        for (int k = 0; k < g_asked_count; k++) before |= g_asked[k] == h->id;
+        for (int k = 0; k < g_stale_count; k++) stale |= g_stale[k] == h->id;
+        if (stale) id_remove(g_stale, &g_stale_count, h->id);
+        if ((!before && !h->npdm) || stale) {
+            if (!before && g_asked_count < HOSTS_MAX) g_asked[g_asked_count++] = h->id;
             uint8_t *npdm = NULL, info[0x1a4];
             size_t nn = 0;
-            if (plat_read_program_policy(h->id, &npdm, &nn, info) == 0) stored += learn(h, npdm, nn, info, "the console");
+            if (plat_read_program_policy(h->id, &npdm, &nn, info) == 0)
+                stored += learn(h, npdm, nn, info, home_is_ours(h->id) ? "HOME install" : "the console");
             free(npdm);
         }
         char p[128];
@@ -467,7 +503,7 @@ int hosts_import(HostSet *s) {
         if (!read_blob(VFS_SD, p, KLFS_SIGNATURE_DATA_BYTES, &d, &n)) continue;
         const uint8_t *b = d;
         uint32_t nn = n >= 0x1a8 ? rd32(b + 0x1a4) : 0;
-        if (nn && nn <= n - 0x1a8) stored += learn(h, b + 0x1a8, nn, b, p);
+        if (nn && nn <= n - 0x1a8) stored += learn(h, b + 0x1a8, nn, b, home_is_ours(h->id) ? "HOME install" : p);
         free(d);
     }
     return stored;

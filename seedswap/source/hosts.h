@@ -45,6 +45,8 @@ bool npdm_for_game(const uint8_t *host, size_t hn, const uint8_t *game, size_t g
 
 bool hosts_npdm(const Host *h, uint8_t **out, size_t *n, char *err, size_t errn);
 int hosts_import(HostSet *s);
+void hosts_forget_asked(uint64_t id);
+void hosts_mark_stale(uint64_t id);
 bool hosts_request(const Host *h);
 
 bool exefs_read_npdm(const char *path, uint8_t **npdm, size_t *n);

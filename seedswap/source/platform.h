@@ -83,7 +83,7 @@ int save_get_size(const Uid *uid, int64_t *data, int64_t *journal);
 int save_extend(const Uid *uid, int64_t data, int64_t journal);
 bool user_name(const Uid *uid, char *out, size_t n);
 
-typedef struct { uint64_t id; char name[64]; int platform; } AppEntry;
+typedef struct { uint64_t id; char name[64]; int platform; bool edition; } AppEntry;
 int apps_list(AppEntry *out, int max);
 
 typedef struct { int64_t time; char code[32]; char program[24]; } ErrorReport;

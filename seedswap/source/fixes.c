@@ -1291,6 +1291,336 @@ typedef struct {
     const char *builds[3][2];
 } FixDef;
 
+#define OE_INITIALIZE "_ZN2nn2oe10InitializeEv"
+#define OE_FINISH_LOGO "_ZN2nn2oe17FinishStartupLogoEv"
+#define AM_GET_APP_FUNCS "_ZN2nn2am23GetApplicationFunctionsEv"
+
+static bool hf_imports_any(FixModule *mods, int count, const char *name, bool prefix);
+
+typedef struct {
+    uint32_t patch_at;
+    uint32_t pac;
+    uint32_t aut;
+    uint32_t ret;
+} EntryInfo;
+
+static EntryInfo inspect_entry64(const NsoImage *sdk, uint32_t fn) {
+    uint32_t w = rd32(sdk->image + fn);
+    EntryInfo e = {fn, 0, 0, 0xD65F03C0u};
+    if (w == 0xD503233Fu) {
+        e.patch_at = fn + 4u;
+        e.pac = 0xD503233Fu;
+        e.aut = 0xD50323BFu;
+        e.ret = 0xD65F0BFFu;
+    } else if (w == 0xD503237Fu) {
+        e.patch_at = fn + 4u;
+        e.pac = 0xD503237Fu;
+        e.aut = 0xD50323FFu;
+        e.ret = 0xD65F0FFFu;
+    } else if (w == 0xD503245Fu || w == 0xD50324DFu) {
+        e.patch_at = fn + 4u;
+    }
+    return e;
+}
+
+static bool branch64_ok(int64_t from, int64_t to) {
+    int64_t d = to - from;
+    return !(d & 3) && d >= -(1ll << 27) && d < (1ll << 27);
+}
+
+static bool relocate_first64(uint32_t w, uint32_t from, uint32_t to, uint32_t *out) {
+    if ((w & 0xFFFFFF3Fu) == 0xD503241Fu || w == 0xD503233Fu || w == 0xD503237Fu) return false;
+    if ((w & 0xFC000000u) == 0x94000000u) return false;
+    if ((w & 0xFC000000u) == 0x14000000u) {
+        int64_t off = w & 0x3FFFFFF;
+        if (off & 0x2000000) off -= 1 << 26;
+        int64_t target = (int64_t)from + off * 4;
+        if (target == (int64_t)from || target < 0 || !branch64_ok(to, target)) return false;
+        *out = branch64(to, (uint32_t)target, false);
+        return true;
+    }
+    if ((w & 0x9F000000u) == 0x90000000u) {
+        int64_t pages = (int64_t)(((w >> 5) & 0x7FFFF) << 2 | ((w >> 29) & 3));
+        if (pages & (1 << 20)) pages -= 1 << 21;
+        int64_t target = (int64_t)(from & ~0xFFFu) + pages * 4096;
+        int64_t delta = (target >> 12) - (int64_t)(to >> 12);
+        if (delta < -(1 << 20) || delta >= (1 << 20)) return false;
+        uint32_t p = (uint32_t)delta & 0x1FFFFF;
+        *out = (w & 0x9F00001Fu) | (p & 3) << 29 | (p >> 2) << 5;
+        return true;
+    }
+    if ((w & 0x9F000000u) == 0x10000000u || (w & 0xFF000010u) == 0x54000000u || (w & 0x7E000000u) == 0x34000000u ||
+        (w & 0x7E000000u) == 0x36000000u || (w & 0x3B000000u) == 0x18000000u)
+        return false;
+    *out = w;
+    return true;
+}
+
+static bool fix_auto_startup_logo(NsoImage *sdk, FixRecord *r) {
+    if (nso_is32(sdk)) return not_placed(r, "this fix is for 64-bit games");
+    if (sdk->mem[0] != 0) return not_placed(r, "the sdk's code does not start at offset 0");
+    long long init_off = fixes_defined(sdk, OE_INITIALIZE);
+    long long finish_off = fixes_defined(sdk, OE_FINISH_LOGO);
+    long long get_af_off = fixes_defined(sdk, AM_GET_APP_FUNCS);
+    if (init_off <= 0 || finish_off <= 0)
+        return not_placed(r, "the sdk does not export nn::oe::Initialize and nn::oe::FinishStartupLogo");
+    if ((init_off & 3) || (uint64_t)init_off + 8 > sdk->size[0] || (finish_off & 3) ||
+        (uint64_t)finish_off + 4 > sdk->size[0] || init_off == finish_off)
+        return not_placed(r, "the sdk's nn::oe symbols are outside its code");
+    bool has_get_af = get_af_off > 0 && !(get_af_off & 3) && (uint64_t)get_af_off + 4 <= sdk->size[0] &&
+                      get_af_off != init_off;
+    uint32_t init_at = (uint32_t)init_off, finish_at = (uint32_t)finish_off;
+    uint32_t get_af_at = has_get_af ? (uint32_t)get_af_off : 0;
+    EntryInfo ei = inspect_entry64(sdk, init_at);
+    if ((uint64_t)ei.patch_at + 8 > sdk->size[0])
+        return not_placed(r, "the sdk's nn::oe::Initialize is too close to the end of its code");
+    uint32_t displaced = rd32(sdk->image + ei.patch_at);
+    uint32_t cave = (sdk->size[0] + 15u) & ~15u;
+    uint32_t nw = (has_get_af ? 10u : 8u) + (ei.pac ? 1u : 0u);
+    if (cave < sdk->size[0] || (uint64_t)cave + 4u * nw > sdk->mem[1] || (uint64_t)cave + 4u * nw > sdk->image_size)
+        return not_placed(r, "the sdk has too few free bytes after its code for the fix");
+    uint32_t orig_at = cave + (has_get_af ? 0x20u : 0x18u);
+    uint32_t reloc_at = orig_at + (ei.pac ? 4u : 0u);
+    uint32_t finish_call_at = cave + (has_get_af ? 0x14u : 0x0cu);
+    uint32_t reloc = 0;
+    if (!relocate_first64(displaced, ei.patch_at, reloc_at, &reloc))
+        return not_placed(r, "nn::oe::Initialize starts with an instruction the fix cannot move");
+    if (!branch64_ok(ei.patch_at, cave) || !branch64_ok(cave + 8u, orig_at) ||
+        (has_get_af && !branch64_ok(cave + 0x0cu, get_af_at)) || !branch64_ok(finish_call_at, finish_at) ||
+        !branch64_ok(reloc_at + 4u, ei.patch_at + 4u))
+        return not_placed(r, "the sdk code cave is out of branch range");
+    uint32_t words[11];
+    int n = 0;
+    words[n++] = 0xA9BF7BFDu;
+    words[n++] = 0x910003FDu;
+    words[n++] = branch64(cave + 8u, orig_at, true);
+    if (has_get_af) {
+        words[n++] = branch64(cave + 0x0cu, get_af_at, true);
+        words[n++] = 0xB4000040u;
+    }
+    words[n++] = branch64(finish_call_at, finish_at, true);
+    words[n++] = 0xA8C17BFDu;
+    words[n++] = ei.ret;
+    if (ei.pac) words[n++] = ei.pac;
+    words[n++] = reloc;
+    words[n++] = branch64(reloc_at + 4u, ei.patch_at + 4u, false);
+    memset(sdk->image + sdk->size[0], 0, cave - sdk->size[0]);
+    for (int i = 0; i < n; i++) wr32(sdk->image + cave + 4u * (uint32_t)i, words[i]);
+    sdk->size[0] = cave + 4u * (uint32_t)n;
+    r->cave_start = cave;
+    r->cave_size = 4u * (uint32_t)n;
+    change(r, "sdk", ei.patch_at, displaced, branch64(ei.patch_at, cave, false),
+           "nn::oe::Initialize -> wrapper calling nn::oe::FinishStartupLogo");
+    snprintf(r->note, sizeof(r->note), "sdk cave at %#x (%u bytes): calls FinishStartupLogo (%#x) after Initialize (%#x)",
+             cave, r->cave_size, finish_at, init_at);
+    return true;
+}
+
+#define FS_MOUNT_ROM_IDX "_ZN2nn2fs8MountRomEPKciPvm"
+#define FS_MOUNT_ROM_SELF "_ZN2nn2fs8MountRomEPKcPvm"
+#define FS_QUERY_ROM_IDX "_ZN2nn2fs22QueryMountRomCacheSizeEPmi"
+#define FS_QUERY_ROM_SELF "_ZN2nn2fs22QueryMountRomCacheSizeEPm"
+
+static bool fix_s2e_program0_romfs(NsoImage *sdk, FixRecord *r) {
+    if (nso_is32(sdk)) return not_placed(r, "this fix is for 64-bit games");
+    if (sdk->mem[0] != 0) return not_placed(r, "the sdk's code does not start at offset 0");
+    long long mount_idx_off = fixes_defined(sdk, FS_MOUNT_ROM_IDX);
+    long long mount_self_off = fixes_defined(sdk, FS_MOUNT_ROM_SELF);
+    long long query_idx_off = fixes_defined(sdk, FS_QUERY_ROM_IDX);
+    long long query_self_off = fixes_defined(sdk, FS_QUERY_ROM_SELF);
+    bool have_mount = mount_idx_off > 0 && mount_self_off > 0 && !(mount_idx_off & 3) && !(mount_self_off & 3) &&
+                      (uint64_t)mount_idx_off + 8 <= sdk->size[0] && (uint64_t)mount_self_off + 4 <= sdk->size[0] &&
+                      mount_idx_off != mount_self_off;
+    bool have_query = query_idx_off > 0 && query_self_off > 0 && !(query_idx_off & 3) && !(query_self_off & 3) &&
+                      (uint64_t)query_idx_off + 8 <= sdk->size[0] && (uint64_t)query_self_off + 4 <= sdk->size[0] &&
+                      query_idx_off != query_self_off;
+    EntryInfo m_ei = {0}, q_ei = {0};
+    if (have_mount) {
+        m_ei = inspect_entry64(sdk, (uint32_t)mount_idx_off);
+        if ((uint64_t)m_ei.patch_at + 8 > sdk->size[0]) have_mount = false;
+    }
+    if (have_query) {
+        q_ei = inspect_entry64(sdk, (uint32_t)query_idx_off);
+        if ((uint64_t)q_ei.patch_at + 8 > sdk->size[0]) have_query = false;
+    }
+    if (have_mount && have_query && (mount_idx_off == query_idx_off || m_ei.patch_at == q_ei.patch_at))
+        return not_placed(r, "the sdk's nn::fs RomFS symbols alias each other");
+    if (!have_mount && !have_query)
+        return not_placed(r, "the sdk does not export usable nn::fs programIndex RomFS symbols");
+    uint32_t nw = (have_mount ? (m_ei.aut ? 8u : 7u) : 0u) + (have_query ? (q_ei.aut ? 6u : 5u) : 0u);
+    uint32_t cave = (sdk->size[0] + 15u) & ~15u;
+    if (cave < sdk->size[0] || (uint64_t)cave + 4u * nw > sdk->mem[1] || (uint64_t)cave + 4u * nw > sdk->image_size)
+        return not_placed(r, "the sdk has too few free bytes after its code for the fix");
+
+    uint32_t words[14];
+    int n = 0;
+    uint32_t mount_self_at = 0, m_cave = 0, m_disp = 0;
+    uint32_t query_self_at = 0, q_cave = 0, q_disp = 0;
+
+    if (have_mount) {
+        mount_self_at = (uint32_t)mount_self_off;
+        m_cave = cave + 4u * (uint32_t)n;
+        m_disp = rd32(sdk->image + m_ei.patch_at);
+        uint32_t m_br_at = m_cave + (m_ei.aut ? 0x14u : 0x10u);
+        uint32_t m_reloc_at = m_br_at + 4u;
+        uint32_t m_reloc = 0;
+        if (!relocate_first64(m_disp, m_ei.patch_at, m_reloc_at, &m_reloc))
+            return not_placed(r, "nn::fs::MountRom(programIndex) starts with an instruction the fix cannot move");
+        if (!branch64_ok(m_ei.patch_at, m_cave) || !branch64_ok(m_br_at, mount_self_at) ||
+            !branch64_ok(m_reloc_at + 4u, m_ei.patch_at + 4u))
+            return not_placed(r, "the sdk code cave is out of branch range for MountRom");
+        words[n++] = 0x7100043Fu;
+        words[n++] = m_ei.aut ? 0x540000A8u : 0x54000088u;
+        words[n++] = 0xAA0203E1u;
+        words[n++] = 0xAA0303E2u;
+        if (m_ei.aut) words[n++] = m_ei.aut;
+        words[n++] = branch64(m_br_at, mount_self_at, false);
+        words[n++] = m_reloc;
+        words[n++] = branch64(m_reloc_at + 4u, m_ei.patch_at + 4u, false);
+    }
+    if (have_query) {
+        query_self_at = (uint32_t)query_self_off;
+        q_cave = cave + 4u * (uint32_t)n;
+        q_disp = rd32(sdk->image + q_ei.patch_at);
+        uint32_t q_br_at = q_cave + (q_ei.aut ? 0x0cu : 0x08u);
+        uint32_t q_reloc_at = q_br_at + 4u;
+        uint32_t q_reloc = 0;
+        if (!relocate_first64(q_disp, q_ei.patch_at, q_reloc_at, &q_reloc))
+            return not_placed(r, "nn::fs::QueryMountRomCacheSize(programIndex) starts with an instruction the fix cannot move");
+        if (!branch64_ok(q_ei.patch_at, q_cave) || !branch64_ok(q_br_at, query_self_at) ||
+            !branch64_ok(q_reloc_at + 4u, q_ei.patch_at + 4u))
+            return not_placed(r, "the sdk code cave is out of branch range for QueryMountRomCacheSize");
+        words[n++] = 0x7100043Fu;
+        words[n++] = q_ei.aut ? 0x54000068u : 0x54000048u;
+        if (q_ei.aut) words[n++] = q_ei.aut;
+        words[n++] = branch64(q_br_at, query_self_at, false);
+        words[n++] = q_reloc;
+        words[n++] = branch64(q_reloc_at + 4u, q_ei.patch_at + 4u, false);
+    }
+
+    memset(sdk->image + sdk->size[0], 0, cave - sdk->size[0]);
+    for (int i = 0; i < n; i++) wr32(sdk->image + cave + 4u * (uint32_t)i, words[i]);
+    sdk->size[0] = cave + 4u * (uint32_t)n;
+    r->cave_start = cave;
+    r->cave_size = 4u * (uint32_t)n;
+    if (have_mount)
+        change(r, "sdk", m_ei.patch_at, m_disp, branch64(m_ei.patch_at, m_cave, false),
+               "nn::fs::MountRom(name, 0|1, cache, size) -> MountRom(name, cache, size)");
+    if (have_query)
+        change(r, "sdk", q_ei.patch_at, q_disp, branch64(q_ei.patch_at, q_cave, false),
+               "nn::fs::QueryMountRomCacheSize(out, 0|1) -> QueryMountRomCacheSize(out)");
+    snprintf(r->note, sizeof(r->note), "sdk cave at %#x (%u bytes): redirects program 0/1 RomFS to merged RomFS", cave,
+             r->cave_size);
+    return true;
+}
+
+#define FS_GET_ENTRY_TYPE "_ZN2nn2fs12GetEntryTypeEPNS0_18DirectoryEntryTypeEPKc"
+
+static bool resolve_adrp_add_contains(const NsoImage *nso, uint32_t from, uint32_t to, const char *needle) {
+    size_t nlen = strlen(needle);
+    for (uint32_t a = from; a + 4 <= to && a + 4 <= nso->size[0]; a += 4) {
+        uint32_t w0 = rd32(nso->image + a);
+        if ((w0 & 0x9F000000u) != 0x90000000u) continue;
+        uint32_t reg = w0 & 0x1Fu;
+        int64_t pages = (int64_t)((((w0 >> 5) & 0x7FFFFu) << 2) | ((w0 >> 29) & 3u));
+        if (pages & (1 << 20)) pages -= 1 << 21;
+        int64_t page = (int64_t)(a & ~0xFFFu) + pages * 4096;
+        for (uint32_t b = a + 4; b + 4 <= to && b <= a + 16 && b + 4 <= nso->size[0]; b += 4) {
+            uint32_t w1 = rd32(nso->image + b);
+            if ((w1 & 0xFFC00000u) == 0x91000000u && ((w1 >> 5) & 0x1Fu) == reg) {
+                int64_t addr = page + ((w1 >> 10) & 0xFFFu);
+                if (addr >= 0 && (uint64_t)addr < nso->image_size) {
+                    size_t avail = (size_t)(nso->image_size - (uint64_t)addr);
+                    if (avail > 128) avail = 128;
+                    const char *s = (const char *)(nso->image + addr);
+                    const char *z = memchr(s, 0, avail);
+                    size_t slen = z ? (size_t)(z - s) : 0;
+                    for (size_t k = 0; slen >= nlen && k + nlen <= slen; k++)
+                        if (memcmp(s + k, needle, nlen) == 0) return true;
+                }
+            }
+            if ((w1 & 0x1Fu) == reg) break;
+        }
+    }
+    return false;
+}
+
+static bool find_s2e_merged_conorig(const NsoImage *main, uint32_t *br_at, uint32_t *target_at, bool *is_bne) {
+    if (!main || nso_is32(main)) return false;
+    Mod m;
+    if (!mod_open(main, &m)) return false;
+    long ge_stub = -1, mr_stub = -1;
+    if (stubs_of(&m, FS_GET_ENTRY_TYPE, false, &ge_stub, 1) != 1) return false;
+    if (stubs_of(&m, FS_MOUNT_ROM_IDX, false, &mr_stub, 1) != 1) return false;
+    int matches = 0;
+    uint32_t found_br = 0, found_target = 0;
+    bool found_bne = false;
+    for (uint32_t at = 0; at + 4 <= main->size[0]; at += 4) {
+        uint32_t cw = rd32(main->image + at);
+        if (!is_bl64(cw) || branch_target64(cw, at) != ge_stub) continue;
+        uint32_t back = at >= 32 ? at - 32 : 0;
+        if (!resolve_adrp_add_contains(main, back, at, ":/")) continue;
+        uint32_t cmp_at = 0;
+        for (uint32_t p = at + 4; p + 4 <= main->size[0] && p <= at + 24; p += 4) {
+            uint32_t w = rd32(main->image + p);
+            if ((w & 0xFFFFFC1Fu) == 0x7108081Fu) {
+                cmp_at = p;
+                break;
+            }
+        }
+        if (!cmp_at) continue;
+        uint32_t br = 0, target = 0;
+        bool bne = false;
+        for (uint32_t p = cmp_at + 4; p + 4 <= main->size[0] && p <= cmp_at + 12; p += 4) {
+            uint32_t w = rd32(main->image + p);
+            uint32_t cond = w & 0x1Fu;
+            if ((w & 0xFF000010u) == 0x54000000u && (cond == 0 || cond == 1)) {
+                int32_t imm = (int32_t)((w >> 5) & 0x7FFFFu);
+                if (imm & 0x40000) imm -= 1 << 19;
+                int64_t dst = (int64_t)p + (int64_t)imm * 4;
+                if (dst > (int64_t)p && dst <= (int64_t)p + 0x1000 && (uint64_t)dst + 4 <= main->size[0]) {
+                    br = p;
+                    target = (uint32_t)dst;
+                    bne = (cond == 1);
+                }
+                break;
+            }
+        }
+        if (!br) continue;
+        uint32_t mr_call[4];
+        uint32_t scan_lo = bne ? br + 4 : target;
+        uint32_t scan_hi = bne ? target : (target + 0x100 <= main->size[0] ? target + 0x100 : main->size[0]);
+        if (scan_hi <= scan_lo || calls64(main, mr_stub, scan_lo, scan_hi, mr_call, 4) < 1) continue;
+        found_br = br;
+        found_target = target;
+        found_bne = bne;
+        matches++;
+    }
+    if (matches != 1) return false;
+    if (br_at) *br_at = found_br;
+    if (target_at) *target_at = found_target;
+    if (is_bne) *is_bne = found_bne;
+    return true;
+}
+
+static bool fix_s2e_merged_conorig(NsoImage *main, FixRecord *r) {
+    uint32_t br_at = 0, target_at = 0;
+    bool is_bne = false;
+    if (!find_s2e_merged_conorig(main, &br_at, &target_at, &is_bne))
+        return not_placed(r, "the merged-RomFS conorig probe was not found");
+    if (!is_bne && !branch64_ok(br_at, target_at)) return not_placed(r, "the conorig branch target is out of range");
+    uint32_t old_w = rd32(main->image + br_at);
+    uint32_t new_w = is_bne ? 0xD503201Fu : branch64(br_at, target_at, false);
+    change(r, "main", br_at, old_w, new_w, "force conorig + Upgrade Pack mount on merged RomFS");
+    if (is_bne)
+        snprintf(r->note, sizeof(r->note), "main+%#x: b.ne %#x -> nop (unlocks conorig and aocup Upgrade Pack)",
+                 br_at, target_at);
+    else
+        snprintf(r->note, sizeof(r->note), "main+%#x: b.eq %#x -> b %#x (unlocks conorig and aocup Upgrade Pack)",
+                 br_at, target_at, target_at);
+    return true;
+}
+
 static const FixDef FIXES[] = {
     {"other-game-saves", "Checks for other games' saves (a demo's) answer \"no save\"", 0,
      {{"060f827bd2b38703e9ea11e3210d89bc", "Pikmin 4 1.1.1: main+0x21311f8, runs on a console with it (issue 17)"},
@@ -1298,6 +1628,11 @@ static const FixDef FIXES[] = {
     {"play-statistics", "Play statistics asked of other games (a Switch 2 Edition's Switch 1 game) answer \"none\"", 0,
      {{NULL, NULL}}},
     {"device-save", "The device save (shared by all users) goes in the account save", 0, {{NULL, NULL}}},
+    {"auto-startup-logo", "Dismiss startup logo after nn::oe::Initialize", 0, {{NULL, NULL}}},
+    {"s2e-program0-romfs", "Redirect program 0/1 RomFS mounts to merged RomFS", 0, {{NULL, NULL}}},
+    {"s2e-merged-conorig", "Force conorig & Upgrade Pack mount on merged RomFS", 0,
+     {{"c526c5c1951e3b4f4f773b4a007ca2bf", "Tears of the Kingdom S2E 1.3.0: main+0xbce484"},
+      {"36512572b7d36898767be4665557c2ad", "Breath of the Wild S2E 1.7.0: main+0x5ff4"}}},
     {"md2-cache-storage", "Minecraft Dungeons II: no cache storage, offline login", 0x0100a7c01b792000ull,
      {{MD2_BUILD, "1.1.3.0: runs on a console with these two changes (issue 17)"}}},
     {"mk8dx-device-save", "Mario Kart 8 Deluxe: device save redirected to the account save", 0x0100152000022000ull,
@@ -1310,50 +1645,83 @@ static const FixDef FIXES[] = {
      {{"e0f3ccfaf50065ae4ea01eb5aeb13b1a", "v131072: starts on a console with these two changes (nx2-flow issue 52)"}}},
 };
 
-int fixes_apply(uint64_t program_id, const uint64_t *other_saves, int nother, FixModule *modules, int count,
-                FixRecord *out, int max, unsigned *changed) {
+int fixes_apply(uint64_t program_id, const uint64_t *other_saves, int nother, bool auto_logo, FixModule *modules,
+                int count, FixRecord *out, int max, unsigned *changed) {
     *changed = 0;
     NsoImage *main = NULL, *sdk = NULL;
-    int main_i = -1;
+    int main_i = -1, sdk_i = -1;
     for (int i = 0; i < count; i++) {
         if (!strcmp(modules[i].name, "main")) {
             main = modules[i].nso;
             main_i = i;
         }
-        if (!strcmp(modules[i].name, "sdk")) sdk = modules[i].nso;
+        if (!strcmp(modules[i].name, "sdk")) {
+            sdk = modules[i].nso;
+            sdk_i = i;
+        }
     }
     int n = 0;
     for (size_t k = 0; k < sizeof(FIXES) / sizeof(FIXES[0]) && n < max; k++) {
         const FixDef *d = &FIXES[k];
         bool any = !d->program;
-        bool wanted = !any ? d->program == program_id
-                    : !main ? false
-                    : !strcmp(d->id, "play-statistics") ? fixes_asks_play_statistics(main)
-                    : !strcmp(d->id, "device-save") ? program_id != MK8DX && fixes_imports(main, DEVICE)
-                    : nother > 0 && fixes_checks_other_saves(main);
+        bool is_auto_logo = !strcmp(d->id, "auto-startup-logo");
+        bool is_s2e_romfs = !strcmp(d->id, "s2e-program0-romfs");
+        bool is_s2e_conorig = !strcmp(d->id, "s2e-merged-conorig");
+        bool targets_sdk = is_auto_logo || is_s2e_romfs;
+        bool wanted = false;
+        if (!any) {
+            wanted = d->program == program_id;
+        } else if (!strcmp(d->id, "other-game-saves")) {
+            wanted = main && nother > 0 && fixes_checks_other_saves(main);
+        } else if (!strcmp(d->id, "play-statistics")) {
+            wanted = main && fixes_asks_play_statistics(main);
+        } else if (!strcmp(d->id, "device-save")) {
+            wanted = main && program_id != MK8DX && fixes_imports(main, DEVICE);
+        } else if (is_auto_logo) {
+            wanted = auto_logo && sdk && !nso_is32(sdk) && fixes_defined(sdk, OE_INITIALIZE) > 0 &&
+                     fixes_defined(sdk, OE_FINISH_LOGO) > 0 &&
+                     hf_imports_any(modules, count, OE_INITIALIZE, false) &&
+                     !hf_imports_any(modules, count, OE_FINISH_LOGO, false);
+        } else if (is_s2e_romfs) {
+            if ((program_id >> 56) == 0x04 && (program_id & 0xfff) != 0 && sdk && !nso_is32(sdk)) {
+                bool has_mount =
+                    fixes_defined(sdk, FS_MOUNT_ROM_IDX) > 0 && fixes_defined(sdk, FS_MOUNT_ROM_SELF) > 0;
+                bool has_query =
+                    fixes_defined(sdk, FS_QUERY_ROM_IDX) > 0 && fixes_defined(sdk, FS_QUERY_ROM_SELF) > 0;
+                wanted = has_mount || has_query;
+            }
+        } else if (is_s2e_conorig) {
+            wanted = (program_id >> 56) == 0x04 && main && !nso_is32(main) &&
+                     find_s2e_merged_conorig(main, NULL, NULL, NULL);
+        }
         if (!wanted) continue;
         FixRecord *r = &out[n++];
         memset(r, 0, sizeof(*r));
         snprintf(r->id, sizeof(r->id), "%s", d->id);
         snprintf(r->title, sizeof(r->title), "%s", d->title);
         r->any_game = any;
-        if (!main) {
-            not_placed(r, "the game has no main module");
+        NsoImage *target = targets_sdk ? sdk : main;
+        int target_i = targets_sdk ? sdk_i : main_i;
+        if (!target) {
+            not_placed(r, targets_sdk ? "the game has no sdk module" : "the game has no main module");
             continue;
         }
-        hex(main->build_id, 16, r->build);
+        hex((main ? main : target)->build_id, 16, r->build);
         for (int b = 0; b < 3 && d->builds[b][0]; b++)
             if (!strcmp(d->builds[b][0], r->build)) snprintf(r->build_note, sizeof(r->build_note), "%s", d->builds[b][1]);
-        uint8_t *saved = malloc((size_t)main->image_size);
-        uint32_t saved_text = main->size[0];
+        uint8_t *saved = malloc((size_t)target->image_size);
+        uint32_t saved_text = target->size[0];
         if (!saved) {
             not_placed(r, "not enough memory");
             continue;
         }
-        memcpy(saved, main->image, (size_t)main->image_size);
+        memcpy(saved, target->image, (size_t)target->image_size);
         bool ok;
         if (!strcmp(d->id, "other-game-saves")) ok = fix_other_saves(main, other_saves, nother, r);
         else if (!strcmp(d->id, "play-statistics")) ok = play_statistics(main, r);
+        else if (is_auto_logo) ok = fix_auto_startup_logo(sdk, r);
+        else if (is_s2e_romfs) ok = fix_s2e_program0_romfs(sdk, r);
+        else if (is_s2e_conorig) ok = fix_s2e_merged_conorig(main, r);
         else if (!strcmp(d->id, "md2-cache-storage")) ok = md2(main, r->build, r);
         else if (!strcmp(d->id, "mk8dx-device-save"))
             ok = nso_is32(main) ? device_32(main, r, "CommonSave", "UserSave") : device_64(main, r, "CommonSave", "UserSave");
@@ -1362,12 +1730,12 @@ int fixes_apply(uint64_t program_id, const uint64_t *other_saves, int nother, Fi
         else if (!strcmp(d->id, "oot-temporary-storage")) ok = temp_storage(main, r);
         else ok = sdk ? smo_apply(modules, count, main, sdk, r) : not_placed(r, "the game has no sdk module");
         if (ok) {
-            for (int c = 0; c < r->count; c++) wr32(main->image + r->changes[c].addr, r->changes[c].new_word);
+            for (int c = 0; c < r->count; c++) wr32(target->image + r->changes[c].addr, r->changes[c].new_word);
             r->status = FIX_APPLIED;
-            *changed |= 1u << main_i;
+            *changed |= 1u << target_i;
         } else {
-            memcpy(main->image, saved, (size_t)main->image_size);
-            main->size[0] = saved_text;
+            memcpy(target->image, saved, (size_t)target->image_size);
+            target->size[0] = saved_text;
         }
         free(saved);
     }

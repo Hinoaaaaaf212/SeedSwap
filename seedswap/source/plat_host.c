@@ -642,6 +642,7 @@ int apps_list(AppEntry *out, int max) {
         char id[17] = "";
         const char *eq = memchr(p, '=', k);
         if (eq && eq - p == 16) {
+            memset(&out[n], 0, sizeof(out[n]));
             memcpy(id, p, 16);
             out[n].id = strtoull(id, NULL, 16);
             snprintf(out[n].name, sizeof(out[n].name), "%.*s", (int)(k - 17), eq + 1);

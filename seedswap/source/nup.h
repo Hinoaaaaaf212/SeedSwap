@@ -45,6 +45,10 @@ typedef struct {
 } NupControl;
 
 bool nup_control(const Nup *n, const NupTitle *t, NupControl *out);
+void nup_display_version(const Nup *n, char *out, size_t outn);
+void nup_publisher(const Nup *n, char *out, size_t outn);
+bool nup_icon(const Nup *n, uint8_t **out, size_t *size);
+bool nup_nacp(const Nup *n, uint8_t out[0x4000]);
 void nup_field_text(NupField field, char *out, size_t outn);
 NupField nup_preferred_name(NupField list);
 NupField nup_localized(NupField list, const char *tag, size_t len, const char *alias);

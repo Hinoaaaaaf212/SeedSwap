@@ -108,6 +108,8 @@ bool nca_read_ctr_at(Nca *n, uint64_t pos, uint64_t ctr_off, void *buf, size_t l
 bool nca_section_read(Nca *n, const NcaSection *s, uint64_t off, void *buf, size_t len);
 
 const uint8_t *pkg_romfs_file(const uint8_t *img, size_t size, const char *name, size_t *len);
+int64_t pkg_romfs_dir(const uint8_t *img, size_t size, const char *dir_name);
+const uint8_t *pkg_romfs_file_in(const uint8_t *img, size_t size, const char *dir, const char *name, size_t *len);
 #define NACP_SIZE 0x4000
 #define NACP_TITLES_FORMAT 0x3215
 #define NACP_LANGUAGE_COUNT 18
@@ -139,7 +141,10 @@ typedef struct {
     uint64_t save_user_max, save_user_journal_max, save_device_max, save_device_journal_max;
     uint64_t cache_storage, cache_storage_journal;
     uint32_t languages;
+    bool has_nacp;
+    bool logo_manual;
 } PkgControl;
 
 bool pkg_control(Pkg *base, Pkg *update, int index, PkgControl *out);
+bool pkg_control_from_nacp(const uint8_t *nacp, size_t nacp_len, PkgControl *out);
 void pkg_control_free(PkgControl *c);

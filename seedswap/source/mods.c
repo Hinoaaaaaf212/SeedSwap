@@ -18,7 +18,7 @@
 #define WALK_DEPTH 24
 #define PATH_LEN 768
 #define CODE_DIR "mods-code"
-#define EXEFS_MAX (256u << 20)
+#define EXEFS_MAX STAGE_EXEFS_MAX
 #define PATCH_MAX (16u << 20)
 #define PFS_MAX 32
 
@@ -375,6 +375,15 @@ static bool find_root(const char *mod, uint64_t tid, char *out, size_t n) {
         snprintf(out, n, "%s%s", mod, sub);
         if (has_parts(out)) return true;
     }
+    if ((tid >> 56) == 0x04 && (tid & 0xFFFull)) {
+        uint64_t app = tid & ~0xFFFull;
+        for (size_t i = 1; i < sizeof(WRAP) / sizeof(*WRAP); i++) {
+            char sub[64];
+            snprintf(sub, sizeof(sub), WRAP[i], (unsigned long long)app);
+            snprintf(out, n, "%s%s", mod, sub);
+            if (has_parts(out)) return true;
+        }
+    }
     return false;
 }
 
@@ -414,7 +423,15 @@ static bool title_dir(uint64_t tid, char *out, size_t n) {
     snprintf(out, n, "%s/%016llx", MODS_DIR, (unsigned long long)tid);
     if (exists(out, true, NULL)) return true;
     snprintf(out, n, "%s/%016llX", MODS_DIR, (unsigned long long)tid);
-    return exists(out, true, NULL);
+    if (exists(out, true, NULL)) return true;
+    if ((tid >> 56) == 0x04 && (tid & 0xFFFull)) {
+        uint64_t app = tid & ~0xFFFull;
+        snprintf(out, n, "%s/%016llx", MODS_DIR, (unsigned long long)app);
+        if (exists(out, true, NULL)) return true;
+        snprintf(out, n, "%s/%016llX", MODS_DIR, (unsigned long long)app);
+        return exists(out, true, NULL);
+    }
+    return false;
 }
 
 int mods_scan(uint64_t title_id, const char *game_dir, ModSet *out) {

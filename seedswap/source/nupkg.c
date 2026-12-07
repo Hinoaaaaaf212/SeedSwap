@@ -129,6 +129,8 @@ static const uint8_t ICON[] = {
     0x3f,0xff,0xd9,
 };
 
+static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+static uint64_t rd64(const uint8_t *p) { return (uint64_t)rd32(p) | (uint64_t)rd32(p + 4) << 32; }
 static void wr16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
 static void wr32(uint8_t *p, uint32_t v) { for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> 8 * i); }
 static void wr64(uint8_t *p, uint64_t v) { for (int i = 0; i < 8; i++) p[i] = (uint8_t)(v >> 8 * i); }
@@ -159,25 +161,33 @@ typedef struct {
 
 bool nupkg_pfs_head(const uint8_t *pfs, size_t size, uint8_t fs[0x200], uint8_t **head, size_t *head_size,
                     uint64_t *section_size) {
-    size_t blocks = (size + PFS_BLOCK - 1) / PFS_BLOCK, table = 32 * blocks, body_at = (size_t)align_up(table, 0x200);
-    uint8_t *t = blocks ? calloc(1, body_at) : NULL;
+    if (!size) return false;
+    uint32_t block = PFS_BLOCK;
+    while ((uint64_t)size > (uint64_t)block * (block / 32u) && block < (1u << 24)) block <<= 1;
+    if ((uint64_t)size > (uint64_t)block * (block / 32u)) return false;
+    size_t blocks = (size - 1) / block + 1;
+    size_t table = 32 * blocks, body_at = (size_t)align_up(table, 0x200);
+    uint8_t *t = calloc(1, body_at);
     if (!t) return false;
-    for (size_t b = 0; b < blocks; b++)
-        fsha256(pfs + b * PFS_BLOCK, size - b * PFS_BLOCK < PFS_BLOCK ? size - b * PFS_BLOCK : PFS_BLOCK, t + 32 * b);
+    for (size_t b = 0; b < blocks; b++) {
+        size_t off = b * (size_t)block;
+        size_t chunk = size - off < block ? size - off : block;
+        fsha256(pfs + off, chunk, t + 32 * b);
+    }
     memset(fs, 0, 0x200);
     fs[0] = 2;
     fs[2] = 1;
     fs[3] = 2;
     fs[4] = 1;
     fsha256(t, table, fs + 8);
-    wr32(fs + 0x28, PFS_BLOCK);
+    wr32(fs + 0x28, block);
     wr32(fs + 0x2c, 2);
     wr64(fs + 0x38, table);
     wr64(fs + 0x40, body_at);
     wr64(fs + 0x48, size);
     *head = t;
     *head_size = body_at;
-    *section_size = align_up(body_at + size, 0x200);
+    *section_size = align_up((uint64_t)body_at + (uint64_t)size, 0x200);
     return true;
 }
 
@@ -403,6 +413,7 @@ static uint32_t language_flags(NupField nacp) {
 static bool write_titles(uint8_t *nacp, PkgNacpTitle *titles, bool packed) {
     if (!packed) {
         memcpy(nacp, titles, NACP_TITLE_BYTES);
+        nacp[NACP_TITLES_FORMAT] = 0;
         return true;
     }
     z_stream z = {0};
@@ -420,15 +431,41 @@ static bool write_titles(uint8_t *nacp, PkgNacpTitle *titles, bool packed) {
     return ok;
 }
 
-static void make_nacp(uint8_t *nacp, uint32_t languages, uint64_t id, const char *display_version) {
-    nacp[0x3025] = 1;
+static void make_nacp(uint8_t *nacp, uint32_t languages, uint64_t app_id, uint64_t src_id, const char *display_version,
+                      bool from_source) {
     wr32(nacp + NACP_LANGUAGES, languages);
-    wr64(nacp + 0x3038, id);
-    snprintf((char *)nacp + 0x3060, 0x10, "%s", display_version);
-    wr64(nacp + 0x3070, id + 0x1000);
-    wr64(nacp + 0x3078, id);
-    nacp[0x3214] = 3;
-    nacp[0x3217] = 1;
+    if (!from_source) {
+        nacp[0x3025] = 1;
+        wr64(nacp + 0x3038, app_id);
+        snprintf((char *)nacp + 0x3060, 0x10, "%s", display_version);
+        wr64(nacp + 0x3070, app_id + 0x1000);
+        wr64(nacp + 0x3078, app_id);
+        nacp[0x3214] = 3;
+    } else {
+        if (display_version[0]) snprintf((char *)nacp + 0x3060, 0x10, "%s", display_version);
+        nacp[0x3212] = 0;
+        nacp[0x3216] = 0;
+        nacp[0x34d0] = 0;
+        nacp[0x34d1] = 0;
+        wr32(nacp + 0x34d4, 0);
+        memset(nacp + 0x3448, 0, 0x88);
+        nacp[0x318a] &= (uint8_t)~3u;
+        if (src_id != app_id) {
+            wr64(nacp + 0x3038, app_id);
+            wr64(nacp + 0x3078, app_id);
+            if ((app_id >> 56) == 0x04) {
+                wr16(nacp + 0x34e0, 0x0401);
+                wr64(nacp + 0x34e8, app_id);
+            }
+        } else if ((app_id >> 56) == 0x04) {
+            uint64_t ref = rd64(nacp + 0x34e8);
+            if ((ref >> 56) == 0x01 && (ref & 0x00FFFFFFFFFFF000ull) == (app_id & 0x00FFFFFFFFFFF000ull)) {
+                wr16(nacp + 0x34e0, 0x0401);
+                wr64(nacp + 0x34e8, app_id);
+            }
+        }
+    }
+    if ((app_id >> 56) == 0x04) nacp[0x3217] = 1;
 }
 
 static NupField home_icon(NupField icon, uint8_t **owned) {
@@ -458,7 +495,7 @@ static void fill_localized(const NupControl *m, int i, bool primary, PkgNacpTitl
         *icon = home_icon(nup_localized(m->icons, lang->tag, len, alias), owned);
 }
 
-static uint8_t *make_control(const Nup *n, char name[0x200], const NupHomeStyle *style, uint64_t id,
+static uint8_t *make_control(const Nup *n, char name[0x200], const NupHomeStyle *style, uint64_t app_id, uint64_t src_id,
                              char version[32], size_t *size, char *err, size_t errn) {
     NupField icon = {style->icon, style->icon && style->icon_size <= UINT32_MAX ? (uint32_t)style->icon_size : 0};
     const NupTitle *newest = nup_newest(n), *game = nup_base(n);
@@ -468,6 +505,7 @@ static uint8_t *make_control(const Nup *n, char name[0x200], const NupHomeStyle 
     uint8_t *nacp = calloc(1, NACP_SIZE);
     uint8_t *owned[NACP_LANGUAGE_COUNT] = {0}, *default_owned = NULL, *img = NULL;
     NupField art[NACP_LANGUAGE_COUNT] = {0}, default_icon = icon;
+    bool have_nacp = false;
     if (!titles || !nacp) goto done;
     for (int i = 0; i < NACP_LANGUAGE_COUNT; i++) art[i] = icon;
 
@@ -478,6 +516,10 @@ static uint8_t *make_control(const Nup *n, char name[0x200], const NupHomeStyle 
         if (!nup_control(n, order[k], m)) {
             snprintf(err, errn, "The .nup cannot be read.");
             goto done;
+        }
+        if (!have_nacp && m->nacp.data && m->nacp.size >= NACP_SIZE) {
+            memcpy(nacp + 0x3000, m->nacp.data + 0x3000, NACP_SIZE - 0x3000);
+            have_nacp = true;
         }
         if (!languages) languages = language_flags(m->nacp);
         if (!default_name[0]) nup_field_text(m->name, default_name, sizeof(default_name));
@@ -508,7 +550,7 @@ static uint8_t *make_control(const Nup *n, char name[0x200], const NupHomeStyle 
             fill_localized(&meta[k], i, true, &titles[i], &art[i], &owned[i]);
 
     const uint32_t known = (1u << NACP_LANGUAGE_COUNT) - 1, plain = (1u << NACP_PLAIN_TITLES) - 1;
-    bool matching_game = style->lookup_id == id;
+    bool matching_game = style->lookup_id == app_id || style->lookup_id == src_id;
     if (!languages && matching_game) languages = style->store_languages;
     if (!(languages & known)) languages = plain;
     uint32_t display = languages & known;
@@ -540,7 +582,7 @@ static uint8_t *make_control(const Nup *n, char name[0x200], const NupHomeStyle 
         files[count++] = (StagePfsFile){icon_names[i], chosen.data, chosen.size};
     }
     if (!write_titles(nacp, titles, packed)) goto done;
-    make_nacp(nacp, languages, id, version);
+    make_nacp(nacp, languages, app_id, src_id, version, have_nacp);
     img = nupkg_small_romfs(files, count, size);
 done:
     for (int i = 0; i < NACP_LANGUAGE_COUNT; i++) free(owned[i]);
@@ -593,11 +635,24 @@ bool nupkg_build(const char *nup_path, const NupHomeStyle *style, char *out_path
         goto done;
     }
     const NupTitle *newest = nup_newest(n);
-    uint64_t id = nup_base(n)->title_id;
+    uint64_t id = newest->title_id & ~0x800ull;
     uint32_t version = newest->version;
     if (!nup_exefs(n, newest, id, &x, err, errn)) goto done;
+    stage_exefs_strip_injected(&x);
+    const uint64_t app_id = id & ~0xfffull;
+    if (id != app_id) {
+        uint32_t aci = x.game_npdm_size >= 0x80 ? rd32(x.game_npdm + 0x70) : 0;
+        uint32_t aci_sz = x.game_npdm_size >= 0x80 ? rd32(x.game_npdm + 0x74) : 0;
+        if (x.game_npdm_size < 0x80 || memcmp(x.game_npdm, "META", 4) != 0 ||
+            (uint64_t)aci + 0x18 > x.game_npdm_size || aci_sz < 0x18 ||
+            memcmp(x.game_npdm + aci, "ACI0", 4) != 0) {
+            snprintf(err, errn, "The game's main.npdm cannot be normalized for HOME.");
+            goto done;
+        }
+        wr64(x.game_npdm + aci + 0x10, app_id);
+    }
     nsp_name_from_file(nup_path, name, sizeof(name));
-    if (!name[0]) snprintf(name, sizeof(name), "%016llx", (unsigned long long)id);
+    if (!name[0]) snprintf(name, sizeof(name), "%016llx", (unsigned long long)app_id);
     if (!stage_image(&x, x.game_npdm, x.game_npdm_size, STAGE_NPDM_PAD, &code, &code_size, err, errn)) goto done;
     stage_exefs_free(&x);
 
@@ -607,19 +662,20 @@ bool nupkg_build(const char *nup_path, const NupHomeStyle *style, char *out_path
     if (!(romfs = nupkg_small_romfs(&note, 1, &romfs_size)) || !pfs_section(&nca[0], code, code_size) ||
         !ivfc_section(&nca[0], romfs, romfs_size))
         goto done;
-    nca_finish(&nca[0], NCA_PROGRAM, id);
+    nca_finish(&nca[0], NCA_PROGRAM, app_id);
 
-    control = make_control(n, name, style, id, display_version, &control_size, err, errn);
+    control = make_control(n, name, style, app_id, id, display_version, &control_size, err, errn);
     if (!control || !ivfc_section(&nca[1], control, control_size)) goto done;
-    nca_finish(&nca[1], NCA_CONTROL, id);
+    nca_finish(&nca[1], NCA_CONTROL, app_id);
 
     uint8_t cnmt[0x20 + 0x10 + 2 * 0x38 + 0x20] = {0};
-    wr64(cnmt, id);
+    wr64(cnmt, app_id);
     wr32(cnmt + 8, version);
     cnmt[0xc] = META_APPLICATION;
+    if ((app_id >> 56) == 0x04) cnmt[0xd] = 1;
     wr16(cnmt + 0xe, 0x10);
     wr16(cnmt + 0x10, 2);
-    wr64(cnmt + 0x20, id | 0x800);
+    wr64(cnmt + 0x20, app_id | 0x800);
     for (int i = 0; i < 2; i++) {
         uint8_t *r = cnmt + 0x30 + 0x38 * i;
         memcpy(r, nca[i].sha, 32);
@@ -629,14 +685,14 @@ bool nupkg_build(const char *nup_path, const NupHomeStyle *style, char *out_path
         r[0x36] = i ? CONTENT_CONTROL : CONTENT_PROGRAM;
     }
     char cnmt_name[48];
-    snprintf(cnmt_name, sizeof(cnmt_name), "Application_%016llx.cnmt", (unsigned long long)id);
+    snprintf(cnmt_name, sizeof(cnmt_name), "Application_%016llx.cnmt", (unsigned long long)app_id);
     StagePfsFile mf = {cnmt_name, cnmt, sizeof(cnmt)};
     size_t mh = stage_pfs0_header(&mf, 1, NULL);
     if (!(meta = malloc(mh + sizeof(cnmt)))) goto done;
     stage_pfs0_header(&mf, 1, meta);
     memcpy(meta + mh, cnmt, sizeof(cnmt));
     if (!pfs_section(&nca[2], meta, mh + sizeof(cnmt))) goto done;
-    nca_finish(&nca[2], NCA_META, id);
+    nca_finish(&nca[2], NCA_META, app_id);
 
     StagePfsFile pf[3];
     for (int i = 0; i < 3; i++) pf[i] = (StagePfsFile){nca[i].name, (const uint8_t *)&nca[i], (size_t)nca[i].size};
@@ -651,7 +707,7 @@ bool nupkg_build(const char *nup_path, const NupHomeStyle *style, char *out_path
         snprintf(err, errn, "The SD card needs %s free to add this game to HOME.", need);
         goto done;
     }
-    snprintf(out_path, outn, "%s/%016llx.nsp", NUPKG_DIR, (unsigned long long)id);
+    snprintf(out_path, outn, "%s/%016llx.nsp", NUPKG_DIR, (unsigned long long)app_id);
     if (vfs_stat(VFS_SD, out_path, NULL, NULL) == 0) vfs_delete(VFS_SD, out_path);
     if (!mkdirs(VFS_SD, NUPKG_DIR) || vfs_create(VFS_SD, out_path, total) != 0 || !(out = vfs_open(VFS_SD, out_path, true))) {
         snprintf(err, errn, "%s cannot be written (%s).", out_path, vfs_last_error());
@@ -663,8 +719,8 @@ bool nupkg_build(const char *nup_path, const NupHomeStyle *style, char *out_path
     ok = ok && vfs_flush(out) == 0;
     if (o.stopped) snprintf(err, errn, "Stopped.");
     else if (!ok) snprintf(err, errn, "%s cannot be written (%s).", out_path, vfs_last_error());
-    else app_log("HOME: %s made from the .nup: %016llx v%u (%s) \"%s\", %lld bytes", out_path,
-                 (unsigned long long)id, version, display_version, name, (long long)total);
+    else app_log("HOME: %s made from the .nup: %016llx (src %016llx) v%u (%s) \"%s\", %lld bytes", out_path,
+                 (unsigned long long)app_id, (unsigned long long)id, version, display_version, name, (long long)total);
 done:
     if (out) vfs_close(out);
     if (!ok && out_path[0] && vfs_stat(VFS_SD, out_path, NULL, NULL) == 0) vfs_delete(VFS_SD, out_path);

@@ -666,6 +666,111 @@ int plat_error_reports(ErrorReport *out, int max) {
     return n;
 }
 
+static Result apps_open_control_storage(FsStorage *out, const char *path, u8 attributes) {
+    const struct { u8 attr; u8 pad[3]; u32 type; } in = {attributes, {0}, 3};
+    char send[FS_MAX_PATH] = {0};
+    size_t len = strnlen(path, sizeof(send));
+    if (len >= sizeof(send)) return MAKERESULT(Module_Libnx, LibnxError_BadInput);
+    memcpy(send, path, len + 1);
+    Service *fsp = fsGetServiceSession();
+    serviceAssumeDomain(fsp);
+    return serviceDispatchIn(fsp, 206, in,
+        .buffer_attrs = {SfBufferAttr_HipcPointer | SfBufferAttr_In},
+        .buffers = {{send, sizeof(send)}},
+        .out_num_objects = 1,
+        .out_objects = &out->s);
+}
+
+static void apps_ncm_probe(u64 app_id, char *name, size_t cap, bool *is_edition) {
+    NsApplicationContentMetaStatus st[32] = {0};
+    s32 count = 0;
+    if (R_FAILED(nsListApplicationContentMetaStatus(app_id, 0, st, 16, &count))) return;
+    if (count > 16) count = 16;
+    const s32 ns_count = count;
+    static const u8 probe_st[] = {NcmStorageId_GameCard, NcmStorageId_SdCard, NcmStorageId_BuiltInUser};
+    for (s32 i = 0; i < ns_count; i++) {
+        if (st[i].storageID != NcmStorageId_None) continue;
+        if (st[i].meta_type != NcmContentMetaType_Patch && st[i].meta_type != NcmContentMetaType_Application)
+            continue;
+        for (size_t s = 0; s < sizeof(probe_st) && count < 32; s++) {
+            bool dup = false;
+            for (s32 j = 0; j < count; j++)
+                dup |= st[j].application_id == st[i].application_id &&
+                       st[j].meta_type == st[i].meta_type && st[j].storageID == probe_st[s];
+            if (dup) continue;
+            st[count] = st[i];
+            st[count].storageID = probe_st[s];
+            count++;
+        }
+    }
+    if (R_FAILED(ncmInitialize())) return;
+    static const u8 wanted_types[] = {NcmContentMetaType_Patch, NcmContentMetaType_Application};
+    bool need_name = name && cap && !name[0];
+    bool need_edition = is_edition && !*is_edition && (app_id >> 56) == 0x01;
+    for (size_t w = 0; w < sizeof(wanted_types) && (need_name || need_edition); w++) {
+        for (s32 i = 0; i < count && (need_name || need_edition); i++) {
+            if (st[i].meta_type != wanted_types[w] || st[i].storageID == NcmStorageId_None) continue;
+            NcmContentMetaDatabase db = {0};
+            if (R_FAILED(ncmOpenContentMetaDatabase(&db, st[i].storageID))) continue;
+            NcmContentMetaKey key = {0};
+            Result rc = ncmContentMetaDatabaseGetLatestContentMetaKey(&db, &key, st[i].application_id);
+            NcmContentInfo infos[32] = {0};
+            s32 written = 0;
+            if (R_SUCCEEDED(rc))
+                rc = ncmContentMetaDatabaseListContentInfo(&db, &written, infos, 32, &key, 0);
+            ncmContentMetaDatabaseClose(&db);
+            if (R_FAILED(rc)) continue;
+            bool have_ctl = false;
+            u8 ctl_offset = 0;
+            NcmContentId ctl_id = {0};
+            u8 ctl_attr = 0;
+            for (s32 j = 0; j < written; j++) {
+                if (need_edition && infos[j].content_type == NcmContentType_Program &&
+                    infos[j].id_offset > 0 && (infos[j].attr & 0x0f) != 0) {
+                    *is_edition = true;
+                    need_edition = false;
+                }
+                if (need_name && infos[j].content_type == NcmContentType_Control) {
+                    u8 a = infos[j].attr & 0x0f;
+                    bool better = !have_ctl || (a != 0 && ctl_attr == 0) ||
+                                  (a != 0 && ctl_attr != 0 && infos[j].id_offset > ctl_offset) ||
+                                  (a == 0 && ctl_attr == 0 && infos[j].id_offset < ctl_offset);
+                    if (better) {
+                        ctl_id = infos[j].content_id;
+                        ctl_attr = a;
+                        ctl_offset = infos[j].id_offset;
+                        have_ctl = true;
+                    }
+                }
+            }
+            if (need_name && have_ctl) {
+                NcmContentStorage cs = {0};
+                char path[FS_MAX_PATH] = {0};
+                if (R_SUCCEEDED(ncmOpenContentStorage(&cs, st[i].storageID))) {
+                    rc = ncmContentStorageGetPath(&cs, path, sizeof(path), &ctl_id);
+                    ncmContentStorageClose(&cs);
+                    FsStorage storage = {0};
+                    if (R_SUCCEEDED(rc) && R_SUCCEEDED(apps_open_control_storage(&storage, path, ctl_attr))) {
+                        if (R_SUCCEEDED(romfsMountFromStorage(storage, 0, "ssctl"))) {
+                            FILE *f = fopen("ssctl:/Acd_1/control.nacp", "rb");
+                            if (!f) f = fopen("ssctl:/control.nacp", "rb");
+                            uint8_t *nacp = f ? malloc(0x4000) : NULL;
+                            if (f && nacp && fread(nacp, 1, 0x4000, f) == 0x4000) {
+                                pkg_nacp_names(nacp, 0x4000, name, cap, NULL, 0);
+                                if (name[0]) need_name = false;
+                            }
+                            free(nacp);
+                            if (f) fclose(f);
+                            romfsUnmount("ssctl");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ncmExit();
+}
+
 int apps_list(AppEntry *out, int max) {
     if (R_FAILED(nsInitialize())) return -1;
     NsApplicationControlData *cd = malloc(APPS_CONTROL_SIZE);
@@ -677,8 +782,8 @@ int apps_list(AppEntry *out, int max) {
         if (R_FAILED(nsListApplicationRecord(recs, 32, offset, &got)) || got <= 0) break;
         for (s32 i = 0; i < got && n < max; i++) {
             AppEntry *e = &out[n++];
+            memset(e, 0, sizeof(*e));
             e->id = recs[i].application_id;
-            e->name[0] = 0;
             e->platform = -1;
             NsApplicationDeliveryInfo di;
             s32 total = 0;
@@ -692,6 +797,8 @@ int apps_list(AppEntry *out, int max) {
                                e->name, sizeof(e->name), NULL, 0);
             else
                 last_rc = rc;
+            if (!e->name[0] || (e->id >> 56) == 0x01)
+                apps_ncm_probe(e->id, e->name, sizeof(e->name), &e->edition);
             named += e->name[0] != 0;
         }
         offset += got;
@@ -901,15 +1008,20 @@ int plat_read_program_policy(uint64_t program, uint8_t **npdm, size_t *n, uint8_
     *n = 0;
     Service ldr;
     bool owned = false;
-    if (R_FAILED(open_loader_root(&ldr, &owned))) return -1;
+    Result last_rc = open_loader_root(&ldr, &owned);
+    if (R_FAILED(last_rc)) {
+        app_log("host %016llx: cannot open fsp-ldr root (0x%x)", (unsigned long long)program, (unsigned)last_rc);
+        return -1;
+    }
     int found = -1;
     for (int a = program >> 56 == 0x04 ? 1 : 0; a >= 0 && found; a--)
         for (size_t s = 0; s < sizeof(STORAGES) && found; s++) {
             const struct {
                 u8 attributes;
                 u8 storage_id;
+                u8 pad[6];
                 u64 program_id;
-            } in = {(u8)a, STORAGES[s], program};
+            } in = {(u8)a, STORAGES[s], {0}, program};
             static u8 code_info[0x1a4];
             FsFileSystem code;
             FsFile f;
@@ -917,16 +1029,20 @@ int plat_read_program_policy(uint64_t program, uint8_t **npdm, size_t *n, uint8_
             u64 got = 0;
             memset(&code, 0, sizeof(code));
             memset(code_info, 0, sizeof(code_info));
-            if (R_FAILED(serviceDispatchIn(&ldr, 0, in,
+            Result rc = serviceDispatchIn(&ldr, 0, in,
                     .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_Out},
                     .buffers = {{code_info, sizeof(code_info)}},
                     .out_num_objects = 1,
-                    .out_objects = &code.s)))
+                    .out_objects = &code.s);
+            if (R_FAILED(rc)) {
+                last_rc = rc;
                 continue;
-            if (R_SUCCEEDED(fsFsOpenFile(&code, "/main.npdm", FsOpenMode_Read, &f))) {
+            }
+            if (code_info[0x1a0] == 1 && R_SUCCEEDED(fsFsOpenFile(&code, "/main.npdm", FsOpenMode_Read, &f))) {
                 uint8_t *d = NULL;
-                if (R_SUCCEEDED(fsFileGetSize(&f, &size)) && size > 0 && size <= 0x10000 && (d = malloc((size_t)size)) &&
-                    R_SUCCEEDED(fsFileRead(&f, 0, d, (u64)size, 0, &got)) && got == (u64)size) {
+                if (R_SUCCEEDED(fsFileGetSize(&f, &size)) && size >= 0x80 && size <= 0x10000 &&
+                    (d = malloc((size_t)size)) && R_SUCCEEDED(fsFileRead(&f, 0, d, (u64)size, 0, &got)) &&
+                    got == (u64)size) {
                     *npdm = d;
                     *n = (size_t)size;
                     memcpy(info, code_info, sizeof(code_info));
@@ -939,6 +1055,8 @@ int plat_read_program_policy(uint64_t program, uint8_t **npdm, size_t *n, uint8_
             fsFsClose(&code);
         }
     if (owned) serviceClose(&ldr);
+    if (found != 0)
+        app_log("host %016llx: console policy read failed (last 0x%x)", (unsigned long long)program, (unsigned)last_rc);
     return found;
 }
 
@@ -1036,8 +1154,13 @@ int home_open(HomeWhere where) {
         return home_fail(what, rc);
     }
     rc = nsInitialize();
-    if (R_SUCCEEDED(rc)) rc = nsGetApplicationManagerInterface(&g_home_am);
     if (R_FAILED(rc)) {
+        ncmContentMetaDatabaseClose(&g_home_db); ncmContentStorageClose(&g_home_cs); ncmExit();
+        return home_fail("ns", rc);
+    }
+    rc = nsGetApplicationManagerInterface(&g_home_am);
+    if (R_FAILED(rc)) {
+        nsExit();
         ncmContentMetaDatabaseClose(&g_home_db); ncmContentStorageClose(&g_home_cs); ncmExit();
         return home_fail("ns", rc);
     }

@@ -22,6 +22,7 @@ static const char *CALLED[AOC_CALLEES] = {
     "_ZN2nn2fs28QueryMountRomOnFileCacheSizeEPmNS0_10FileHandleE",
 };
 static const char *MOUNT_ROM = "_ZN2nn2fs8MountRomEPKcPvm";
+static const char *MOUNT_ROM_IDX = "_ZN2nn2fs8MountRomEPKciPvm";
 static const char *NAMES[AOC_TARGETS] = {"CountAddOnContent", "ListAddOnContent", "QueryMountAddOnContentCacheSize",
                                          "MountAddOnContent"};
 
@@ -272,6 +273,90 @@ bool aoc_module_mounts(const NsoImage *nso) {
     return false;
 }
 
+typedef struct {
+    char names[8][32];
+    int distinct;
+    int calls;
+    int unnamed;
+    uint32_t first_unnamed;
+} MountScan;
+
+static void scan_mount_rom_calls(const NsoImage *main, long stub, MountScan *ms) {
+    memset(ms, 0, sizeof(*ms));
+    if (stub < 0) return;
+    for (uint32_t at = 0; at + 4 <= main->size[0]; at += 4) {
+        uint32_t w = rd32(main->image + at);
+        if (w >> 26 != 0x25 || branch_target(w, at) != stub) continue;
+        char name[32];
+        if (!string_argument(main, at, name, sizeof(name))) {
+            if (!ms->unnamed++) ms->first_unnamed = at;
+            continue;
+        }
+        bool seen = false;
+        for (int i = 0; i < ms->distinct; i++)
+            if (!strcmp(ms->names[i], name)) seen = true;
+        if (!seen && ms->distinct < 8) snprintf(ms->names[ms->distinct++], sizeof(ms->names[0]), "%s", name);
+        ms->calls++;
+    }
+}
+
+static bool resolve_mount_scan(const NsoImage *main, const MountScan *ms, bool allow_secondary, char *out,
+                               size_t out_sz, char *err, size_t errn) {
+    int found = 0;
+    if (ms->distinct == 1) {
+        snprintf(out, out_sz, "%s", ms->names[0]);
+        found = ms->calls;
+    } else if (ms->distinct > 1) {
+        int picked = -1;
+        if (allow_secondary) {
+            char nrr[32];
+            if (nrr_mount_name(main, nrr, sizeof(nrr))) {
+                for (int i = 0; i < ms->distinct; i++)
+                    if (!strcmp(ms->names[i], nrr)) picked = i;
+            }
+            if (picked < 0) {
+                int non_conorig = 0, last = -1;
+                for (int i = 0; i < ms->distinct; i++)
+                    if (strcmp(ms->names[i], "conorig")) {
+                        non_conorig++;
+                        last = i;
+                    }
+                if (non_conorig == 1) picked = last;
+            }
+        }
+        if (picked < 0) {
+            snprintf(err, errn, "The game mounts its RomFS under two names (%s, %s).", ms->names[0], ms->names[1]);
+            return false;
+        }
+        snprintf(out, out_sz, "%s", ms->names[picked]);
+        found = ms->calls;
+    }
+    if (ms->unnamed) {
+        char name[32];
+        if (!nrr_mount_name(main, name, sizeof(name))) {
+            int paths = found ? 1 : path_mount_name(main, false, name, sizeof(name));
+            if (found)
+                snprintf(name, sizeof(name), "%s", out);
+            else if (paths != 1 && (paths || path_mount_name(main, true, name, sizeof(name)) != 1)) {
+                snprintf(err, errn, "The game's RomFS mount at main+0x%x does not form its name the expected way.",
+                         ms->first_unnamed);
+                return false;
+            }
+        }
+        if (found && strcmp(name, out) && !(allow_secondary && !strcmp(out, "conorig"))) {
+            snprintf(err, errn, "The game mounts its RomFS under two names (%s, %s).", out, name);
+            return false;
+        }
+        snprintf(out, out_sz, "%s", name);
+        found += ms->unnamed;
+    }
+    if (!found) {
+        snprintf(err, errn, "The game never calls nn::fs::MountRom.");
+        return false;
+    }
+    return true;
+}
+
 bool aoc_locate(const NsoImage *sdk, const NsoImage *main, AocSites *out, char *err, size_t errn) {
     memset(out, 0, sizeof(*out));
     if (nso_is32(sdk) || nso_is32(main)) {
@@ -309,55 +394,24 @@ bool aoc_locate(const NsoImage *sdk, const NsoImage *main, AocSites *out, char *
         out->callee[k] = (uint32_t)at;
     }
     long stub = plt_stub(main, &ms, MOUNT_ROM);
-    if (stub < 0) {
+    long stub_idx = plt_stub(main, &ms, MOUNT_ROM_IDX);
+    if (stub < 0 && stub_idx < 0) {
         snprintf(err, errn, "The game does not mount its RomFS the usual way (no nn::fs::MountRom call).");
         return false;
     }
-    int found = 0, unnamed = 0;
-    uint32_t first_unnamed = 0;
-    for (uint32_t at = 0; at + 4 <= main->size[0]; at += 4) {
-        uint32_t w = rd32(main->image + at);
-        if (w >> 26 != 0x25 || branch_target(w, at) != stub) continue;
-        char name[32];
-        if (!string_argument(main, at, name, sizeof(name))) {
-            if (!unnamed++) first_unnamed = at;
-            continue;
-        }
-        if (found && strcmp(name, out->mount_name)) {
-            snprintf(err, errn, "The game mounts its RomFS under two names (%s, %s).", out->mount_name, name);
-            return false;
-        }
-        snprintf(out->mount_name, sizeof(out->mount_name), "%s", name);
-        found++;
-    }
-    if (unnamed) {
-        char name[32];
-        if (!nrr_mount_name(main, name, sizeof(name))) {
-            int paths = found ? 1 : path_mount_name(main, false, name, sizeof(name));
-            if (found)
-                snprintf(name, sizeof(name), "%s", out->mount_name);
-            else if (paths != 1 && (paths || path_mount_name(main, true, name, sizeof(name)) != 1)) {
-                snprintf(err, errn, "The game's RomFS mount at main+0x%x does not form its name the expected way.",
-                         first_unnamed);
-                return false;
-            }
-        }
-        if (found && strcmp(name, out->mount_name)) {
-            snprintf(err, errn, "The game mounts its RomFS under two names (%s, %s).", out->mount_name, name);
-            return false;
-        }
-        snprintf(out->mount_name, sizeof(out->mount_name), "%s", name);
-        found += unnamed;
-    }
-    if (!found) {
-        snprintf(err, errn, "The game never calls nn::fs::MountRom.");
-        return false;
+    MountScan s3, s4;
+    scan_mount_rom_calls(main, stub, &s3);
+    if (s3.calls || s3.unnamed) {
+        if (!resolve_mount_scan(main, &s3, false, out->mount_name, sizeof(out->mount_name), err, errn)) return false;
+    } else {
+        scan_mount_rom_calls(main, stub_idx, &s4);
+        if (!resolve_mount_scan(main, &s4, true, out->mount_name, sizeof(out->mount_name), err, errn)) return false;
     }
     return true;
 }
 
 enum { L_DONE, L_TABLE, L_NEXT, L_OUT, L_BAD, L_TEMPLATE, L_DIGIT, L_COUNT };
-enum { F_B, F_BL, F_CBZ, F_CBNZ, F_TBNZ31, F_BNE, F_BHI, F_BGE, F_BLT, F_ADR };
+enum { F_B, F_BL, F_CBZ, F_CBNZ, F_TBNZ31, F_BEQ, F_BNE, F_BHI, F_BGE, F_BLT, F_ADR };
 
 typedef struct {
     uint32_t base;
@@ -417,7 +471,7 @@ static void adrp_to(Asm *a, int d, uint32_t target) {
 
 static bool finish(Asm *a) {
     if (a->overflow) return false;
-    static const uint32_t COND[] = {[F_BNE] = 1, [F_BHI] = 8, [F_BGE] = 10, [F_BLT] = 11};
+    static const uint32_t COND[] = {[F_BEQ] = 0, [F_BNE] = 1, [F_BHI] = 8, [F_BGE] = 10, [F_BLT] = 11};
     for (int i = 0; i < a->nfix; i++) {
         int64_t at = a->base + 4 * a->fix[i].at;
         int64_t dest = a->fix[i].label >= 0 ? a->label[a->fix[i].label] : a->fix[i].target;
@@ -532,6 +586,8 @@ static bool build_bodies(const AocSites *s, const int *indices, int count, Bodie
     add_x(&a, 1, SP, 0x30);
     movz_w(&a, 2, 1, 0);
     branch_to(&a, F_BL, -1, s->callee[AOC_OPEN], 0);
+    cmp_w_imm(&a, 0, 0x202);
+    branch_to(&a, F_BEQ, L_BAD, 0, 0);
     branch_to(&a, F_CBNZ, L_OUT, 0, 0);
     mov_x(&a, 0, 19);
     ldr_x(&a, 1, SP, 0x20);
@@ -564,6 +620,8 @@ static bool build_bodies(const AocSites *s, const int *indices, int count, Bodie
     add_x(&a, 1, SP, 0x40);
     movz_w(&a, 2, 1, 0);
     branch_to(&a, F_BL, -1, s->callee[AOC_OPEN], 0);
+    cmp_w_imm(&a, 0, 0x202);
+    branch_to(&a, F_BEQ, L_BAD, 0, 0);
     branch_to(&a, F_CBNZ, L_OUT, 0, 0);
     mov_x(&a, 0, 19);
     ldr_x(&a, 1, SP, 0x30);
@@ -632,8 +690,10 @@ int aoc_apply(NsoImage *sdk, const AocSites *s, const int *indices_in, int count
         snprintf(err, errn, "At most %d add-on contents can be built in.", AOC_MAX_ADD_ONS);
         return -1;
     }
-    memcpy(indices, indices_in, sizeof(int) * (size_t)count);
-    qsort(indices, (size_t)count, sizeof(int), cmp_int);
+    if (count > 0) {
+        memcpy(indices, indices_in, sizeof(int) * (size_t)count);
+        qsort(indices, (size_t)count, sizeof(int), cmp_int);
+    }
     for (int i = 0; i < count; i++)
         if (indices[i] < 0 || indices[i] > AOC_MAX_INDEX || (i && indices[i] == indices[i - 1])) {
             snprintf(err, errn, "Add-on content numbers must be different numbers from 0 to %d.", AOC_MAX_INDEX);
@@ -766,8 +826,10 @@ static bool run(Sim *m, const uint8_t *code, uint64_t code_size, int key, uint64
 bool aoc_check(const NsoImage *sdk, const AocSites *s, const int *indices_in, int count, char *err, size_t errn) {
     int indices[AOC_MAX_ADD_ONS];
     if (count < 0 || count > AOC_MAX_ADD_ONS) return false;
-    memcpy(indices, indices_in, sizeof(int) * (size_t)count);
-    qsort(indices, (size_t)count, sizeof(int), cmp_int);
+    if (count > 0) {
+        memcpy(indices, indices_in, sizeof(int) * (size_t)count);
+        qsort(indices, (size_t)count, sizeof(int), cmp_int);
+    }
     uint64_t code_size = (sdk->size[0] + 0xFFF) & ~0xFFFull;
     uint8_t *code = calloc(1, code_size), *stack = malloc(REGION), *heap = malloc(REGION), *stop = calloc(1, 0x1000);
     bool ok = code && stack && heap && stop;
@@ -822,7 +884,7 @@ bool aoc_check(const NsoImage *sdk, const AocSites *s, const int *indices_in, in
     int missing = 0;
     for (int i = 0; i < count; i++)
         if (indices[i] == missing) missing++;
-    const int64_t BAD[][2] = {{missing, 0x202}, {AOC_MAX_INDEX + 1, AOC_NOT_FOUND}, {-1, AOC_NOT_FOUND}, {1 << 20, AOC_NOT_FOUND}};
+    const int64_t BAD[][2] = {{missing, AOC_NOT_FOUND}, {AOC_MAX_INDEX + 1, AOC_NOT_FOUND}, {-1, AOC_NOT_FOUND}, {1 << 20, AOC_NOT_FOUND}};
     for (size_t t = 0; t < sizeof(BAD) / sizeof(*BAD); t++) {
         memset(heap, 0, REGION);
         memcpy(heap + 0x800, "aoc", 4);
@@ -830,7 +892,7 @@ bool aoc_check(const NsoImage *sdk, const AocSites *s, const int *indices_in, in
             r != (uint32_t)BAD[t][1])
             FAIL("MountAddOnContent(%lld) does not fail as it should.", (long long)BAD[t][0]);
         for (int c = 0; c < m.ncalls; c++)
-            if (m.calls[c].what == AOC_MOUNT_FILE || (BAD[t][1] == AOC_NOT_FOUND && m.calls[c].what == AOC_OPEN))
+            if (m.calls[c].what == AOC_MOUNT_FILE || (t > 0 && m.calls[c].what == AOC_OPEN))
                 FAIL("MountAddOnContent(%lld) mounts or opens something it should not.", (long long)BAD[t][0]);
         memset(heap, 0, REGION);
         if (!run(&m, code, code_size, AOC_QUERY, HEAP + 0x400, (uint64_t)BAD[t][0], 0, 0, &r, stack, stop) ||

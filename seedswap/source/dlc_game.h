@@ -13,6 +13,7 @@ typedef struct {
     uint32_t version, required_version;
     int64_t tail_bytes;
     int changed;
+    char mount_name[32];
     bool first;
     char warning[420];
     int added;

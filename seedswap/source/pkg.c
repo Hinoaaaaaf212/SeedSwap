@@ -617,17 +617,17 @@ int pkg_programs(Pkg *base, Pkg *update, PkgProgram *out, int max) {
     int n = 0;
     for (int index = 0; index < 256 && n < max; index++) {
         const PkgContent *c = pkg_meta_content(app, CONTENT_PROGRAM, index);
-        if (!c) continue;
-        int e = pkg_content_entry(base, c);
-        if (e < 0 || !base->entries[e].nca) continue;
+        const PkgContent *pc = patch ? pkg_meta_content(patch, CONTENT_PROGRAM, index) : NULL;
+        int e = c ? pkg_content_entry(base, c) : -1;
+        int pe = pc ? pkg_content_entry(update, pc) : -1;
+        bool have_base = e >= 0 && base->entries[e].nca;
+        bool have_patch = pe >= 0 && update->entries[pe].nca;
+        if (!have_base && !have_patch) continue;
         PkgProgram *x = &out[n++];
         x->index = index;
-        x->program_id = base->entries[e].program_id;
-        x->base_entry = e;
-        x->patch_entry = -1;
-        const PkgContent *pc = patch ? pkg_meta_content(patch, CONTENT_PROGRAM, index) : NULL;
-        int pe = pc ? pkg_content_entry(update, pc) : -1;
-        if (pe >= 0 && update->entries[pe].nca) x->patch_entry = pe;
+        x->program_id = have_patch ? update->entries[pe].program_id : base->entries[e].program_id;
+        x->base_entry = have_base ? e : -1;
+        x->patch_entry = have_patch ? pe : -1;
     }
     return n;
 }
@@ -641,16 +641,40 @@ const PkgNacpLanguage pkg_nacp_languages[NACP_LANGUAGE_COUNT] = {
     {"BrazilianPortuguese", "pt-br", NULL}, {"Polish", "pl", "pl-pl"}, {"Thai", "th", "th-th"},
 };
 
-static const uint8_t *romfs_file(const uint8_t *img, size_t size, const char *name, size_t *len) {
+int64_t pkg_romfs_dir(const uint8_t *img, size_t size, const char *dir_name) {
+    if (size < 0x50 || rd64(img) != 0x50 || !dir_name || !dir_name[0]) return -1;
+    uint64_t dmo = rd64(img + 0x18), dms = rd64(img + 0x20);
+    if (dmo > size || dms > size - dmo) return -1;
+    size_t want = strlen(dir_name);
+    for (uint64_t pos = 0; pos + 0x18 <= dms;) {
+        const uint8_t *d = img + dmo + pos;
+        uint32_t parent = rd32(d), nlen = rd32(d + 0x14);
+        if (nlen > dms - pos - 0x18) break;
+        if (pos > 0 && parent == 0 && nlen == want && !memcmp(d + 0x18, dir_name, want))
+            return (int64_t)pos;
+        pos += 0x18 + ((nlen + 3) & ~3u);
+    }
+    return -1;
+}
+
+const uint8_t *pkg_romfs_file_in(const uint8_t *img, size_t size, const char *dir, const char *name, size_t *len) {
     if (size < 0x50 || rd64(img) != 0x50) return NULL;
+    uint32_t want_parent = 0;
+    if (dir && dir[0]) {
+        int64_t d = pkg_romfs_dir(img, size, dir);
+        if (d < 0) return NULL;
+        want_parent = (uint32_t)d;
+    }
     uint64_t fmo = rd64(img + 0x38), fms = rd64(img + 0x40), fdo = rd64(img + 0x48);
-    if (fmo + fms > size || fdo > size) return NULL;
+    if (fmo > size || fms > size - fmo || fdo > size) return NULL;
+    size_t want = strlen(name);
     for (uint64_t pos = 0; pos + 0x20 <= fms;) {
         const uint8_t *m = img + fmo + pos;
+        uint32_t parent = rd32(m), nlen = rd32(m + 0x1c);
         uint64_t off = rd64(m + 8), sz = rd64(m + 16);
-        uint32_t nlen = rd32(m + 0x1c);
-        if (pos + 0x20 + nlen > fms) break;
-        if (nlen == strlen(name) && !memcmp(m + 0x20, name, nlen) && fdo + off + sz <= size) {
+        if (nlen > fms - pos - 0x20) break;
+        if (parent == want_parent && nlen == want && !memcmp(m + 0x20, name, want) &&
+            off <= size - fdo && sz <= size - fdo - off) {
             *len = (size_t)sz;
             return img + fdo + off;
         }
@@ -660,7 +684,7 @@ static const uint8_t *romfs_file(const uint8_t *img, size_t size, const char *na
 }
 
 const uint8_t *pkg_romfs_file(const uint8_t *img, size_t size, const char *name, size_t *len) {
-    return romfs_file(img, size, name, len);
+    return pkg_romfs_file_in(img, size, NULL, name, len);
 }
 
 void pkg_copy_text(char *out, size_t outn, const char *in, size_t len) {
@@ -759,7 +783,31 @@ void pkg_name_words(const char *in, size_t len, char *out, size_t cap) {
     out[o] = 0;
 }
 
-static bool read_control(Pkg *p, int entry, PkgControl *out) {
+bool pkg_control_from_nacp(const uint8_t *nacp, size_t nacp_len, PkgControl *out) {
+    memset(out, 0, sizeof(*out));
+    if (!nacp || nacp_len < NACP_SIZE) return false;
+    int lang = pkg_nacp_names(nacp, nacp_len, out->name, sizeof(out->name), out->publisher, sizeof(out->publisher));
+    if (lang < 0) return false;
+    if (pkg_name_made_up(nacp)) pkg_name_words((const char *)nacp + lang * 0x300, 0x200, out->name, sizeof(out->name));
+    out->languages = rd32(nacp + 0x302c);
+    snprintf(out->display_version, sizeof(out->display_version), "%.*s", 0x10, (const char *)nacp + 0x3060);
+    out->add_on_base_id = rd64(nacp + 0x3070);
+    out->save_user = rd64(nacp + 0x3080);
+    out->save_user_journal = rd64(nacp + 0x3088);
+    out->save_device = rd64(nacp + 0x3090);
+    out->save_device_journal = rd64(nacp + 0x3098);
+    out->save_user_max = rd64(nacp + 0x3148);
+    out->save_user_journal_max = rd64(nacp + 0x3150);
+    out->save_device_max = rd64(nacp + 0x3158);
+    out->save_device_journal_max = rd64(nacp + 0x3160);
+    out->cache_storage = rd64(nacp + 0x3170);
+    out->cache_storage_journal = rd64(nacp + 0x3178);
+    out->has_nacp = true;
+    out->logo_manual = nacp[0x30f1] != 0;
+    return true;
+}
+
+static bool read_control(Pkg *p, int entry, int index, PkgControl *out) {
     char err[200];
     Nca n;
     if (!nca_open(p, entry, &n, err, sizeof(err))) return false;
@@ -777,40 +825,38 @@ static bool read_control(Pkg *p, int entry, PkgControl *out) {
     uint8_t *img = ok ? malloc((size_t)size) : NULL;
     ok = img && nca_section_read(&n, &s, off, img, (size_t)size);
     nca_close(&n);
+    char sub[16] = "";
+    const char *dir = NULL;
     size_t nacp_len = 0;
-    const uint8_t *nacp = ok ? romfs_file(img, (size_t)size, "control.nacp", &nacp_len) : NULL;
-    if (!nacp || nacp_len < NACP_SIZE) {
+    const uint8_t *nacp = NULL;
+    if (ok && index > 0) {
+        snprintf(sub, sizeof(sub), "Acd_%d", index);
+        nacp = pkg_romfs_file_in(img, (size_t)size, sub, "control.nacp", &nacp_len);
+        if (nacp) dir = sub;
+    }
+    if (ok && !nacp) nacp = pkg_romfs_file(img, (size_t)size, "control.nacp", &nacp_len);
+    if (!nacp || nacp_len < NACP_SIZE || !pkg_control_from_nacp(nacp, nacp_len, out)) {
         free(img);
         return false;
     }
-    memset(out, 0, sizeof(*out));
     int lang = pkg_nacp_names(nacp, nacp_len, out->name, sizeof(out->name), out->publisher, sizeof(out->publisher));
-    if (lang < 0) {
-        free(img);
-        return false;
-    }
+    if (lang < 0 || lang >= NACP_LANGUAGE_COUNT) lang = 0;
     if (pkg_name_made_up(nacp)) pkg_name_words((const char *)nacp + lang * 0x300, 0x200, out->name, sizeof(out->name));
-    if (lang >= NACP_LANGUAGE_COUNT) lang = 0;
-    out->languages = rd32(nacp + 0x302c);
-    snprintf(out->display_version, sizeof(out->display_version), "%.*s", 0x10, (const char *)nacp + 0x3060);
-    out->add_on_base_id = rd64(nacp + 0x3070);
-    out->save_user = rd64(nacp + 0x3080);
-    out->save_user_journal = rd64(nacp + 0x3088);
-    out->save_device = rd64(nacp + 0x3090);
-    out->save_device_journal = rd64(nacp + 0x3098);
-    out->save_user_max = rd64(nacp + 0x3148);
-    out->save_user_journal_max = rd64(nacp + 0x3150);
-    out->save_device_max = rd64(nacp + 0x3158);
-    out->save_device_journal_max = rd64(nacp + 0x3160);
-    out->cache_storage = rd64(nacp + 0x3170);
-    out->cache_storage_journal = rd64(nacp + 0x3178);
     char icon_name[48];
     snprintf(icon_name, sizeof(icon_name), "icon_%s.dat", pkg_nacp_languages[lang].icon);
     size_t icon_len = 0;
-    const uint8_t *icon = romfs_file(img, (size_t)size, icon_name, &icon_len);
+    const uint8_t *icon = pkg_romfs_file_in(img, (size_t)size, dir, icon_name, &icon_len);
     for (int i = 0; !icon && i < NACP_LANGUAGE_COUNT; i++) {
         snprintf(icon_name, sizeof(icon_name), "icon_%s.dat", pkg_nacp_languages[i].icon);
-        icon = romfs_file(img, (size_t)size, icon_name, &icon_len);
+        icon = pkg_romfs_file_in(img, (size_t)size, dir, icon_name, &icon_len);
+    }
+    if (dir && !icon) {
+        snprintf(icon_name, sizeof(icon_name), "icon_%s.dat", pkg_nacp_languages[lang].icon);
+        icon = pkg_romfs_file(img, (size_t)size, icon_name, &icon_len);
+        for (int i = 0; !icon && i < NACP_LANGUAGE_COUNT; i++) {
+            snprintf(icon_name, sizeof(icon_name), "icon_%s.dat", pkg_nacp_languages[i].icon);
+            icon = pkg_romfs_file(img, (size_t)size, icon_name, &icon_len);
+        }
     }
     if (icon && icon_len > 2 && icon[0] == 0xff && icon[1] == 0xd8 && (out->icon = malloc(icon_len))) {
         memcpy(out->icon, icon, icon_len);
@@ -833,7 +879,7 @@ bool pkg_control(Pkg *base, Pkg *update, int index, PkgControl *out) {
             for (int pass = 0; pass < 2; pass++) {
                 const PkgContent *c = pkg_meta_content(m, CONTENT_CONTROL, pass ? 0 : index);
                 int e = c ? pkg_content_entry(p, c) : -1;
-                if (e >= 0 && read_control(p, e, out)) return true;
+                if (e >= 0 && read_control(p, e, index, out)) return true;
             }
         }
     }

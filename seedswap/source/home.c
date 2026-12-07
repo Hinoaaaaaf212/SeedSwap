@@ -110,6 +110,8 @@ typedef struct {
     int info_count;
     HomeInstall info;
     Donor donor;
+    uint8_t *fitted_npdm;
+    size_t fitted_npdm_n;
     const uint8_t *icon;
     size_t icon_n;
     bool icon_used, icon_kept;
@@ -168,6 +170,7 @@ static const char *base_name(const char *path) {
 
 static void job_close(Job *j) {
     free(j->donor.npdm);
+    free(j->fitted_npdm);
     for (int i = 0; i < j->meta_count; i++) free(j->metas[i].cnmt);
     if (j->pkg[1] && j->pkg[1] != j->pkg[0]) pkg_close(j->pkg[1]);
     pkg_close(j->pkg[0]);
@@ -332,8 +335,12 @@ static bool job_open(const char *base_path, const char *update_path, const char 
     HomeInstall *in = &j->info;
     in->app_id = app->title_id;
     in->version = patch ? patch->version : app->version;
+    bool s2_edition = false;
+    for (int i = 0; i < j->item_count; i++)
+        if (j->items[i].program && (j->items[i].program_id >> 56) == 0x04 && (j->items[i].program_id & 0xfff) > 0)
+            s2_edition = true;
     PkgControl ctl;
-    if (pkg_control(base, patch ? upd : NULL, 0, &ctl)) {
+    if (pkg_control(base, patch ? upd : NULL, s2_edition ? 1 : 0, &ctl)) {
         snprintf(in->name, sizeof(in->name), "%s", ctl.name);
         snprintf(in->display_version, sizeof(in->display_version), "%s", ctl.display_version);
         pkg_control_free(&ctl);
@@ -511,7 +518,7 @@ static bool parse_install(const char *text, HomeInstall *out) {
 
 bool home_is_ours(uint64_t app) {
     char path[96];
-    ini_path(app, path, sizeof(path));
+    ini_path(app & ~0xFFFull, path, sizeof(path));
     return vfs_stat(VFS_SD, path, NULL, NULL) == 0;
 }
 
@@ -532,6 +539,7 @@ int home_list(HomeInstall *out, int max) {
 }
 
 bool home_move(uint64_t app, HomeWhere to, ProgressFn cb, HomeInstall *out, char *err, size_t errn) {
+    app &= ~0xfffull;
     char path[96];
     ini_path(app, path, sizeof(path));
     char *t = read_text(VFS_SD, path, 64 * 1024);
@@ -768,7 +776,8 @@ done:
     return ok;
 }
 
-static bool exefs_with_room(const uint8_t *pfs, size_t n, uint8_t **out, size_t *out_n, char *err, size_t errn) {
+static bool exefs_with_room(uint64_t app, const uint8_t *pfs, size_t n, uint8_t **out, size_t *out_n, char *err,
+                            size_t errn) {
     Pfs0Entry e[STAGE_MAX_FILES + 2];
     size_t needed = 0;
     int count = pfs0_parse(pfs, n, n, e, STAGE_MAX_FILES + 2, &needed);
@@ -799,8 +808,25 @@ static bool exefs_with_room(const uint8_t *pfs, size_t n, uint8_t **out, size_t 
         snprintf(err, errn, "The game's code section has no main.npdm.");
         return false;
     }
+    uint8_t *npdm_copy = NULL;
+    if (npdm_n >= 0x80 && memcmp(npdm, "META", 4) == 0) {
+        uint32_t aci = rd32(npdm + 0x70), aci_sz = rd32(npdm + 0x74);
+        if ((uint64_t)aci + 0x18 <= npdm_n && aci_sz >= 0x18 && memcmp(npdm + aci, "ACI0", 4) == 0) {
+            uint64_t prog = rd64(npdm + aci + 0x10), app_base = app & ~0xfffull;
+            if ((prog >> 56) == 0x04 && prog != app_base && (prog & ~0xfffull) == app_base) {
+                if (!(npdm_copy = malloc(npdm_n))) {
+                    snprintf(err, errn, "Not enough memory.");
+                    return false;
+                }
+                memcpy(npdm_copy, npdm, npdm_n);
+                wr64(npdm_copy + aci + 0x10, app_base);
+                npdm = npdm_copy;
+            }
+        }
+    }
     size_t unpadded = 0;
     bool ok = stage_image(&x, npdm, npdm_n, STAGE_NPDM_PAD, out, &unpadded, err, errn);
+    free(npdm_copy);
     if (ok) *out_n = unpadded;
     return ok;
 }
@@ -815,6 +841,7 @@ static bool move_progress_rest(float f, const char *text) {
 
 bool home_move_full(uint64_t app, HomeWhere to, const char *exefs, const char *romfs, const char *keys_path,
                     bool force, ProgressFn cb, HomeInstall *out, char *err, size_t errn) {
+    app &= ~0xfffull;
     char path[96];
     ini_path(app, path, sizeof(path));
     char *t = read_text(VFS_SD, path, 64 * 1024);
@@ -876,7 +903,7 @@ bool home_move_full(uint64_t app, HomeWhere to, const char *exefs, const char *r
     }
     uint8_t *padded = NULL;
     size_t padded_n = 0;
-    if (!exefs_with_room(code, code_n, &padded, &padded_n, err, errn)) {
+    if (!exefs_with_room(app, code, code_n, &padded, &padded_n, err, errn)) {
         free(code);
         free(contents);
         free(t);
@@ -986,6 +1013,7 @@ bool home_where_ready(HomeWhere where, int64_t *free_bytes, char *err, size_t er
 }
 
 bool home_remove(uint64_t app, char *err, size_t errn) {
+    app &= ~0xfffull;
     char path[96];
     ini_path(app, path, sizeof(path));
     char *t = read_text(VFS_SD, path, 64 * 1024);
@@ -1005,7 +1033,10 @@ bool home_remove(uint64_t app, char *err, size_t errn) {
         snprintf(err, errn, "%s could not be deleted (%s).", path, vfs_last_error());
         return false;
     }
-    if (ok) app_log("HOME: removed %016llx", (unsigned long long)app);
+    if (ok) {
+        hosts_forget_asked(app);
+        app_log("HOME: removed %016llx", (unsigned long long)app);
+    }
     return ok;
 }
 
@@ -1053,6 +1084,7 @@ static int fix_header(const Nca *n, uint8_t h[0xc00], char *err, size_t errn) {
 #define CONTROL_NAME 4
 #define CONTROL_CLIPS 8
 #define CONTROL_LANGS 16
+#define CONTROL_ACD 32
 #define NACP_LANGS 0x302c
 
 typedef struct {
@@ -1175,7 +1207,7 @@ static int nacp_what(const uint8_t *nacp, char *name) {
     if (!rd64(nacp + NACP_SAVE_USER) && !rd64(nacp + NACP_SAVE_USER + 8) && !rd64(nacp + NACP_SAVE_DEVICE) &&
         !rd64(nacp + NACP_SAVE_USER_MAX) && !rd64(nacp + NACP_CACHE_SIZE))
         what |= CONTROL_SAVE;
-    bool named = pkg_name_made_up(nacp);
+    bool named = nacp[0x3215] == 0 && pkg_name_made_up(nacp);
     if ((what & CONTROL_SAVE || named) && !nacp[NACP_VIDEO_CAPTURE]) what |= CONTROL_CLIPS;
     if (named) {
         for (int i = 0; i < 16; i++) {
@@ -1214,6 +1246,39 @@ static void nacp_apply(uint8_t *c, int what) {
     }
 }
 
+static bool nacp_needs_root_acd_fix(const uint8_t *nacp, uint64_t tid) {
+    static const uint8_t zero88[0x88];
+    if (nacp[0x3216] || nacp[0x34d0] || memcmp(nacp + 0x3448, zero88, sizeof(zero88))) return true;
+    if ((tid >> 56) == 0x04) {
+        if (nacp[0x3212] || nacp[0x34d1] || rd32(nacp + 0x34d4) || (nacp[0x318a] & 3u) || nacp[0x3217] != 1)
+            return true;
+        uint64_t ref = rd64(nacp + 0x34e8);
+        if ((ref >> 56) == 0x01 && (ref & 0x00FFFFFFFFFFF000ull) == (tid & 0x00FFFFFFFFFFF000ull)) return true;
+    }
+    return false;
+}
+
+static void nacp_apply_root_acd_fix(uint8_t *nacp, uint64_t tid, bool promote_acd1) {
+    nacp[0x3216] = 0;
+    nacp[0x34d0] = 0;
+    memset(nacp + 0x3448, 0, 0x88);
+    nacp[0x318a] &= (uint8_t)~3u;
+    if ((tid >> 56) == 0x04) {
+        nacp[0x3212] = 0;
+        nacp[0x34d1] = 0;
+        wr32(nacp + 0x34d4, 0);
+        nacp[0x3217] = 1;
+        uint64_t ref = rd64(nacp + 0x34e8);
+        if ((ref >> 56) == 0x01 && (ref & 0x00FFFFFFFFFFF000ull) == (tid & 0x00FFFFFFFFFFF000ull)) {
+            wr16(nacp + 0x34e0, 0x0401);
+            wr64(nacp + 0x34e8, tid & ~0xfffull);
+        }
+    } else if (promote_acd1) {
+        nacp[0x34d1] = 1;
+        nacp[0x3217] = 1;
+    }
+}
+
 static int control_fix(Nca *n, uint8_t h[0xc00], Deltas *ds, char *name) {
     Tree t;
     if (!tree_open(n, &t)) return 0;
@@ -1222,17 +1287,36 @@ static int control_fix(Nca *n, uint8_t h[0xc00], Deltas *ds, char *name) {
     const uint64_t *off = t.off, *size = t.size, *bs = t.bs;
     uint8_t *img = tree_data(n, &t);
     if (!img) return 0;
-    size_t nacp_len = 0;
-    const uint8_t *nacp = pkg_romfs_file(img, (size_t)size[data], "control.nacp", &nacp_len);
-    int what = nacp && nacp_len >= 0x4000 ? nacp_what(nacp, name) : 0;
+    uint64_t tid = rd64(n->header + 0x210);
+    size_t root_len = 0, acd1_len = 0;
+    const uint8_t *root_nacp = pkg_romfs_file(img, (size_t)size[data], "control.nacp", &root_len);
+    const uint8_t *acd1_nacp = pkg_romfs_file_in(img, (size_t)size[data], "Acd_1", "control.nacp", &acd1_len);
+    bool have_root = root_nacp && root_len >= 0x4000;
+    bool have_acd1 = acd1_nacp && acd1_len >= 0x4000;
+    int w_root = have_root ? nacp_what(root_nacp, name) : 0;
+    uint32_t root_langs = g_languages;
+    if (have_root && !have_acd1 && nacp_needs_root_acd_fix(root_nacp, tid)) w_root |= CONTROL_ACD;
+    int w_acd1 = have_acd1 ? nacp_what(acd1_nacp, name) : 0;
+    uint32_t acd1_langs = g_languages;
+    int what = w_root | w_acd1;
     if (!what) {
         free(img);
         return 0;
     }
-    uint64_t at = (uint64_t)(nacp - img);
-    uint64_t lo = at + (what & CONTROL_NAME ? 0 : what & CONTROL_LANGS ? NACP_LANGS
-                        : what & CONTROL_CLIPS ? NACP_VIDEO_CAPTURE : NACP_SAVE_USER);
-    uint64_t hi = at + (what & CONTROL_SAVE ? NACP_TEMP_SIZE + 8 : NACP_BCAT_PASS + NACP_BCAT_PASS_LEN);
+    uint64_t lo = UINT64_MAX, hi = 0;
+    if (w_root) {
+        uint64_t at = (uint64_t)(root_nacp - img);
+        uint64_t rhi = at + (w_root & CONTROL_ACD ? 0x34f0u : w_root & CONTROL_SAVE ? NACP_TEMP_SIZE + 8
+                             : NACP_BCAT_PASS + NACP_BCAT_PASS_LEN);
+        if (at < lo) lo = at;
+        if (rhi > hi) hi = rhi;
+    }
+    if (w_acd1) {
+        uint64_t at = (uint64_t)(acd1_nacp - img);
+        uint64_t ahi = at + (w_acd1 & CONTROL_SAVE ? NACP_TEMP_SIZE + 8 : NACP_BCAT_PASS + NACP_BCAT_PASS_LEN);
+        if (at < lo) lo = at;
+        if (ahi > hi) hi = ahi;
+    }
     uint64_t b0 = lo / bs[data], b1 = (hi - 1) / bs[data];
     uint64_t start = b0 * bs[data], end = (b1 + 1) * bs[data] < size[data] ? (b1 + 1) * bs[data] : size[data];
     uint8_t *old = malloc((size_t)(end - start)), *cur = malloc((size_t)(end - start));
@@ -1240,7 +1324,17 @@ static int control_fix(Nca *n, uint8_t h[0xc00], Deltas *ds, char *name) {
     if (ok) {
         memcpy(old, img + start, (size_t)(end - start));
         memcpy(cur, old, (size_t)(end - start));
-        nacp_apply(cur + (at - start), what);
+        if (w_root) {
+            uint64_t at = (uint64_t)(root_nacp - img);
+            g_languages = root_langs;
+            nacp_apply(cur + (at - start), w_root);
+            if (w_root & CONTROL_ACD) nacp_apply_root_acd_fix(cur + (at - start), tid, false);
+        }
+        if (w_acd1) {
+            uint64_t at = (uint64_t)(acd1_nacp - img);
+            g_languages = acd1_langs;
+            nacp_apply(cur + (at - start), w_acd1);
+        }
     }
     free(img);
     uint8_t *fs = h + 0x400 + 0x200 * s.index;
@@ -1318,12 +1412,21 @@ static uint8_t *control_icon(Nca *n, const uint8_t *icon, size_t icon_n, size_t 
     fms = rd64(img + 0x40);
     fdo = rd64(img + 0x48);
     if (fmo > img_n || fms > img_n - fmo || fdo > img_n) goto done;
+    int64_t acd1_dir = pkg_romfs_dir(img, img_n, "Acd_1");
+    size_t acd1_nacp_len = 0;
+    bool promote_acd1 = acd1_dir > 0 && pkg_romfs_file_in(img, img_n, "Acd_1", "control.nacp", &acd1_nacp_len) != NULL;
+    uint32_t want_parent = promote_acd1 ? (uint32_t)acd1_dir : 0;
     for (uint64_t pos = 0; pos + 0x20 <= fms;) {
         const uint8_t *m = img + fmo + pos;
+        uint32_t parent = rd32(m);
         uint64_t at = rd64(m + 8), sz = rd64(m + 16);
         uint32_t nlen = rd32(m + 0x1c);
         if (nlen > fms - pos - 0x20 || at > img_n - fdo || sz > img_n - fdo - at) goto done;
-        if (rd32(m) != 0 || nlen >= sizeof(names[0]) || count == CONTROL_FILES) {
+        if (promote_acd1 && parent != want_parent) {
+            pos += 0x20 + ((nlen + 3) & ~3u);
+            continue;
+        }
+        if (parent != want_parent || nlen >= sizeof(names[0]) || count == CONTROL_FILES) {
             snprintf(why, whyn, "its control data holds files SeedSwap doesn't rebuild");
             goto done;
         }
@@ -1337,6 +1440,7 @@ static uint8_t *control_icon(Nca *n, const uint8_t *icon, size_t icon_n, size_t 
             memcpy(nacp, data, len);
             *what = nacp_what(nacp, name);
             nacp_apply(nacp, *what);
+            nacp_apply_root_acd_fix(nacp, rd64(n->header + 0x210), promote_acd1);
             data = nacp;
         } else if (nlen > 9 && !strncmp(fn, "icon_", 5) && !strcmp(fn + nlen - 4, ".dat")) {
             data = icon;
@@ -1345,6 +1449,22 @@ static uint8_t *control_icon(Nca *n, const uint8_t *icon, size_t icon_n, size_t 
         }
         f[count++] = (StagePfsFile){fn, data, len};
         pos += 0x20 + ((nlen + 3) & ~3u);
+    }
+    if (promote_acd1 && nacp && !icons) {
+        for (uint64_t pos = 0; pos + 0x20 <= fms;) {
+            const uint8_t *m = img + fmo + pos;
+            uint32_t parent = rd32(m), nlen = rd32(m + 0x1c);
+            if (nlen > fms - pos - 0x20) goto done;
+            if (parent == 0 && nlen > 9 && nlen < sizeof(names[0]) && count < CONTROL_FILES &&
+                !memcmp(m + 0x20, "icon_", 5) && !memcmp(m + 0x20 + nlen - 4, ".dat", 4)) {
+                memcpy(names[count], m + 0x20, nlen);
+                names[count][nlen] = 0;
+                const char *fn = names[count];
+                f[count++] = (StagePfsFile){fn, icon, icon_n};
+                icons++;
+            }
+            pos += 0x20 + ((nlen + 3) & ~3u);
+        }
     }
     if (!nacp || !icons) {
         snprintf(why, whyn, "its control data has no %s", nacp ? "icon" : "control.nacp");
@@ -1488,6 +1608,16 @@ static uint32_t aci_pack(const uint8_t *aci, uint32_t n, uint8_t *out, uint32_t 
     return o;
 }
 
+static bool host_is_home_install(uint64_t id, const char *hex_dir) {
+    if (home_is_ours(id)) return true;
+    char p[160], from[64] = "";
+    snprintf(p, sizeof(p), "%s/%s/host.ini", HOSTS_DIR, hex_dir);
+    char *ini = read_text(VFS_SD, p, 4096);
+    bool ours = ini && ini_get(ini, "npdm_from", from, sizeof(from)) && !strcmp(from, "HOME install");
+    free(ini);
+    return ours;
+}
+
 static bool find_donor(const uint8_t *game, size_t gn, uint64_t room, bool s1, Donor *d, char *why, size_t whyn) {
     memset(d, 0, sizeof(*d));
     VfsEntry *ents = NULL;
@@ -1499,60 +1629,77 @@ static bool find_donor(const uint8_t *game, size_t gn, uint64_t room, bool s1, D
     }
     if (vfs_list(VFS_SD, HOSTS_DIR, &ents, &count) != 0) count = 0;
     uint64_t aci_size = rd32(game + 0x74);
-    for (int k = 0; k < 2 * count && !d->npdm; k++) {
-        int i = k % count;
-        bool same = k < count;
-        uint64_t id;
-        if (!ents[i].is_dir || !hex_id(ents[i].name, &id) || (id >> 56) != (s1 ? 0x01 : 0x04)) continue;
-        char p[160], w[200] = "", ry[240] = "";
-        uint8_t *npdm = NULL, *info = NULL;
-        size_t n = 0, in = 0;
-        uint32_t off = 0, size = 0;
-        snprintf(p, sizeof(p), "%s/%s/main.npdm", HOSTS_DIR, ents[i].name);
-        bool ok = read_blob(VFS_SD, p, 0x4000, (void **)&npdm, &n);
-        snprintf(p, sizeof(p), "%s/%s/codeinfo.bin", HOSTS_DIR, ents[i].name);
-        ok = ok && read_blob(VFS_SD, p, 0x1000, (void **)&info, &in) && in == 0x1a4;
-        if (ok && same) seen++;
-        if (!ok) snprintf(ry, sizeof(ry), "its main.npdm or codeinfo.bin could not be read");
-        else if (npdm_acid_key_bits(npdm, n) != (s1 ? 2048u : 3072u))
-            snprintf(ry, sizeof(ry), "its ACID key is not RSA-%u (%u bits)", s1 ? 2048u : 3072u, npdm_acid_key_bits(npdm, n));
-        else if (!npdm_host_ok(npdm, n, id, info, in, w, sizeof(w))) snprintf(ry, sizeof(ry), "%s", w);
-        else if (!acid_range(npdm, n, &off, &size) || off != goff)
-            snprintf(ry, sizeof(ry), "its ACID sits at 0x%x (size %u), the game's at 0x%x (size %u)", off, size, goff, gsize);
-        else if (same ? size != gsize
-                      : !(size < gsize ||
-                          ((((uint64_t)off + size + 3) & ~3ull) + aci_size <= (uint64_t)gn + room &&
-                           (((uint64_t)off + size + 3) & ~3ull) + aci_size <= 0x4000u + STAGE_NPDM_PAD)))
-            snprintf(ry, sizeof(ry), "its ACID is %u bytes against the game's %u, in %llu bytes of room", size, gsize,
-                     (unsigned long long)room);
-        else {
-            PolicyLine pol[12];
-            int np = stage_policy(game, gn, npdm, n, 0, ents[i].name, pol, 12);
-            for (int j2 = 0; j2 < np; j2++)
-                if (pol[j2].level == POLICY_BLOCKER || strstr(pol[j2].text, "could not be read"))
-                    snprintf(ry, sizeof(ry), "policy: %s", pol[j2].text);
-        }
-        if (ry[0] && !same) app_log("HOME: host %s not used: %s", ents[i].name, ry);
-        ok = ry[0] == 0;
-        if (ok) {
-            d->id = id;
-            d->npdm = npdm;
-            d->n = n;
-            memcpy(d->info, info, sizeof(d->info));
-            npdm = NULL;
-            snprintf(d->name, sizeof(d->name), "%s", ents[i].name);
-            snprintf(p, sizeof(p), "%s/%s/host.ini", HOSTS_DIR, ents[i].name);
-            char *ini = read_text(VFS_SD, p, 4096), *nm = ini ? strstr(ini, "name=") : NULL;
-            if (nm && (nm == ini || nm[-1] == '\n')) {
-                nm += 5;
-                size_t k = strcspn(nm, "\r\n");
-                if (k >= sizeof(d->name)) k = sizeof(d->name) - 1;
-                if (k) snprintf(d->name, sizeof(d->name), "%.*s", (int)k, nm);
+    for (int allow_warn = 0; allow_warn < 2 && !d->npdm; allow_warn++) {
+        for (int pass = 0; pass < 4 && !d->npdm; pass++) {
+            bool want_ours = (pass / 2) != 0;
+            bool same = (pass % 2) == 0;
+            for (int i = 0; i < count && !d->npdm; i++) {
+                uint64_t id;
+                if (!ents[i].is_dir || !hex_id(ents[i].name, &id) || (id >> 56) != (s1 ? 0x01 : 0x04)) continue;
+                if (host_is_home_install(id, ents[i].name) != want_ours) continue;
+                char p[160], w[200] = "", ry[240] = "";
+                uint8_t *npdm = NULL, *info = NULL;
+                size_t n = 0, in = 0;
+                uint32_t off = 0, size = 0;
+                snprintf(p, sizeof(p), "%s/%s/main.npdm", HOSTS_DIR, ents[i].name);
+                bool ok = read_blob(VFS_SD, p, 0x10000, (void **)&npdm, &n);
+                snprintf(p, sizeof(p), "%s/%s/codeinfo.bin", HOSTS_DIR, ents[i].name);
+                ok = ok && read_blob(VFS_SD, p, 0x1000, (void **)&info, &in) && in == 0x1a4;
+                if (ok && allow_warn == 0 && same) seen++;
+                if (!ok) snprintf(ry, sizeof(ry), "its main.npdm or codeinfo.bin could not be read");
+                else if (npdm_acid_key_bits(npdm, n) != (s1 ? 2048u : 3072u))
+                    snprintf(ry, sizeof(ry), "its ACID key is not RSA-%u (%u bits)", s1 ? 2048u : 3072u, npdm_acid_key_bits(npdm, n));
+                else if (!npdm_host_ok(npdm, n, id, info, in, w, sizeof(w))) snprintf(ry, sizeof(ry), "%s", w);
+                else if (!acid_range(npdm, n, &off, &size) || off != goff)
+                    snprintf(ry, sizeof(ry), "its ACID sits at 0x%x (size %u), the game's at 0x%x (size %u)", off, size, goff, gsize);
+                else if (same ? size != gsize
+                              : !(size < gsize ||
+                                  ((((uint64_t)off + size + 3) & ~3ull) + aci_size <= room &&
+                                   (((uint64_t)off + size + 3) & ~3ull) + aci_size <= 0x4000u + STAGE_NPDM_PAD)))
+                    snprintf(ry, sizeof(ry), "its ACID is %u bytes against the game's %u, in %llu bytes of room", size, gsize,
+                             (unsigned long long)room);
+                else {
+                    PolicyLine pol[12];
+                    int np = stage_policy(game, gn, npdm, n, 0, ents[i].name, pol, 12);
+                    bool warn = false;
+                    for (int j2 = 0; j2 < np; j2++) {
+                        if (pol[j2].level == POLICY_BLOCKER || strstr(pol[j2].text, "could not be read"))
+                            snprintf(ry, sizeof(ry), "policy: %s", pol[j2].text);
+                        else if (pol[j2].level == POLICY_WARNING)
+                            warn = true;
+                    }
+                    if (!ry[0] && !allow_warn && warn)
+                        snprintf(ry, sizeof(ry), "policy warning (deferred)");
+                    else if (!ry[0] && !same && size < gsize && warn) {
+                        uint64_t need = (((uint64_t)off + size + 3) & ~3ull) + rd32(npdm + 0x74);
+                        if (need > room || need > 0x4000u + STAGE_NPDM_PAD)
+                            snprintf(ry, sizeof(ry), "its ACID+ACI0 needs %llu bytes in %llu bytes of room",
+                                     (unsigned long long)need, (unsigned long long)room);
+                    }
+                }
+                if (ry[0] && allow_warn == 1 && !same) app_log("HOME: host %s not used: %s", ents[i].name, ry);
+                ok = ry[0] == 0;
+                if (ok) {
+                    d->id = id;
+                    d->npdm = npdm;
+                    d->n = n;
+                    memcpy(d->info, info, sizeof(d->info));
+                    npdm = NULL;
+                    snprintf(d->name, sizeof(d->name), "%s", ents[i].name);
+                    snprintf(p, sizeof(p), "%s/%s/host.ini", HOSTS_DIR, ents[i].name);
+                    char *ini = read_text(VFS_SD, p, 4096), *nm = ini ? strstr(ini, "name=") : NULL;
+                    if (nm && (nm == ini || nm[-1] == '\n')) {
+                        nm += 5;
+                        size_t k = strcspn(nm, "\r\n");
+                        if (k >= sizeof(d->name)) k = sizeof(d->name) - 1;
+                        if (k) snprintf(d->name, sizeof(d->name), "%.*s", (int)k, nm);
+                    }
+                    free(ini);
+                }
+                free(npdm);
+                free(info);
             }
-            free(ini);
         }
-        free(npdm);
-        free(info);
     }
     free(ents);
     if (d->npdm) {
@@ -1571,14 +1718,20 @@ static bool find_donor(const uint8_t *game, size_t gn, uint64_t room, bool s1, D
                                    "start it once and try again.");
         return false;
     }
-    snprintf(why, whyn, seen ? "None of the Switch 2 hosts SeedSwap knows can sign for this game."
-                             : "A Switch 2 game from a dump needs a Switch 2 host to start from HOME. Add one in Hosts (-). "
-                               "If SeedSwap still can't read it, turn on signature patches by adding a Switch 1 game to "
-                               "HOME, start the host once and try again.");
+    snprintf(why, whyn,
+             seen ? "None of the Switch 2 hosts SeedSwap knows can sign for this game."
+                  : plat_signature_source() == SIGSRC_HEN
+                        ? "A Switch 2 game from a dump needs a Switch 2 host to start from HOME. Add one in Hosts (-). "
+                          "If SeedSwap still can't read it, turn on signature patches by adding a Switch 1 game to "
+                          "HOME, start the host once and try again."
+                        : "A Switch 2 game from a dump needs a Switch 2 host to start from HOME. Add an installed "
+                          "Switch 2 game in Hosts (-) (insert its game card if physical, and make sure it isn't "
+                          "archived) and try again.");
     return false;
 }
 
-static int donor_npdm(Nca *n, uint8_t h[0xc00], Deltas *ds, const Donor *d, char *err, size_t errn) {
+static int donor_npdm(Nca *n, uint8_t h[0xc00], Deltas *ds, const Donor *d, uint8_t **fitted_out, size_t *fitted_n,
+                      char *err, size_t errn) {
     NcaSection s;
     uint64_t at, size, room = 0, size_at = 0;
     uint32_t off, len, doff, dlen;
@@ -1619,6 +1772,11 @@ static int donor_npdm(Nca *n, uint8_t h[0xc00], Deltas *ds, const Donor *d, char
         }
         if (fitted) app_log("HOME: main.npdm made to fit %s's signature: %s", d->name, fit);
         if (!memcmp(cur, old, (size_t)size)) {
+            if (fitted_out && !*fitted_out) {
+                *fitted_out = cur;
+                if (fitted_n) *fitted_n = (size_t)new_size;
+                cur = NULL;
+            }
             r = 0;
             goto done;
         }
@@ -1642,7 +1800,7 @@ static int donor_npdm(Nca *n, uint8_t h[0xc00], Deltas *ds, const Donor *d, char
         }
         uint32_t aci_off = (off + dlen + 0xfu) & ~0xfu;
         new_size = aci_off + aci_new;
-        uint64_t avail = size + room;
+        uint64_t avail = room;
         if ((uint64_t)new_size > avail) {
             aci_off = (off + dlen + 3u) & ~3u;
             new_size = aci_off + aci_new;
@@ -1720,7 +1878,7 @@ static int donor_npdm(Nca *n, uint8_t h[0xc00], Deltas *ds, const Donor *d, char
         }
         uint32_t aci_off = (off + dlen + 0xfu) & ~0xfu;
         new_size = aci_off + aci_new;
-        uint64_t avail = size + room;
+        uint64_t avail = room;
         if (new_size > size && (uint64_t)new_size > avail) {
             aci_off = (off + dlen + 3u) & ~3u;
             new_size = aci_off + aci_new;
@@ -1852,6 +2010,11 @@ static int donor_npdm(Nca *n, uint8_t h[0xc00], Deltas *ds, const Donor *d, char
     }
     fsha256(nt, (size_t)ht_size, fs + 0x08);
     fsha256(fs, 0x200, h + 0x280 + 0x20 * s.index);
+    if (fitted_out && !*fitted_out) {
+        *fitted_out = cur;
+        if (fitted_n) *fitted_n = (size_t)new_size;
+        cur = NULL;
+    }
     r = 1;
 done:
     if (old_slot && old_slot != old) free(old_slot);
@@ -1988,6 +2151,7 @@ static uint8_t *read_all(const char *path, size_t max, size_t *size) {
 
 static uint8_t *new_code(const Job *j, const uint8_t *dump, size_t dump_n, size_t *size, char *err, size_t errn) {
     StagePfsFile d[STAGE_MAX_FILES + 2], l[STAGE_MAX_FILES + 2], f[STAGE_MAX_FILES + 2];
+    char renamed[STAGE_MAX_FILES + 2][16];
     int dn = pfs_files(dump, dump_n, d, STAGE_MAX_FILES + 2), fn = 0;
     uint8_t *lib = NULL, *out = NULL;
     size_t lib_n = 0;
@@ -2004,7 +2168,7 @@ static uint8_t *new_code(const Job *j, const uint8_t *dump, size_t dump_n, size_
                 npdm = true;
             }
         for (int i = 0; i < ln; i++)
-            if (strcmp(l[i].name, "main.npdm")) f[fn++] = l[i];
+            if (strcmp(l[i].name, "main.npdm") && fn < STAGE_MAX_FILES + 2) f[fn++] = l[i];
         if (ln < 0 || !npdm || fn < 2) {
             snprintf(err, errn, "The game's code in the library (%s) can't be read.", j->t.exefs);
             free(lib);
@@ -2013,6 +2177,7 @@ static uint8_t *new_code(const Job *j, const uint8_t *dump, size_t dump_n, size_
     } else {
         for (int i = 0; i < dn; i++) f[fn++] = d[i];
     }
+    fn = stage_pfs_strip_injected(f, fn, renamed);
     size_t head = stage_pfs0_header(f, fn, NULL), total = head;
     for (int i = 0; i < fn; i++) total += f[i].size;
     if ((out = malloc(total))) {
@@ -2215,9 +2380,10 @@ static bool install_item(Job *j, int index, ProgressFn cb, int64_t *done, bool *
                 "128 MiB", n.e->name);
     if (control & CONTROL_NAME) app_log("HOME: %s: made-up game name spaced: \"%s\"", n.e->name, made_up_name);
     if (control & CONTROL_CLIPS) app_log("HOME: %s: control data had video clips off; now on", n.e->name);
+    if (control & CONTROL_ACD) app_log("HOME: %s: control data cleared stale ACD/multi-program fields", n.e->name);
     bool signed_by_donor = false;
     if (it->plain && h[0x205] == NCA_PROGRAM && j->donor.npdm && it->donor_sig) {
-        int r = donor_npdm(&n, h, &ds, &j->donor, err, errn);
+        int r = donor_npdm(&n, h, &ds, &j->donor, &j->fitted_npdm, &j->fitted_npdm_n, err, errn);
         if (r < 0) {
             deltas_free(&ds);
             nca_close(&n);
@@ -2317,7 +2483,7 @@ static uint8_t *meta_blob(const Job *j, const Meta *m, size_t *size) {
     b[6] = c[0x14];
     bool s2 = (rd64(c) >> 56) == 0x04, s2_container = false;
     for (unsigned r = 0; r < records; r++) s2_container |= c[0x20 + ext + 0x38 * r + 0x20 + 0x15] != 0;
-    b[7] = c[0xd] ? c[0xd] : s2 ? 1 : 0;
+    b[7] = c[0xd] ? c[0xd] : (s2 || s2_container) ? 1 : 0;
     memcpy(b + 8, c + 0x20, ext);
     uint8_t *info = b + 8 + ext;
     const Item *mi = &j->items[m->item];
@@ -2635,14 +2801,16 @@ bool home_install(const char *base_path, const char *update_path, const char *ke
     if (state < 0) goto close;
     if (state == 1) {
         char *old = read_text(VFS_SD, path, 64 * 1024);
+        bool had_old = old != NULL;
         HomeWhere at = old ? where_of(old) : where;
         bool gone = old && (at == where || open_where(at, e2, sizeof(e2))) && undo(app, old, true, e2, sizeof(e2));
         free(old);
         if (at != where && !open_where(where, err, errn)) goto close;
         if (!gone) {
-            snprintf(err, errn, "The earlier install could not be removed: %s", old ? e2 : "its list cannot be read.");
+            snprintf(err, errn, "The earlier install could not be removed: %s", had_old ? e2 : "its list cannot be read.");
             goto close;
         }
+        hosts_forget_asked(app);
         if (at != where) app_log("HOME: the earlier install %s removed", home_where_name(at));
     }
     if (!write_ini(j, false)) {
@@ -2691,6 +2859,30 @@ bool home_install(const char *base_path, const char *update_path, const char *ke
     j->info.complete = true;
     j->info.icon = !icon ? 0 : j->icon_used && !j->icon_kept ? 1 : -1;
     if (out) *out = j->info;
+    if (j->fitted_npdm && j->fitted_npdm_n && j->donor.npdm) {
+        char why[120] = "", hdir[128], hp[160], ini[200];
+        if (npdm_host_ok(j->fitted_npdm, j->fitted_npdm_n, app, j->donor.info, sizeof(j->donor.info), why, sizeof(why))) {
+            snprintf(hdir, sizeof(hdir), "%s/%016llx", HOSTS_DIR, (unsigned long long)app);
+            bool saved = mkdirs(VFS_SD, hdir);
+            snprintf(hp, sizeof(hp), "%s/codeinfo.bin", hdir);
+            saved = saved && write_whole(hp, j->donor.info, sizeof(j->donor.info));
+            snprintf(hp, sizeof(hp), "%s/main.npdm", hdir);
+            saved = saved && write_whole(hp, j->fitted_npdm, j->fitted_npdm_n);
+            if (saved) {
+                snprintf(hp, sizeof(hp), "%s/host.ini", hdir);
+                snprintf(ini, sizeof(ini), "name=%s\nnpdm_from=HOME install\n", j->info.name);
+                write_text(VFS_SD, hp, ini);
+                app_log("HOME: %016llx: fitted main.npdm and code data stored for own host (%zu bytes)",
+                        (unsigned long long)app, j->fitted_npdm_n);
+            } else {
+                app_log("HOME: %016llx: fitted main.npdm could not be stored for own host (%s)",
+                        (unsigned long long)app, vfs_last_error());
+            }
+        } else {
+            app_log("HOME: %016llx: fitted main.npdm skipped for own host (%s)", (unsigned long long)app, why);
+        }
+    }
+    hosts_mark_stale(app);
     app_log("HOME: installed %016llx", (unsigned long long)app);
     ok = true;
 close:
@@ -2834,6 +3026,7 @@ done:
 }
 
 int home_set_icon(uint64_t app, const char *keys_path, const uint8_t *icon, size_t icon_n, char *err, size_t errn) {
+    app &= ~0xfffull;
     g_store_languages = 0;
     char path[96];
     ini_path(app, path, sizeof(path));
@@ -2937,6 +3130,7 @@ static bool key_listed(const uint8_t *keys, int n, uint64_t id, uint8_t type) {
 }
 
 bool home_dlc_has(uint64_t app, uint64_t dlc) {
+    app &= ~0xfffull;
     char path[96];
     ini_path(app, path, sizeof(path));
     char *t = read_text(VFS_SD, path, 64 * 1024);
@@ -3066,6 +3260,7 @@ static bool dlc_pass(uint64_t app, uint32_t game, const char *const *paths, int 
 
 int home_dlc_add(uint64_t app, const char *const *paths, int npaths, const char *keys_path, bool check_only,
                  ProgressFn cb, HomeDlcInfo *info, char *err, size_t errn) {
+    app &= ~0xfffull;
     char path[96];
     ini_path(app, path, sizeof(path));
     err[0] = 0;
@@ -3259,6 +3454,7 @@ static VersionEntry *vl_read(uint32_t *count, char *err, size_t errn) {
 }
 
 bool home_hide_update(uint64_t app, uint32_t version, char *err, size_t errn) {
+    app &= ~0xfffull;
     uint32_t count = 0;
     VersionEntry *list = vl_read(&count, err, errn);
     if (!list) return false;
@@ -3333,6 +3529,7 @@ bool home_updates_hidden(void) {
 }
 
 bool home_repair_record(uint64_t app, char *err, size_t errn) {
+    app &= ~0xfffull;
     char path[200];
     snprintf(path, sizeof(path), "%s/%016llx.ini", HOME_DIR, (unsigned long long)app);
     char *t = read_text(VFS_SD, path, 64 * 1024);

@@ -35,7 +35,7 @@ typedef struct {
     int64_t version_code;
     uint64_t romfs_size;
     int fixes_applied, fixes_failed;
-    char fixes[200];
+    char fixes[320];
     char compat[160];
     char dlc[200];
     char warnings[600];

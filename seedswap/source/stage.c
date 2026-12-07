@@ -84,7 +84,7 @@ bool stage_exefs(Nca *program, uint64_t program_id, StageExefs *out, char *err, 
     NcaSection s;
     if (!exefs_section(program, &s, err, errn)) return false;
     uint64_t pfs_off = rd64(s.fs + 0x40), pfs_size = rd64(s.fs + 0x48);
-    if (pfs_off + pfs_size > s.end - s.start || pfs_size > 96u * 1024 * 1024)
+    if (pfs_off > s.end - s.start || pfs_size > s.end - s.start - pfs_off || pfs_size > STAGE_EXEFS_MAX)
         return fail(err, errn, "The game's code section lies outside its NCA; the dump is damaged.");
     uint8_t h[16];
     if (!nca_section_read(program, &s, pfs_off, h, 16) || memcmp(h, "PFS0", 4))
@@ -163,6 +163,318 @@ StageFile *stage_file(StageExefs *x, const char *name) {
     return NULL;
 }
 
+static int subsdk_index(const char *name) {
+    if (!name || strlen(name) != 7 || memcmp(name, "subsdk", 6) != 0) return -1;
+    if (name[6] < '0' || name[6] > '9') return -1;
+    return name[6] - '0';
+}
+
+static bool subsdk_hash_match(const StageSubsdkHash *list, int n, uint64_t size, const uint8_t digest[32]) {
+    for (int i = 0; i < n; i++)
+        if (list[i].size == size && memcmp(list[i].sha256, digest, 32) == 0) return true;
+    return false;
+}
+
+static bool stage_mem_contains(const uint8_t *hay, size_t hay_len, const char *needle, size_t needle_len) {
+    if (!hay || !needle || !needle_len || needle_len > hay_len) return false;
+    for (size_t i = 0; i <= hay_len - needle_len; i++) {
+        if (hay[i] == (uint8_t)needle[0] && memcmp(hay + i, needle, needle_len) == 0) return true;
+    }
+    return false;
+}
+
+static bool stage_lz4_decompress_block(const uint8_t *src, size_t src_len, uint8_t *dst, size_t dst_len) {
+    size_t sp = 0, dp = 0;
+    while (sp < src_len) {
+        uint8_t token = src[sp++];
+        size_t lit_len = (size_t)(token >> 4);
+        if (lit_len == 15u) {
+            uint8_t b;
+            do {
+                if (sp >= src_len) return false;
+                b = src[sp++];
+                if (lit_len > dst_len - dp) return false;
+                lit_len += b;
+            } while (b == 255u);
+        }
+        if (lit_len > src_len - sp || lit_len > dst_len - dp) return false;
+        if (lit_len) {
+            memcpy(dst + dp, src + sp, lit_len);
+            sp += lit_len;
+            dp += lit_len;
+        }
+        if (sp >= src_len) break;
+        if (src_len - sp < 2u) return false;
+        size_t match_off = (size_t)src[sp] | ((size_t)src[sp + 1] << 8);
+        sp += 2u;
+        if (match_off == 0 || match_off > dp) return false;
+        size_t match_len = (size_t)(token & 0x0Fu) + 4u;
+        if ((token & 0x0Fu) == 15u) {
+            uint8_t b;
+            do {
+                if (sp >= src_len) return false;
+                b = src[sp++];
+                if (match_len > dst_len - dp) return false;
+                match_len += b;
+            } while (b == 255u);
+        }
+        if (match_len > dst_len - dp) return false;
+        for (size_t k = 0; k < match_len; k++) dst[dp + k] = dst[dp - match_off + k];
+        dp += match_len;
+    }
+    return dp == dst_len;
+}
+
+bool stage_is_kaihen_builtin_subsdk(const uint8_t *data, size_t size, const uint8_t digest[32]) {
+    enum { BUILTIN_MAX = 16384u };
+    static const uint8_t KAIHEN_LDR_RO_SHA256[32] = {
+        0x61, 0xa9, 0xfc, 0xba, 0x45, 0xa7, 0x0b, 0x16, 0x03, 0xcc, 0x68, 0x56, 0x25, 0xb3, 0xfc, 0x0d,
+        0xf0, 0x25, 0x12, 0xb5, 0x2a, 0x61, 0x5d, 0x11, 0xbc, 0xa2, 0xed, 0x07, 0xcd, 0x09, 0x1d, 0x84,
+    };
+    if (digest && size == 1148u && memcmp(digest, KAIHEN_LDR_RO_SHA256, 32) == 0) return true;
+    if (!data || size < 0x100u || size > BUILTIN_MAX || memcmp(data, "NSO0", 4) != 0) return false;
+
+    uint32_t flags = rd32(data + 0x0C);
+    uint32_t t_foff = rd32(data + 0x10), t_sz = rd32(data + 0x18), t_csz = rd32(data + 0x60);
+    uint32_t r_foff = rd32(data + 0x20), r_sz = rd32(data + 0x28), r_csz = rd32(data + 0x64);
+    if (!t_sz || !r_sz || t_sz > BUILTIN_MAX || r_sz > BUILTIN_MAX) return false;
+
+    uint8_t *scratch = malloc((size_t)t_sz + (size_t)r_sz);
+    if (!scratch) return false;
+    uint8_t *text = scratch, *ro = scratch + t_sz;
+    bool ok = true;
+    if (flags & 1u) {
+        if (t_foff > size || t_csz > size - t_foff || !stage_lz4_decompress_block(data + t_foff, t_csz, text, t_sz))
+            ok = false;
+    } else if (t_foff > size || t_sz > size - t_foff) {
+        ok = false;
+    } else {
+        memcpy(text, data + t_foff, t_sz);
+    }
+    if (ok) {
+        if (flags & 2u) {
+            if (r_foff > size || r_csz > size - r_foff || !stage_lz4_decompress_block(data + r_foff, r_csz, ro, r_sz))
+                ok = false;
+        } else if (r_foff > size || r_sz > size - r_foff) {
+            ok = false;
+        } else {
+            memcpy(ro, data + r_foff, r_sz);
+        }
+    }
+
+    bool match = false;
+    if (ok && stage_mem_contains(ro, r_sz, "ldr:ro", 6) &&
+        stage_mem_contains(ro, r_sz, "_ZN2nn2sm16GetServiceHandle", 27)) {
+        for (size_t off = 0; off + 4u <= (size_t)t_sz; off += 4u) {
+            uint32_t insn = rd32(text + off);
+            if ((insn & 0x7FFFFFE0u) == 0x529FBF60u || insn == 0x0000FDFBu) {
+                match = true;
+                break;
+            }
+        }
+    }
+    free(scratch);
+    return match;
+}
+
+int stage_scan_kaihen_subsdks(StageSubsdkHash *out, int max) {
+    if (!out || max <= 0) return 0;
+    static const char *const DIRS[2] = {"/kaihen/subsdks", "/kaihen/subsdks-sw1"};
+    enum { READ_CHUNK = 65536 };
+    uint8_t *buf = malloc(READ_CHUNK);
+    if (!buf) return 0;
+    int count = 0;
+    for (int d = 0; d < 2 && count < max; d++) {
+        VfsEntry *ents = NULL;
+        int n = 0;
+        if (vfs_list(VFS_SD, DIRS[d], &ents, &n) != 0 || !ents) {
+            free(ents);
+            continue;
+        }
+        for (int i = 0; i < n && count < max; i++) {
+            if (ents[i].is_dir || ents[i].size <= 0) continue;
+            if (!strcmp(ents[i].name, ".DS_Store") || !strncmp(ents[i].name, "._", 2)) continue;
+            char path[320];
+            int pl = snprintf(path, sizeof(path), "%s/%s", DIRS[d], ents[i].name);
+            if (pl <= 0 || (size_t)pl >= sizeof(path)) continue;
+            VfsFile *f = vfs_open(VFS_SD, path, false);
+            if (!f) continue;
+            int64_t fsz = vfs_size(f);
+            if (fsz > 0) {
+                FastSha256 ctx;
+                fsha256_init(&ctx);
+                int64_t off = 0;
+                bool ok = true;
+                while (off < fsz) {
+                    size_t want = (uint64_t)(fsz - off) > READ_CHUNK ? READ_CHUNK : (size_t)(fsz - off);
+                    size_t got = 0;
+                    if (vfs_read(f, off, buf, want, &got) != 0 || got == 0) {
+                        ok = false;
+                        break;
+                    }
+                    fsha256_update(&ctx, buf, got);
+                    off += (int64_t)got;
+                }
+                if (ok && off == fsz) {
+                    uint8_t digest[32];
+                    fsha256_final(&ctx, digest);
+                    if (!subsdk_hash_match(out, count, (uint64_t)fsz, digest)) {
+                        out[count].size = (uint64_t)fsz;
+                        memcpy(out[count].sha256, digest, 32);
+                        count++;
+                    }
+                }
+            }
+            vfs_close(f);
+        }
+        free(ents);
+    }
+    free(buf);
+    return count;
+}
+
+int stage_pfs_strip_subsdks(StagePfsFile *files, int count, char renamed[][16], const StageSubsdkHash *known,
+                            int nknown) {
+    enum { MAX_CAP = 64 };
+    if (!files || count <= 0 || count > MAX_CAP) return count;
+    bool drop[MAX_CAP] = {0};
+    int orig_num[MAX_CAP], new_num[MAX_CAP];
+    bool any_subsdk = false;
+    for (int i = 0; i < count; i++) {
+        orig_num[i] = subsdk_index(files[i].name);
+        new_num[i] = -1;
+        if (orig_num[i] >= 0) any_subsdk = true;
+    }
+    if (!any_subsdk) return count;
+
+    static const uint8_t empty = 0;
+    StageSubsdkHash kept[MAX_CAP];
+    int nkept = 0, next_idx = 0;
+    for (int d = 0; d <= 9; d++) {
+        for (int i = 0; i < count; i++) {
+            if (orig_num[i] != d) continue;
+            uint8_t digest[32];
+            fsha256(files[i].data ? files[i].data : &empty, files[i].size, digest);
+            const char *reason = NULL;
+            if (stage_is_kaihen_builtin_subsdk(files[i].data, files[i].size, digest))
+                reason = "kaihen-builtin";
+            else if (known && nknown > 0 && subsdk_hash_match(known, nknown, (uint64_t)files[i].size, digest))
+                reason = "kaihen-subsdk";
+            else if (subsdk_hash_match(kept, nkept, (uint64_t)files[i].size, digest))
+                reason = "duplicate";
+            if (reason) {
+                drop[i] = true;
+                app_log("exefs: stripped injected %s (%zu bytes, %s)", files[i].name, files[i].size, reason);
+            } else {
+                kept[nkept].size = (uint64_t)files[i].size;
+                memcpy(kept[nkept].sha256, digest, 32);
+                nkept++;
+                new_num[i] = next_idx++;
+            }
+        }
+    }
+
+    int out_n = 0;
+    for (int i = 0; i < count; i++) {
+        if (drop[i]) continue;
+        files[out_n] = files[i];
+        if (new_num[i] >= 0 && new_num[i] != orig_num[i] && renamed) {
+            snprintf(renamed[out_n], 16, "subsdk%d", new_num[i]);
+            files[out_n].name = renamed[out_n];
+        }
+        out_n++;
+    }
+    return out_n;
+}
+
+int stage_pfs_strip_injected(StagePfsFile *files, int count, char renamed[][16]) {
+    if (!files || count <= 0) return count;
+    bool any_subsdk = false;
+    for (int i = 0; i < count; i++)
+        if (subsdk_index(files[i].name) >= 0) {
+            any_subsdk = true;
+            break;
+        }
+    if (!any_subsdk) return count;
+    StageSubsdkHash *known = calloc(STAGE_MAX_SUBSDK_HASHES, sizeof(*known));
+    int nknown = known ? stage_scan_kaihen_subsdks(known, STAGE_MAX_SUBSDK_HASHES) : 0;
+    int n = stage_pfs_strip_subsdks(files, count, renamed, known, nknown);
+    free(known);
+    return n;
+}
+
+int stage_exefs_strip_subsdks_with(StageExefs *x, const StageSubsdkHash *known, int nknown) {
+    if (!x || x->count <= 0 || x->count > STAGE_MAX_FILES) return 0;
+    bool drop[STAGE_MAX_FILES] = {0};
+    int orig_num[STAGE_MAX_FILES], new_num[STAGE_MAX_FILES];
+    bool any_subsdk = false;
+    for (int i = 0; i < x->count; i++) {
+        orig_num[i] = subsdk_index(x->files[i].name);
+        new_num[i] = -1;
+        if (orig_num[i] >= 0) any_subsdk = true;
+    }
+    if (!any_subsdk) return 0;
+
+    static const uint8_t empty = 0;
+    StageSubsdkHash kept[STAGE_MAX_FILES];
+    int nkept = 0, next_idx = 0;
+    for (int d = 0; d <= 9; d++) {
+        for (int i = 0; i < x->count; i++) {
+            if (orig_num[i] != d) continue;
+            uint8_t digest[32];
+            fsha256(x->files[i].data ? x->files[i].data : &empty, x->files[i].size, digest);
+            const char *reason = NULL;
+            if (stage_is_kaihen_builtin_subsdk(x->files[i].data, x->files[i].size, digest))
+                reason = "kaihen-builtin";
+            else if (known && nknown > 0 && subsdk_hash_match(known, nknown, (uint64_t)x->files[i].size, digest))
+                reason = "kaihen-subsdk";
+            else if (subsdk_hash_match(kept, nkept, (uint64_t)x->files[i].size, digest))
+                reason = "duplicate";
+            if (reason) {
+                drop[i] = true;
+                app_log("exefs: stripped injected %s (%zu bytes, %s)", x->files[i].name, x->files[i].size, reason);
+            } else {
+                kept[nkept].size = (uint64_t)x->files[i].size;
+                memcpy(kept[nkept].sha256, digest, 32);
+                nkept++;
+                new_num[i] = next_idx++;
+            }
+        }
+    }
+
+    int out_n = 0, stripped = 0;
+    for (int i = 0; i < x->count; i++) {
+        if (drop[i]) {
+            free(x->files[i].data);
+            stripped++;
+            continue;
+        }
+        if (out_n != i) x->files[out_n] = x->files[i];
+        if (new_num[i] >= 0 && new_num[i] != orig_num[i])
+            snprintf(x->files[out_n].name, sizeof(x->files[out_n].name), "subsdk%d", new_num[i]);
+        out_n++;
+    }
+    if (out_n < x->count) memset(&x->files[out_n], 0, (size_t)(x->count - out_n) * sizeof(x->files[0]));
+    x->count = out_n;
+    return stripped;
+}
+
+int stage_exefs_strip_injected(StageExefs *x) {
+    if (!x || x->count <= 0) return 0;
+    bool any_subsdk = false;
+    for (int i = 0; i < x->count; i++)
+        if (subsdk_index(x->files[i].name) >= 0) {
+            any_subsdk = true;
+            break;
+        }
+    if (!any_subsdk) return 0;
+    StageSubsdkHash *known = calloc(STAGE_MAX_SUBSDK_HASHES, sizeof(*known));
+    int nknown = known ? stage_scan_kaihen_subsdks(known, STAGE_MAX_SUBSDK_HASHES) : 0;
+    int stripped = stage_exefs_strip_subsdks_with(x, known, nknown);
+    free(known);
+    return stripped;
+}
+
 static const uint8_t HOST_MASKED[32] = {0x3b, 0xc1, 0x52, 0x4a, 0xb3, 0xfe, 0xe8, 0xaa, 0x35, 0x67, 0xb8,
                                         0xae, 0xcc, 0x28, 0x06, 0x91, 0x9d, 0x6e, 0x65, 0xf1, 0x4a, 0xe4,
                                         0xf7, 0x91, 0xb4, 0x8e, 0x4a, 0xd3, 0x74, 0xbf, 0x97, 0x69};
@@ -239,12 +551,13 @@ bool stage_image(const StageExefs *x, const uint8_t *npdm, size_t npdm_size, siz
     f[n++] = (StagePfsFile){"main.npdm", npdm, npdm_size};
     size_t header = pfs0_header(f, n, NULL, npdm_pad), total = header;
     for (int i = 0; i < n; i++) total += f[i].size + pad_of(&f[i], npdm_pad);
-    if (total > STAGE_EXEFS_MAX) {
+    size_t padded = stage_image_size(total);
+    if (padded > STAGE_EXEFS_MAX) {
         snprintf(err, errn, "The game's code is %zu bytes, more than the %u MiB a SeedSwap game image can hold.", total,
                  (unsigned)(STAGE_EXEFS_MAX >> 20));
         return false;
     }
-    uint8_t *img = calloc(1, stage_image_size(total));
+    uint8_t *img = calloc(1, padded);
     if (!img) return fail(err, errn, "Not enough memory.");
     pfs0_header(f, n, img, npdm_pad);
     size_t at = header;
