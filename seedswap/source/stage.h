@@ -46,12 +46,7 @@ typedef struct {
     uint64_t size;
     uint8_t sha256[32];
 } StageSubsdkHash;
-int stage_scan_kaihen_subsdks(StageSubsdkHash *out, int max);
-bool stage_is_kaihen_builtin_subsdk(const uint8_t *data, size_t size, const uint8_t digest[32]);
-int stage_exefs_strip_subsdks_with(StageExefs *x, const StageSubsdkHash *known, int nknown);
 int stage_exefs_strip_injected(StageExefs *x);
-int stage_pfs_strip_subsdks(StagePfsFile *files, int count, char renamed[][16], const StageSubsdkHash *known,
-                            int nknown);
 int stage_pfs_strip_injected(StagePfsFile *files, int count, char renamed[][16]);
 
 size_t stage_image_size(size_t unpadded);

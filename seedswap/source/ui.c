@@ -114,8 +114,8 @@ static struct {
     size_t hs_icon_n;
     char hs_icon_from[128];
     Image hs_preview;
-    bool hs_has_dump_icon;    // true when a .nup carries an embedded icon (nup_icon)
-    Image hs_dump_preview;    // decoded preview of the dump's embedded icon (shown when hs_icon == NULL)
+    bool hs_has_dump_icon;
+    Image hs_dump_preview;
     char hs_status[300];
     HomeInstall home_installs[HOME_MAX_INSTALLS];
     int home_count;
@@ -290,12 +290,6 @@ static void scrollbar(Rect area, int top, int count, int per_page) {
 }
 
 static void panel(Rect r) { gfx_round(r, 16, C_PANEL); }
-
-static bool dlc_base_matches_app(uint64_t dlc_app_id, uint64_t app_id) {
-    if (dlc_app_id == (app_id & ~0xFFFull)) return true;
-    return (app_id >> 56) == 0x04 && (dlc_app_id >> 56) == 0x01 &&
-           (dlc_app_id & 0x00FFFFFFFFFFF000ull) == (app_id & 0x00FFFFFFFFFFF000ull);
-}
 
 static int home_whole(uint64_t app) {
     for (int i = 0; i < U.home_count; i++)
@@ -984,8 +978,6 @@ static bool nup_has_missing_addon(const char *path, const Game *g) {
     return missing;
 }
 
-// Into the library first when it isn't there (or needs an update / bundled .nup add-on), as A on the dump does.
-// False with the message shown.
 static bool home_to_library(bool unhosted, bool *converted, char *warn, size_t warn_n) {
     Library *L = &U.lib;
     char err[400] = "";
@@ -993,7 +985,7 @@ static bool home_to_library(bool unhosted, bool *converted, char *warn, size_t w
     int gi = game_by_title(U.home.app_id);
     *converted = false;
     if (warn && warn_n) warn[0] = 0;
-    const char *tail = unhosted ? "Its previous HOME host was switched back to the library; nothing new was put on HOME."
+    const char *tail = unhosted ? "Its files were moved back from its own host to the library. Nothing was put on HOME."
                                 : "Nothing was put on HOME.";
     bool have = gi >= 0 && game_has_files(&L->games[gi]);
     bool planned = convert_plan(L, src, home_update_path(), U.keys_path, &U.plan, err, sizeof(err));
@@ -1038,8 +1030,6 @@ static void home_add_ownhost(const HomeTarget *t) {
         goto out;
     }
     bool unhosted = hosts_find(&L->hs, app) >= 0;
-    // Unhost any prior active ownhost overlay first so convert_blocker() doesn't block updating it and
-    // plat_read_program_policy() reads the newly installed NCA cleanly.
     if (!home_unhost(app, err, sizeof(err))) {
         reload();
         message(C_BAD, "Not added", "Its files couldn't be moved back to the library from its own host: %s\n\nNothing "
@@ -1057,7 +1047,7 @@ static void home_add_ownhost(const HomeTarget *t) {
                       step_progress, &res, err, sizeof(err))) {
         message(C_BAD, "Not added", "It couldn't be put on HOME: %s%s%s", err,
                 converted ? "\n\nThe game is in the library." : "",
-                unhosted ? "\n\nIts previous HOME host was switched back to the library." : "");
+                unhosted ? "\n\nIts files were moved back from its own host to the library." : "");
         goto out;
     }
     char hidden[400];
@@ -1115,7 +1105,7 @@ static void home_add_full(const HomeTarget *t0) {
         int gi = game_by_title(app);
         if (gi < 0 || !lib_game_files(L, gi, exefs, sizeof(exefs), romfs, sizeof(romfs))) {
             message(C_BAD, "Not added", "The game isn't in the library.%s",
-                    unhosted ? "\n\nIts previous HOME host was switched back to the library." : "");
+                    unhosted ? "\n\nIts files were moved back from its own host to the library." : "");
             goto out;
         }
         t.exefs = exefs;
@@ -1130,7 +1120,7 @@ static void home_add_full(const HomeTarget *t0) {
     if (ok) hide_notice(&res, hidden, sizeof(hidden));
     reload();
     if (!ok) message(C_BAD, "Not added", "%s%s%s", err, converted ? "\n\nThe game is in the library." : "",
-                     unhosted ? "\n\nIts previous HOME host was switched back to the library." : "");
+                     unhosted ? "\n\nIts files were moved back from its own host to the library." : "");
     else message(conv_warn[0] ? C_WARN : C_ACCENT, "Added to HOME",
                  "%s is on the HOME menu, all of it %s. %s\n\nIt has its own save there, "
                  "separate from SeedSwap's.%s%s%s%s", res.name, home_where_name(res.where), home_start_note(), hidden,
@@ -1471,7 +1461,7 @@ static void run_action(void) {
         int nsib = 0;
         for (int i = 0; i < U.home_dlc_n; i++) paths[i] = U.nsps[U.home_dlc[i]].path;
         for (int i = 0; i < U.nsp_count; i++)
-            if (U.nsps[i].kind == NSP_DLC && dlc_base_matches_app(nsp_base_id(U.nsps[i].title_id), U.home.app_id))
+            if (U.nsps[i].kind == NSP_DLC && dlc_for_game(nsp_base_id(U.nsps[i].title_id), U.home.app_id))
                 sib[nsib++] = U.nsps[i].path;
         begin_progress("Adding DLC");
         if (home_code_only(&U.home)) {
@@ -1664,9 +1654,9 @@ static void run_action(void) {
         if (ok) {
             int hi = hosts_find(&L->hs, app.id);
             if (hi >= 0 && !L->hs.list[hi].npdm)
-                message(C_WARN, "Host added (permissions not read)", "%s is a host now, but SeedSwap couldn't read its "
-                        "permissions from the console. Insert its game card (if physical) or make sure it's downloaded "
-                        "(not archived), then remove and re-add it.", name);
+                message(C_WARN, "Host added", "%s is a host now, but its permissions couldn't be read from the "
+                        "console. If it's on a game card, put the card in. If it's archived, download it again. Then "
+                        "remove it in Hosts and add it again.", name);
             else
                 message(C_ACCENT, "Host added", "%s is a host now. If the play user has no save in it yet, start it once "
                         "first.", name);
@@ -2246,7 +2236,7 @@ static int find_for_dlc(uint64_t dlc_base) {
     int gi = find_by_title(dlc_base);
     if (gi >= 0) return gi;
     for (int i = 0; i < U.lib.count; i++)
-        if (U.lib.games[i].title_id && dlc_base_matches_app(dlc_base, U.lib.games[i].title_id)) return i;
+        if (U.lib.games[i].title_id && dlc_for_game(dlc_base, U.lib.games[i].title_id)) return i;
     return -1;
 }
 
@@ -2906,7 +2896,7 @@ static void home_dlc_find(void) {
             if (unread > 4) progress_cb((float)i / (float)U.nsp_count, n->file);
             nsp_inspect(n);
         }
-        bool base_ok = code_only ? dlc_base_matches_app(nsp_base_id(n->title_id), h->app_id)
+        bool base_ok = code_only ? dlc_for_game(nsp_base_id(n->title_id), h->app_id)
                                  : nsp_base_id(n->title_id) == h->app_id;
         if (!n->ok || n->kind != NSP_DLC || !base_ok) continue;
         if (code_only ? !g || lib_dlc_built_in(g, n->title_id)
@@ -2985,7 +2975,7 @@ static void home_clean_open(void) {
         NspInfo *n = &U.nsps[i];
         if (!n->inspected) nsp_inspect(n);
         if (!n->ok) continue;
-        bool base_ok = n->kind == NSP_DLC ? dlc_base_matches_app(nsp_base_id(n->title_id), app)
+        bool base_ok = n->kind == NSP_DLC ? dlc_for_game(nsp_base_id(n->title_id), app)
                                           : nsp_base_id(n->title_id) == app;
         if (!base_ok) continue;
         bool take = false;

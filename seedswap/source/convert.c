@@ -392,18 +392,6 @@ static bool ini_write(const char *path, const IniField *f, int nf) {
     return ok;
 }
 
-static bool dlc_base_matches_program(uint64_t dlc_app_id, uint64_t program_id) {
-    if (dlc_app_id == (program_id & ~0xFFFull)) return true;
-    return (program_id >> 56) == 0x04 && (dlc_app_id >> 56) == 0x01 &&
-           (dlc_app_id & 0x00FFFFFFFFFFF000ull) == (program_id & 0x00FFFFFFFFFFF000ull);
-}
-
-static bool dlc_id_matches_want(uint64_t list_id, uint64_t want, uint64_t program_id) {
-    if (list_id == want) return true;
-    return (program_id >> 56) == 0x04 && (want >> 56) == 0x04 && (list_id >> 56) == 0x01 &&
-           (list_id & 0x00FFFFFFFFFFFFFFull) == (want & 0x00FFFFFFFFFFFFFFull);
-}
-
 static bool nup_read_control(Nup *n, PkgControl *out) {
     memset(out, 0, sizeof(*out));
     uint8_t *nacp = malloc(NACP_SIZE);
@@ -422,7 +410,7 @@ static bool nup_has_addon_id(const Nup *n, uint64_t want, uint64_t program_id) {
     int count = nup_addon_count(n);
     for (int i = 0; i < count; i++) {
         const NupTitle *t = nup_addon(n, i);
-        if (t && dlc_id_matches_want(t->title_id, want, program_id)) return true;
+        if (t && dlc_same_id(t->title_id, want, program_id)) return true;
     }
     return false;
 }
@@ -438,7 +426,7 @@ static void dlc_again(const char *old_ids, const Nup *bundled_nup, const char *k
     const char *siblings[MAX_NSPS];
     int nsib = 0;
     for (int i = 0; i < n; i++)
-        if (list[i].kind == NSP_DLC && dlc_base_matches_program(nsp_base_id(list[i].title_id), program_id))
+        if (list[i].kind == NSP_DLC && dlc_for_game(nsp_base_id(list[i].title_id), program_id))
             siblings[nsib++] = list[i].path;
     const char *paths[MAX_NSPS];
     int npaths = 0;
@@ -447,7 +435,7 @@ static void dlc_again(const char *old_ids, const Nup *bundled_nup, const char *k
         if (nup_has_addon_id(bundled_nup, want, program_id)) continue;
         int found = -1;
         for (int i = 0; i < n; i++)
-            if (list[i].kind == NSP_DLC && dlc_id_matches_want(list[i].title_id, want, program_id)) found = i;
+            if (list[i].kind == NSP_DLC && dlc_same_id(list[i].title_id, want, program_id)) found = i;
         if (found >= 0 && npaths < MAX_NSPS) {
             paths[npaths++] = list[found].path;
             continue;
@@ -762,9 +750,6 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
         if (!nup_romfs(d.nup, nt, part_romfs, scaled, &rr, err, errn)) goto done;
         app_log("convert %s: romfs.bin %llu bytes from the .nup's %s tree, every file checked", id,
                 (unsigned long long)rr.size, nt->update ? "update" : "base game");
-        if (nup_upgrade(d.nup))
-            app_log("convert %s: the Switch 2 Edition upgrade pack %016llx laid over the game's files", id,
-                    (unsigned long long)nup_upgrade(d.nup)->title_id);
         if (nup_repaired(d.nup))
             app_log("convert %s: %u folder(s) in the .nup's table had a file count of 0, put right", id,
                     nup_repaired(d.nup));
@@ -929,7 +914,7 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
         if (dlc_add_many(&one, 1, keys_path, folder, gdir, c->program_id, version_code, NULL, 0, scaled, &dr, de,
                          sizeof(de))) {
             char line[200];
-            snprintf(line, sizeof(line), "%s (from .nup)", dr.name);
+            snprintf(line, sizeof(line), "%s (in the .nup)", dr.name);
             append(res->dlc, sizeof(res->dlc), "; ", line);
             if (dr.skipped[0]) {
                 app_log("convert %s: some bundled .nup add-ons skipped: %s", id, dr.skipped);
@@ -938,7 +923,7 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
         } else {
             app_log("convert %s: bundled .nup add-on skipped: %s", id, de);
             char line[260];
-            snprintf(line, sizeof(line), "Bundled .nup add-on not added: %s", de);
+            snprintf(line, sizeof(line), "An add-on in the .nup wasn't added: %s", de);
             append(res->warnings, sizeof(res->warnings), " ", line);
         }
     }

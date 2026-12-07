@@ -1725,8 +1725,8 @@ static bool find_donor(const uint8_t *game, size_t gn, uint64_t room, bool s1, D
                           "If SeedSwap still can't read it, turn on signature patches by adding a Switch 1 game to "
                           "HOME, start the host once and try again."
                         : "A Switch 2 game from a dump needs a Switch 2 host to start from HOME. Add an installed "
-                          "Switch 2 game in Hosts (-) (insert its game card if physical, and make sure it isn't "
-                          "archived) and try again.");
+                          "Switch 2 game in Hosts (-) and try again. A game card has to be in the console, and an "
+                          "archived game has to be downloaded again.");
     return false;
 }
 

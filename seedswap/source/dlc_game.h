@@ -21,6 +21,8 @@ typedef struct {
 } DlcResult;
 
 const char *dlc_known_name(uint64_t title_id);
+bool dlc_for_game(uint64_t dlc_app_id, uint64_t game_id);
+bool dlc_same_id(uint64_t a, uint64_t b, uint64_t game_id);
 bool dlc_add(const char *nsp_path, const char *keys_path, const char *folder, const char *game_dir, uint64_t program_id,
              int64_t version_code, const char *const *siblings, int nsiblings, ProgressFn cb, DlcResult *out, char *err,
              size_t errn);

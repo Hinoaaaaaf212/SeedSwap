@@ -1304,6 +1304,21 @@ typedef struct {
     uint32_t ret;
 } EntryInfo;
 
+#define HOST_CHECK_WORDS 17
+
+static int host_check_words(uint32_t *w, uint64_t game) {
+    static const uint32_t pre[] = {0xA9BF07E0u, 0xA9BF0FE2u, 0x52800241u, 0xD2900022u, 0xF2BFFFE2u,
+                                   0xAA1F03E3u, 0xD4000521u, 0xAA0103E9u, 0xA8C10FE2u, 0xA8C107E0u};
+    int n = 0;
+    for (size_t i = 0; i < sizeof(pre) / sizeof(pre[0]); i++) w[n++] = pre[i];
+    for (uint32_t k = 0; k < 4; k++)
+        w[n++] = (k ? 0xF280000Au : 0xD280000Au) | k << 21 | (uint32_t)(game >> (16 * k) & 0xFFFF) << 5;
+    w[n++] = 0xCA0A0129u;
+    w[n++] = 0x9274AD29u;
+    w[n++] = 0xB4000009u;
+    return n;
+}
+
 static EntryInfo inspect_entry64(const NsoImage *sdk, uint32_t fn) {
     uint32_t w = rd32(sdk->image + fn);
     EntryInfo e = {fn, 0, 0, 0xD65F03C0u};
@@ -1356,7 +1371,7 @@ static bool relocate_first64(uint32_t w, uint32_t from, uint32_t to, uint32_t *o
     return true;
 }
 
-static bool fix_auto_startup_logo(NsoImage *sdk, FixRecord *r) {
+static bool fix_auto_startup_logo(NsoImage *sdk, uint64_t program_id, FixRecord *r) {
     if (nso_is32(sdk)) return not_placed(r, "this fix is for 64-bit games");
     if (sdk->mem[0] != 0) return not_placed(r, "the sdk's code does not start at offset 0");
     long long init_off = fixes_defined(sdk, OE_INITIALIZE);
@@ -1376,29 +1391,34 @@ static bool fix_auto_startup_logo(NsoImage *sdk, FixRecord *r) {
         return not_placed(r, "the sdk's nn::oe::Initialize is too close to the end of its code");
     uint32_t displaced = rd32(sdk->image + ei.patch_at);
     uint32_t cave = (sdk->size[0] + 15u) & ~15u;
-    uint32_t nw = (has_get_af ? 10u : 8u) + (ei.pac ? 1u : 0u);
+    uint32_t body = 3u + HOST_CHECK_WORDS + (has_get_af ? 2u : 0u) + 3u;
+    uint32_t nw = body + (ei.pac ? 1u : 0u) + 2u;
     if (cave < sdk->size[0] || (uint64_t)cave + 4u * nw > sdk->mem[1] || (uint64_t)cave + 4u * nw > sdk->image_size)
         return not_placed(r, "the sdk has too few free bytes after its code for the fix");
-    uint32_t orig_at = cave + (has_get_af ? 0x20u : 0x18u);
+    uint32_t orig_at = cave + 4u * body;
     uint32_t reloc_at = orig_at + (ei.pac ? 4u : 0u);
-    uint32_t finish_call_at = cave + (has_get_af ? 0x14u : 0x0cu);
+    uint32_t get_af_call_at = cave + 4u * (3u + HOST_CHECK_WORDS);
+    uint32_t finish_call_at = get_af_call_at + (has_get_af ? 8u : 0u);
     uint32_t reloc = 0;
     if (!relocate_first64(displaced, ei.patch_at, reloc_at, &reloc))
         return not_placed(r, "nn::oe::Initialize starts with an instruction the fix cannot move");
     if (!branch64_ok(ei.patch_at, cave) || !branch64_ok(cave + 8u, orig_at) ||
-        (has_get_af && !branch64_ok(cave + 0x0cu, get_af_at)) || !branch64_ok(finish_call_at, finish_at) ||
+        (has_get_af && !branch64_ok(get_af_call_at, get_af_at)) || !branch64_ok(finish_call_at, finish_at) ||
         !branch64_ok(reloc_at + 4u, ei.patch_at + 4u))
         return not_placed(r, "the sdk code cave is out of branch range");
-    uint32_t words[11];
+    uint32_t words[3 + HOST_CHECK_WORDS + 2 + 3 + 1 + 2];
     int n = 0;
     words[n++] = 0xA9BF7BFDu;
     words[n++] = 0x910003FDu;
     words[n++] = branch64(cave + 8u, orig_at, true);
+    n += host_check_words(words + n, program_id);
+    int check = n - 1;
     if (has_get_af) {
-        words[n++] = branch64(cave + 0x0cu, get_af_at, true);
+        words[n++] = branch64(get_af_call_at, get_af_at, true);
         words[n++] = 0xB4000040u;
     }
     words[n++] = branch64(finish_call_at, finish_at, true);
+    words[check] |= (uint32_t)(n - check) << 5;
     words[n++] = 0xA8C17BFDu;
     words[n++] = ei.ret;
     if (ei.pac) words[n++] = ei.pac;
@@ -1410,9 +1430,10 @@ static bool fix_auto_startup_logo(NsoImage *sdk, FixRecord *r) {
     r->cave_start = cave;
     r->cave_size = 4u * (uint32_t)n;
     change(r, "sdk", ei.patch_at, displaced, branch64(ei.patch_at, cave, false),
-           "nn::oe::Initialize -> wrapper calling nn::oe::FinishStartupLogo");
-    snprintf(r->note, sizeof(r->note), "sdk cave at %#x (%u bytes): calls FinishStartupLogo (%#x) after Initialize (%#x)",
-             cave, r->cave_size, finish_at, init_at);
+           "nn::oe::Initialize -> wrapper calling nn::oe::FinishStartupLogo, only in a host");
+    snprintf(r->note, sizeof(r->note),
+             "sdk cave at %#x (%u bytes): calls FinishStartupLogo (%#x) after Initialize (%#x), only in a host", cave,
+             r->cave_size, finish_at, init_at);
     return true;
 }
 
@@ -1628,11 +1649,12 @@ static const FixDef FIXES[] = {
     {"play-statistics", "Play statistics asked of other games (a Switch 2 Edition's Switch 1 game) answer \"none\"", 0,
      {{NULL, NULL}}},
     {"device-save", "The device save (shared by all users) goes in the account save", 0, {{NULL, NULL}}},
-    {"auto-startup-logo", "Dismiss startup logo after nn::oe::Initialize", 0, {{NULL, NULL}}},
-    {"s2e-program0-romfs", "Redirect program 0/1 RomFS mounts to merged RomFS", 0, {{NULL, NULL}}},
-    {"s2e-merged-conorig", "Force conorig & Upgrade Pack mount on merged RomFS", 0,
-     {{"c526c5c1951e3b4f4f773b4a007ca2bf", "Tears of the Kingdom S2E 1.3.0: main+0xbce484"},
-      {"36512572b7d36898767be4665557c2ad", "Breath of the Wild S2E 1.7.0: main+0x5ff4"}}},
+    {"auto-startup-logo", "The startup logo closes once the game has started, only in a host", 0, {{NULL, NULL}}},
+    {"s2e-program0-romfs", "Switch 2 Edition: game data asked for by program number comes from the game's own", 0,
+     {{NULL, NULL}}},
+    {"s2e-merged-conorig", "Switch 2 Edition: the Switch 1 game's data and the upgrade pack open from the game's own", 0,
+     {{"c526c5c1951e3b4f4f773b4a007ca2bf", "Tears of the Kingdom Switch 2 Edition 1.3.0: main+0xbce484"},
+      {"36512572b7d36898767be4665557c2ad", "Breath of the Wild Switch 2 Edition 1.7.0: main+0x5ff4"}}},
     {"md2-cache-storage", "Minecraft Dungeons II: no cache storage, offline login", 0x0100a7c01b792000ull,
      {{MD2_BUILD, "1.1.3.0: runs on a console with these two changes (issue 17)"}}},
     {"mk8dx-device-save", "Mario Kart 8 Deluxe: device save redirected to the account save", 0x0100152000022000ull,
@@ -1719,7 +1741,7 @@ int fixes_apply(uint64_t program_id, const uint64_t *other_saves, int nother, bo
         bool ok;
         if (!strcmp(d->id, "other-game-saves")) ok = fix_other_saves(main, other_saves, nother, r);
         else if (!strcmp(d->id, "play-statistics")) ok = play_statistics(main, r);
-        else if (is_auto_logo) ok = fix_auto_startup_logo(sdk, r);
+        else if (is_auto_logo) ok = fix_auto_startup_logo(sdk, program_id, r);
         else if (is_s2e_romfs) ok = fix_s2e_program0_romfs(sdk, r);
         else if (is_s2e_conorig) ok = fix_s2e_merged_conorig(main, r);
         else if (!strcmp(d->id, "md2-cache-storage")) ok = md2(main, r->build, r);
@@ -1912,14 +1934,9 @@ static void hf_put(HfCave *c, uint32_t w) {
 }
 
 static int hf_check(HfCave *c) {
-    static const uint32_t pre[] = {0xA9BF07E0u, 0xA9BF0FE2u, 0x52800241u, 0xD2900022u, 0xF2BFFFE2u,
-                                   0xAA1F03E3u, 0xD4000521u, 0xAA0103E9u, 0xA8C10FE2u, 0xA8C107E0u};
-    for (size_t i = 0; i < sizeof(pre) / sizeof(pre[0]); i++) hf_put(c, pre[i]);
-    for (uint32_t k = 0; k < 4; k++)
-        hf_put(c, (k ? 0xF280000Au : 0xD280000Au) | k << 21 | (uint32_t)(c->game >> (16 * k) & 0xFFFF) << 5);
-    hf_put(c, 0xCA0A0129u);
-    hf_put(c, 0x9274AD29u);
-    hf_put(c, 0xB4000009u);
+    uint32_t w[HOST_CHECK_WORDS];
+    int n = host_check_words(w, c->game);
+    for (int i = 0; i < n; i++) hf_put(c, w[i]);
     return c->n - 1;
 }
 

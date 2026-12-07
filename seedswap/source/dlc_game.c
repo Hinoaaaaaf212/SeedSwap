@@ -423,7 +423,7 @@ static bool sha_region(VfsFile *f, int64_t off, int64_t size, uint8_t out[32], P
         if (ok && cb && (p >= next_cb || p == size)) {
             next_cb = p + (16ll << 20);
             char text[160];
-            snprintf(text, sizeof(text), "Verifying %s (%lld of %lld MB)…",
+            snprintf(text, sizeof(text), "Checking %s (%lld of %lld MB)…",
                      name && name[0] ? name : "add-on content", (long long)(p >> 20), (long long)(size >> 20));
             float frac = from + (to - from) * (float)((double)p / (double)(size ? size : 1));
             if (!cb(frac, text)) {
@@ -453,7 +453,7 @@ typedef struct {
 static bool nup_pack_fill(Nup *n, const NupTitle *t, NewPack *p, char *err, size_t errn) {
     uint64_t image = 0, low = t ? t->title_id & 0xFFFull : 0;
     if (!t || low == 0 || low == 0x800 || t->title_id < 0x1000) {
-        snprintf(err, errn, "The .nup's ID %016llx is not a DLC ID.", (unsigned long long)(t ? t->title_id : 0));
+        snprintf(err, errn, "The .nup's ID %016llx isn't an add-on's.", (unsigned long long)(t ? t->title_id : 0));
         return false;
     }
     if (!nup_romfs_size(n, t, &image, err, errn)) return false;
@@ -521,10 +521,17 @@ static bool copy_progress(void *user, uint64_t done, uint64_t total) {
     return c->cb(c->from + (c->to - c->from) * (float)((double)done / (double)(total ? total : 1)), text);
 }
 
-static bool dlc_matches_program(uint64_t app_id, uint64_t program_id) {
-    if (app_id == (program_id & ~0xFFFull)) return true;
-    return (program_id >> 56) == 0x04 && (app_id >> 56) == 0x01 &&
-           (app_id & 0x00FFFFFFFFFFF000ull) == (program_id & 0x00FFFFFFFFFFF000ull);
+bool dlc_for_game(uint64_t dlc_app_id, uint64_t game_id) {
+    if (dlc_app_id == (game_id & ~0xFFFull)) return true;
+    return (game_id >> 56) == 0x04 && (dlc_app_id >> 56) == 0x01 &&
+           (dlc_app_id & 0x00FFFFFFFFFFF000ull) == (game_id & 0x00FFFFFFFFFFF000ull);
+}
+
+bool dlc_same_id(uint64_t a, uint64_t b, uint64_t game_id) {
+    if (a == b) return true;
+    uint8_t ha = (uint8_t)(a >> 56), hb = (uint8_t)(b >> 56);
+    return (game_id >> 56) == 0x04 && ((ha == 0x04 && hb == 0x01) || (ha == 0x01 && hb == 0x04)) &&
+           (a & 0x00FFFFFFFFFFFFFFull) == (b & 0x00FFFFFFFFFFFFFFull);
 }
 
 static bool dlc_add_set(const char *const *paths, int npaths, bool strict, const char *keys_path, const char *folder,
@@ -643,25 +650,12 @@ static bool dlc_add_set(const char *const *paths, int npaths, bool strict, const
                     snprintf(out->name, sizeof(out->name), "%s", p->name);
                 }
                 bool twice = false;
-                for (int j = 0; j < idx; j++) {
-                    if (!np[j].take) continue;
-                    uint64_t a = np[j].pkg.title_id, b = pkg->title_id;
-                    if (a == b) twice = true;
-                    else if ((program_id >> 56) == 0x04 &&
-                             (((a >> 56) == 0x04 && (b >> 56) == 0x01) || ((a >> 56) == 0x01 && (b >> 56) == 0x04)) &&
-                             (a & 0x00FFFFFFFFFFFFFFull) == (b & 0x00FFFFFFFFFFFFFFull))
-                        twice = true;
-                }
+                for (int j = 0; j < idx; j++)
+                    if (np[j].take && dlc_same_id(np[j].pkg.title_id, pkg->title_id, program_id)) twice = true;
                 bool in = false;
-                for (int i = 0; i < nids; i++) {
-                    uint64_t a = ids[i], b = pkg->title_id;
-                    if (a == b) in = true;
-                    else if ((program_id >> 56) == 0x04 &&
-                             (((a >> 56) == 0x04 && (b >> 56) == 0x01) || ((a >> 56) == 0x01 && (b >> 56) == 0x04)) &&
-                             (a & 0x00FFFFFFFFFFFFFFull) == (b & 0x00FFFFFFFFFFFFFFull))
-                        in = true;
-                }
-                if (!dlc_matches_program(pkg->application_id, program_id))
+                for (int i = 0; i < nids; i++)
+                    if (dlc_same_id(ids[i], pkg->title_id, program_id)) in = true;
+                if (!dlc_for_game(pkg->application_id, program_id))
                     snprintf(e, sizeof(e), "This add-on content is for the game %016llx, not for this one (%016llx).",
                              (unsigned long long)pkg->application_id, (unsigned long long)program_id);
                 else if (p->index < 0 || p->index > AOC_MAX_INDEX)

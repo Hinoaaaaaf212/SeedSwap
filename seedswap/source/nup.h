@@ -27,7 +27,6 @@ void nup_close(Nup *n);
 void nup_set_reader(Nup *n, NupReadFn read, void *user);
 const NupTitle *nup_base(const Nup *n);
 const NupTitle *nup_newest(const Nup *n);
-const NupTitle *nup_upgrade(const Nup *n);
 const NupTitle *nup_under(const Nup *n);
 uint32_t nup_repaired(const Nup *n);
 int nup_addon_count(const Nup *n);

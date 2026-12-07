@@ -646,7 +646,7 @@ bool nupkg_build(const char *nup_path, const NupHomeStyle *style, char *out_path
         if (x.game_npdm_size < 0x80 || memcmp(x.game_npdm, "META", 4) != 0 ||
             (uint64_t)aci + 0x18 > x.game_npdm_size || aci_sz < 0x18 ||
             memcmp(x.game_npdm + aci, "ACI0", 4) != 0) {
-            snprintf(err, errn, "The game's main.npdm cannot be normalized for HOME.");
+            snprintf(err, errn, "The game's main.npdm can't be read.");
             goto done;
         }
         wr64(x.game_npdm + aci + 0x10, app_id);

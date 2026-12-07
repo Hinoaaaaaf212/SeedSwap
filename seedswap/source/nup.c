@@ -53,7 +53,7 @@ struct Nup {
     const uint8_t *dirs, *files, *children, *names;
     NupTitle titles[MAX_TITLES];
     uint64_t blob_off[MAX_TITLES], blob_size[MAX_TITLES];
-    int count, base, newest, upgrade, under;
+    int count, base, newest, under;
     uint32_t repaired;
     uint8_t *cache;
     uint64_t cache_at, cache_len;
@@ -269,7 +269,6 @@ Nup *nup_open(NupReadFn read, void *user, uint64_t size, char *err, size_t errn)
         fail(err, errn, "The .nup's folders do not form a proper tree: the dump is damaged.");
         goto bad;
     }
-    n->upgrade = -1;
     n->under = -1;
     int base_s2 = -1, base0 = -1, base_prog = -1;
     for (int i = 0; i < n->count; i++) {
@@ -344,7 +343,6 @@ bad:
 
 const NupTitle *nup_base(const Nup *n) { return n->base >= 0 ? &n->titles[n->base] : NULL; }
 const NupTitle *nup_newest(const Nup *n) { return n->newest >= 0 ? &n->titles[n->newest] : NULL; }
-const NupTitle *nup_upgrade(const Nup *n) { return n->upgrade >= 0 ? &n->titles[n->upgrade] : NULL; }
 const NupTitle *nup_under(const Nup *n) { return n->under >= 0 ? &n->titles[n->under] : NULL; }
 
 int nup_addon_count(const Nup *n) {
@@ -801,9 +799,9 @@ static bool build_plan(Nup *n, const NupTitle *t, Build *b, char *err, size_t er
     b->file = malloc(4 * (size_t)cap_f);
     b->file_parent = malloc(4 * (size_t)cap_f);
     if (!b->dir || !b->dir_parent || !b->dir_meta || !b->dir2 || !b->file || !b->file_parent) goto nomem;
-    const NupTitle *over = t->addon ? NULL : nup_upgrade(n), *under = t->addon || over ? NULL : nup_under(n);
+    const NupTitle *under = t->addon ? NULL : nup_under(n);
     b->dir[0] = under ? under->romfs : t->romfs;
-    b->dir2[0] = over ? over->romfs : under ? t->romfs : NONE;
+    b->dir2[0] = under ? t->romfs : NONE;
     b->dir_parent[0] = 0;
     b->nd = 1;
     for (uint32_t i = 0; i < b->nd; i++) {
