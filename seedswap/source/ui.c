@@ -542,7 +542,10 @@ static void draw_dialog(void) {
                  : U.hs_name_typed ? "Icon and languages from Nintendo's US store page"
                  : "Name from switchbrew.org; icon and languages from Nintendo's store");
         snprintf(title[1], sizeof(title[1]), "Name: %s", U.hs_name[0] ? U.hs_name : U.hs_dump_name);
+        bool s2e_replace = !U.hs_name_typed && U.hs_name[0] && (U.hs_id >> 56) == 0x04 &&
+                           strstr(U.hs_name, "Switch 2") && !strstr(U.hs_dump_name, "Switch 2");
         snprintf(sub[1], sizeof(sub[1]), "%s", U.hs_name_typed ? "Typed in, for every language"
+                 : s2e_replace ? "Downloaded, replaces the Switch 1 name"
                  : U.hs_name[0] ? "Downloaded, for languages the dump has no name in"
                  : "From the dump. A: type a name");
         snprintf(title[2], sizeof(title[2]), "Icon: %s", U.hs_icon ? U.hs_icon_from
