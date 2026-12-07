@@ -2560,26 +2560,30 @@ static bool https_progress(size_t bytes, size_t total, void *user) {
 }
 
 static void home_style_download(void) {
-    char name[128], publisher[96] = "", nerr[200] = "", ierr[200] = "";
+    char name[128] = "", store_name[128] = "", publisher[96] = "", nerr[200] = "", ierr[200] = "";
     bool only = U.hs_icon_only, get_name = !only && !U.hs_name_typed, got_name = false;
     uint64_t s1 = (U.hs_id >> 56) == 0x04 ? (U.hs_id & 0x00fffffffffff000ull) | 0x0100000000000000ull : 0;
     begin_progress(get_name ? "Downloading the name and icon" : "Downloading the icon");
     if (get_name) {
         progress_cb(0.0f, "The name, from switchbrew.org");
         got_name = titleinfo_fetch_name(U.hs_id, name, sizeof(name), https_progress, "The name", nerr, sizeof(nerr));
-        if (!got_name && s1)
-            got_name = titleinfo_fetch_name(s1, name, sizeof(name), https_progress, "The name", nerr, sizeof(nerr));
     }
     progress_cb(get_name ? 0.5f : 0.0f, only ? "The icon, from Nintendo's US store page"
                                          : "The icon and languages, from Nintendo's US store page");
     uint8_t *jpeg = NULL;
     size_t jn = 0;
     uint32_t languages = 0;
-    bool got_icon = titleinfo_fetch_icon(U.hs_id, &jpeg, &jn, publisher, sizeof(publisher), &languages,
-                                        https_progress, "The icon", ierr, sizeof(ierr));
-    if (!got_icon && s1)
-        got_icon = titleinfo_fetch_icon(s1, &jpeg, &jn, publisher, sizeof(publisher), &languages, https_progress,
-                                        "The icon", ierr, sizeof(ierr));
+    bool got_icon = titleinfo_fetch_icon(U.hs_id, &jpeg, &jn, store_name, sizeof(store_name), publisher,
+                                         sizeof(publisher), &languages, https_progress, "The icon", ierr, sizeof(ierr));
+    if (get_name && !got_name) {
+        if (store_name[0]) {
+            snprintf(name, sizeof(name), "%s", store_name);
+            got_name = true;
+        } else if (s1 && strcmp(nerr, "Stopped.") != 0 && strcmp(ierr, "Stopped.") != 0) {
+            progress_cb(0.9f, "The name, from switchbrew.org");
+            got_name = titleinfo_fetch_name(s1, name, sizeof(name), https_progress, "The name", nerr, sizeof(nerr));
+        }
+    }
     if (languages) U.hs_store_languages = languages;
     if (got_name) snprintf(U.hs_name, sizeof(U.hs_name), "%s", name);
     if (publisher[0]) snprintf(U.hs_publisher, sizeof(U.hs_publisher), "%s", publisher);
