@@ -11,6 +11,7 @@
 typedef struct {
     uint64_t id;
     char hex[17];
+    uint64_t run;
     char name[64];
     char dir[64];
     bool npdm;

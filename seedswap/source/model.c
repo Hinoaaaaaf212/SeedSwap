@@ -1068,7 +1068,7 @@ const char *lib_kaihen_blocker(const Library *L, const KaihenTitle *t) {
     if (!L->hs.klfs_on) return lib_klfs_off(L);
     for (int i = 0; i < L->hs.count; i++) {
         const Host *h = &L->hs.list[i];
-        if ((h->id & ~0xfffull) != (t->id & ~0xfffull) || !h->overlay_present) continue;
+        if ((h->run & ~0xfffull) != (t->id & ~0xfffull) || !h->overlay_present) continue;
         snprintf(why, sizeof(why), "%s has a game in it. Switch it back to itself first.", h->name);
         return why;
     }
@@ -1098,7 +1098,7 @@ static const char *switch_blocker(const Library *L, int idx, bool moving) {
         return why;
     }
     if (!g->builtin) {
-        unsigned hns = (unsigned)(H->id >> 56), gns = (unsigned)(g->title_id >> 56);
+        unsigned hns = (unsigned)(H->run >> 56), gns = (unsigned)(g->title_id >> 56);
         if (!g->title_id && hns != 0x01)
             return "SeedSwap doesn't know this game's title ID, so it can't go in a Switch 2 host.";
         if (g->title_id && gns != hns) {
@@ -1107,8 +1107,8 @@ static const char *switch_blocker(const Library *L, int idx, bool moving) {
             return why;
         }
         if (hns == 0x01 && lib_is_edition(H->id)) {
-            snprintf(why, sizeof(why), "%s has its Switch 2 Edition installed, which starts instead, so it can't run "
-                     "another game. Choose another host (-).", H->name);
+            snprintf(why, sizeof(why), "%s has its Switch 2 Edition installed, which starts instead, so it only runs "
+                     "Switch 2 games when SeedSwap is opened from it.", H->name);
             return why;
         }
     }
@@ -1393,7 +1393,7 @@ bool lib_switch(Library *L, int idx, ProgressFn cb, char *err, size_t errn) {
         snprintf(exefs, sizeof(exefs), "%s/exefs.nsp", gdir);
         int changes = 0;
         char e2[300] = "";
-        if (H->id >> 56 == 0x04) {
+        if (H->run >> 56 == 0x04) {
         } else if (!hosts_patch_check(exefs, gdir, H->id, &changes, cb, e2, sizeof(e2))) {
             app_log("host patch check: %s", e2);
             snprintf(L->switch_note, sizeof(L->switch_note), "%s", e2);
@@ -1646,6 +1646,10 @@ int lib_host_candidates(const Library *L, AppEntry *out, int max) {
         uint64_t id = all[i].id;
         unsigned ns = (unsigned)(id >> 56);
         if (hosts_find(&L->hs, id) >= 0 || (ns != 0x01 && ns != 0x04) || (id & 0xfff)) continue;
+        if (all[i].edition) {
+            out[k++] = all[i];
+            continue;
+        }
         if (L->hs.klfs_on && !klfs_serves(id)) continue;
         if (edition_in(all, n, id)) {
             editions++;

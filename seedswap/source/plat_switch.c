@@ -666,6 +666,11 @@ int plat_error_reports(ErrorReport *out, int max) {
     return n;
 }
 
+uint64_t plat_own_program(void) {
+    u64 id = 0;
+    return R_SUCCEEDED(svcGetInfo(&id, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0)) ? id : 0;
+}
+
 static Result apps_open_control_storage(FsStorage *out, const char *path, u8 attributes) {
     const struct { u8 attr; u8 pad[3]; u32 type; } in = {attributes, {0}, 3};
     char send[FS_MAX_PATH] = {0};
