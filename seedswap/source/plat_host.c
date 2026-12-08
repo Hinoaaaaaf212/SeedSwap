@@ -638,6 +638,13 @@ uint64_t plat_own_program(void) {
     return p && strlen(p) == 16 ? strtoull(p, NULL, 16) : 0;
 }
 
+int plat_title_contents(uint64_t id, TitleContent *out, int max) {
+    (void)id;
+    (void)out;
+    (void)max;
+    return -1;
+}
+
 int apps_list(AppEntry *out, int max) {
     const char *a = getenv("SEEDSWAP_APPS");
     if (!a) return -1;

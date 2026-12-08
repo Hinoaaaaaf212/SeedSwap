@@ -86,6 +86,8 @@ bool user_name(const Uid *uid, char *out, size_t n);
 typedef struct { uint64_t id; char name[64]; int platform; bool edition; } AppEntry;
 int apps_list(AppEntry *out, int max);
 uint64_t plat_own_program(void);
+typedef struct { uint64_t id; uint32_t version; uint8_t type, storage; } TitleContent;
+int plat_title_contents(uint64_t id, TitleContent *out, int max);
 
 typedef struct { int64_t time; char code[32]; char program[24]; } ErrorReport;
 int plat_error_reports(ErrorReport *out, int max);

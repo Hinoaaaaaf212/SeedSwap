@@ -671,6 +671,27 @@ uint64_t plat_own_program(void) {
     return R_SUCCEEDED(svcGetInfo(&id, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0)) ? id : 0;
 }
 
+int plat_title_contents(uint64_t id, TitleContent *out, int max) {
+    if (R_FAILED(nsInitialize())) return -1;
+    NsApplicationContentMetaStatus st[16];
+    int n = 0;
+    Result rc = 0;
+    while (n < max) {
+        s32 got = 0;
+        rc = nsListApplicationContentMetaStatus(id, n, st, 16, &got);
+        if (R_FAILED(rc) || got <= 0) break;
+        for (s32 i = 0; i < got && n < max; i++, n++) {
+            out[n].id = st[i].application_id;
+            out[n].version = st[i].version;
+            out[n].type = st[i].meta_type;
+            out[n].storage = st[i].storageID;
+        }
+        if (got < 16) break;
+    }
+    nsExit();
+    return R_FAILED(rc) && !n ? -1 : n;
+}
+
 static Result apps_open_control_storage(FsStorage *out, const char *path, u8 attributes) {
     const struct { u8 attr; u8 pad[3]; u32 type; } in = {attributes, {0}, 3};
     char send[FS_MAX_PATH] = {0};

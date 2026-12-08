@@ -150,6 +150,7 @@ static struct {
     int host_row_count, host_sel, host_top;
     AppEntry apps[64];
     int app_count;
+    unsigned char app_edition[64];
     ModSet mod_sets[MAX_GAMES + KAIHEN_TITLES_MAX];
     ModRow mod_rows[(MAX_GAMES + KAIHEN_TITLES_MAX) * MODS_MAX];
     int mod_row_count;
@@ -469,7 +470,15 @@ static void host_line(int i, char *out, size_t n) {
     const char *game = "Itself";
     for (int k = 0; k < L->count; k++)
         if (!L->games[k].builtin && L->games[k].host == i) game = L->games[k].name;
-    snprintf(out, n, "%s%s%s", game,
+    const char *edition = "";
+    if (h->run >> 56 != h->id >> 56)
+        edition = "  \xe2\x80\xa2  Switch 2 Edition";
+    else if (h->run >> 56 == 0x01 && lib_is_edition(h->id) && h->overlay_present)
+        edition = "  \xe2\x80\xa2  never runs: its Switch 2 Edition starts instead";
+    else if (h->run >> 56 == 0x01 && lib_is_edition(h->id) &&
+             hosts_find(&L->hs, (h->id & 0x00ffffffffffffffull) | 0x0400000000000000ull) < 0)
+        edition = "  \xe2\x80\xa2  Switch 2 Edition: open SeedSwap from it once";
+    snprintf(out, n, "%s%s%s%s", game, edition,
              !h->klfs ? (L->hs.klfs_on ? "  \xe2\x80\xa2  needs a newer kaiHEN" : "  \xe2\x80\xa2  needs kaiHEN's LayeredFS") : "",
              L->play_user_set && !h->user_save ? "  \xe2\x80\xa2  no save for the play user yet" : "");
 }
@@ -688,7 +697,12 @@ static void draw_dialog(void) {
                 const AppEntry *a = &U.apps[U.host_rows[i].i];
                 hosts_hex(a->id, hex);
                 gfx_text_ellipsis(FONT_BODY_BOLD, row.x + 16, row.y + 4, row.w - 32, C_TEXT, a->name[0] ? a->name : hex);
-                gfx_text_ellipsis(FONT_SMALL, row.x + 16, row.y + 28, row.w - 32, C_FAINT, "Not set up yet");
+                gfx_text_ellipsis(FONT_SMALL, row.x + 16, row.y + 28, row.w - 32, C_FAINT,
+                                  U.app_edition[U.host_rows[i].i] == 1
+                                      ? "Not set up yet  \xe2\x80\xa2  Switch 2 Edition, for Switch 2 games"
+                                  : U.app_edition[U.host_rows[i].i] == 2
+                                      ? "Not set up yet  \xe2\x80\xa2  Switch 2 Edition: open SeedSwap from it once"
+                                      : "Not set up yet");
                 continue;
             }
             int hi = U.host_rows[i].i;
@@ -1774,6 +1788,16 @@ static void draw_sidebar(const char *status, Color sc) {
     gfx_fill((Rect){SIDE_X, y, SIDE_W, 1}, C_LINE);
     y += 18;
     gfx_text(FONT_SMALL, SIDE_X + 20, y, C_DIM, "Host");
+    if (L->host_chosen) {
+        const Host *H = lib_host(L);
+        bool stuck = H->run >> 56 == 0x01 && lib_is_edition(H->id);
+        bool waiting = stuck && !H->overlay_present &&
+                       hosts_find(&L->hs, (H->id & 0x00ffffffffffffffull) | 0x0400000000000000ull) < 0;
+        int kx = SIDE_X + 20 + gfx_text_width(FONT_SMALL, "Host  ");
+        gfx_text_ellipsis(FONT_SMALL, kx, y, SIDE_X + SIDE_W - kx, stuck ? C_WARN : C_DIM,
+                          waiting ? "\xe2\x80\xa2  S2, not set up" : stuck ? "\xe2\x80\xa2  runs no game"
+                          : H->run >> 56 == 0x04 ? "\xe2\x80\xa2  S2 games" : "\xe2\x80\xa2  S1 games");
+    }
     y += gfx_line_height(FONT_SMALL);
     y += gfx_text_wrap(FONT_BODY, SIDE_X + 20, y, SIDE_W - 22, 2, L->host_chosen ? C_TEXT : C_WARN,
 
@@ -2068,7 +2092,13 @@ static void open_hosts(void) {
     U.host_row_count = 0;
     for (int i = 0; i < L->hs.count; i++) U.host_rows[U.host_row_count++] = (HostRow){false, i};
     U.app_count = lib_host_candidates(L, U.apps, 64);
-    for (int i = 0; i < U.app_count; i++) U.host_rows[U.host_row_count++] = (HostRow){true, i};
+    uint64_t own = plat_own_program();
+    for (int i = 0; i < U.app_count; i++) {
+        uint64_t id = U.apps[i].id;
+        U.app_edition[i] = id >> 56 != 0x01 || !lib_is_edition(id) ? 0
+                           : hosts_kept_program(id) || !((own ^ id) & 0x00fffffffffff000ull) ? 1 : 2;
+        U.host_rows[U.host_row_count++] = (HostRow){true, i};
+    }
     U.host_sel = L->host_chosen ? L->host : 0;
     U.host_top = U.host_sel >= HOST_ROWS ? U.host_sel - HOST_ROWS + 1 : 0;
     U.dlg = DLG_HOSTS;
@@ -2086,7 +2116,10 @@ static void add_host_confirm(int app) {
     U.dlg_color = C_ACCENT;
     snprintf(U.dlg_title, sizeof(U.dlg_title), "Use %s as a host?", a->name[0] ? a->name : hex);
     snprintf(U.dlg_body, sizeof(U.dlg_body), "It still plays as itself until you put a game in it. No restart is "
-             "needed.");
+             "needed.%s", U.app_edition[app] == 1 ? " It's a Switch 2 Edition, so it runs Switch 2 games."
+             : U.app_edition[app] == 2 ? " It's a Switch 2 Edition: it runs Switch 2 games once you hold R while you "
+                                         "start it and open SeedSwap from there."
+             : "");
 }
 
 static void hosts_choose(void) {
