@@ -17,7 +17,6 @@
 
 static bool compat_paths(const Library *L, const Game *g, char *exefs, size_t en, char *gdir, size_t gn);
 static bool same_s2_app(uint64_t game_id, uint64_t host_id);
-static void host_report(const Library *L, const Host *h);
 static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 
 bool uid_protected(const Uid *u) { return users_protected(u); }
@@ -568,7 +567,6 @@ void lib_load(Library *L) {
         snprintf(pr, sizeof(pr), "%s/romfs.bin", h->dir);
         snprintf(pe, sizeof(pe), "%s/exefs.nsp", h->dir);
         h->overlay_present = vfs_stat(VFS_SD, pr, &d, &h->overlay_romfs) == 0 && vfs_stat(VFS_SD, pe, &d, &h->overlay_exefs) == 0;
-        host_report(L, h);
         if (!h->overlay_present) {
             char e2[200];
             klfs_set_npdm(h->dir, NULL, 0);
@@ -1030,43 +1028,6 @@ bool lib_is_edition(uint64_t id) {
     int n;
     const AppEntry *apps = console_apps(&n);
     return edition_in(apps, n, id);
-}
-
-static void host_report(const Library *L, const Host *h) {
-    static uint64_t said[HOSTS_MAX * 2];
-    static int said_count;
-    if (h->id >> 56 != 0x01 || h->id == SEEDSOW_TITLE) return;
-    for (int i = 0; i < said_count; i++)
-        if (said[i] == h->id) return;
-    if (said_count < (int)(sizeof(said) / sizeof(*said))) said[said_count++] = h->id;
-    int napps;
-    const AppEntry *apps = console_apps(&napps);
-    char recs[200] = "", parts[300] = "", keeps[40] = "";
-    for (int i = 0; i < napps; i++)
-        if (!((apps[i].id ^ h->id) & 0x00fffffffffff000ull) && strlen(recs) + 60 < sizeof(recs))
-            snprintf(recs + strlen(recs), sizeof(recs) - strlen(recs), " %016llx (platform %d%s)",
-                     (unsigned long long)apps[i].id, apps[i].platform, apps[i].edition ? ", with a Switch 2 program" : "");
-    TitleContent c[64];
-    int nc = plat_title_contents(h->id, c, 64), addons = 0;
-    for (int i = 0; i < nc && strlen(parts) + 48 < sizeof(parts); i++)
-        if (c[i].type != 0x82 || addons++ < 4)
-            snprintf(parts + strlen(parts), sizeof(parts) - strlen(parts), " %s %016llx v%u",
-                     c[i].type == 0x80 ? "game" : c[i].type == 0x81 ? "update" : c[i].type == 0x82 ? "add-on" : "other",
-                     (unsigned long long)c[i].id, (unsigned)c[i].version);
-    uint64_t kept = hosts_kept_program(h->id);
-    if (kept) snprintf(keeps, sizeof(keeps), "; host.ini keeps %016llx", (unsigned long long)kept);
-    app_log("host %s: the console lists%s; contents:%s%s; SeedSwap runs as %016llx%s", h->hex,
-            recs[0] ? recs : " no record of its folder", nc < 0 ? " not readable" : nc ? parts : " none",
-            addons > 4 ? " and more add-ons" : "", (unsigned long long)plat_own_program(), keeps);
-    if (h->run >> 56 != h->id >> 56)
-        app_log("host %s: a Switch 2 Edition, it starts as %016llx", h->hex, (unsigned long long)h->run);
-    else if (edition_in(apps, napps, h->id))
-        app_log("host %s: a Switch 2 Edition, %s", h->hex,
-                h->overlay_present ? "which starts instead: the game in its Switch 1 folder never runs and stays there "
-                                     "until it is switched out"
-                : hosts_find(&L->hs, (h->id & 0x00ffffffffffffffull) | 0x0400000000000000ull) >= 0
-                    ? "and its Switch 2 record is a host too, so this one runs no game"
-                    : "SeedSwap hasn't been opened over it yet, so its program isn't known; it takes no game until then");
 }
 
 bool lib_name_ok(const char *s) {
