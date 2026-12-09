@@ -249,9 +249,9 @@ static bool seedsow_npdm(uint8_t **out, size_t *n);
 static int g_patches = -1;
 
 static void host_name(Host *h, AppEntry *apps, int *napps) {
-    char p[96];
-    snprintf(p, sizeof(p), "%s/%s/host.ini", HOSTS_DIR, h->hex);
-    char *ini = read_text(VFS_SD, p, 4096);
+    char path_str[96];
+    snprintf(path_str, sizeof(path_str), "%s/%s/host.ini", HOSTS_DIR, h->hex);
+    char *ini = read_text(VFS_SD, path_str, 4096);
     if (ini) ini_get(ini, "name", h->name, sizeof(h->name));
     free(ini);
     if (!strcasecmp(h->name, h->hex)) h->name[0] = 0;
@@ -261,12 +261,12 @@ static void host_name(Host *h, AppEntry *apps, int *napps) {
     for (int i = 0; i < *napps; i++)
         if (apps[i].id == h->id && apps[i].name[0]) {
             snprintf(h->name, sizeof(h->name), "%s", apps[i].name);
-            snprintf(p, sizeof(p), "%s/%s", HOSTS_DIR, h->hex);
-            mkdirs(VFS_SD, p);
-            snprintf(p, sizeof(p), "%s/%s/host.ini", HOSTS_DIR, h->hex);
-            char *text = read_text(VFS_SD, p, 4096);
+            snprintf(path_str, sizeof(path_str), "%s/%s", HOSTS_DIR, h->hex);
+            mkdirs(VFS_SD, path_str);
+            snprintf(path_str, sizeof(path_str), "%s/%s/host.ini", HOSTS_DIR, h->hex);
+            char *text = read_text(VFS_SD, path_str, 4096);
             ini_text_set(&text, "name", h->name);
-            if (text) write_text(VFS_SD, p, text);
+            if (text) write_text(VFS_SD, path_str, text);
             free(text);
             return;
         }
@@ -297,10 +297,10 @@ void hosts_load(HostSet *s) {
         p = eol ? eol + 1 : NULL;
     }
     free(ini);
-    uint64_t own[HOSTS_MAX];
-    int nown = klfs_hosts_read(own, HOSTS_MAX);
-    for (int i = 0; i < nown && s->count < HOSTS_MAX; i++)
-        if (hosts_find(s, own[i]) < 0) host_init(&s->list[s->count++], own[i]);
+    uint64_t host_ids[HOSTS_MAX];
+    int host_count = klfs_hosts_read(host_ids, HOSTS_MAX);
+    for (int i = 0; i < host_count && s->count < HOSTS_MAX; i++)
+        if (hosts_find(s, host_ids[i]) < 0) host_init(&s->list[s->count++], host_ids[i]);
     for (int i = 0; i < s->count; i++) {
         Host *h = &s->list[i];
         if (h->run >> 56 != h->id >> 56 && hosts_find(s, (h->id & 0x00ffffffffffffffull) | 0x0400000000000000ull) >= 0) {
