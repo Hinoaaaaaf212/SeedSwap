@@ -197,36 +197,37 @@ uint64_t hosts_kept_program(uint64_t id) {
     char p[96], v[24] = "";
     snprintf(p, sizeof(p), "%s/%016llx/host.ini", HOSTS_DIR, (unsigned long long)id);
     char *ini = read_text(VFS_SD, p, 4096);
-    uint64_t kept = ini && ini_get(ini, "program", v, sizeof(v)) ? strtoull(v, NULL, 16) : 0;
+    uint64_t stored_host_program_id = ini && ini_get(ini, "program", v, sizeof(v)) ? strtoull(v, NULL, 16) : 0;
     free(ini);
-    return id >> 56 == 0x01 && kept >> 56 == 0x04 && !((kept ^ id) & 0x00fffffffffff000ull) ? kept : 0;
+    return id >> 56 == 0x01 && stored_host_program_id >> 56 == 0x04 && !((stored_host_program_id ^ id) & 0x00fffffffffff000ull) ? stored_host_program_id : 0;
 }
 
 static void host_init(Host *h, uint64_t id) {
     memset(h, 0, sizeof(*h));
     h->id = id;
-    char hex[17], p[96];
-    hosts_hex(id, hex);
-    memcpy(h->hex, hex, sizeof(hex));
-    uint64_t own = plat_own_program(), kept = hosts_kept_program(id);
-    bool over = !((own ^ id) & 0x00fffffffffff000ull);
-    if (over && own >> 56 == 0x04 && id >> 56 == 0x01 && own != kept) {
-        char program[17];
-        hosts_hex(own, program);
-        snprintf(p, sizeof(p), "%s/%s", HOSTS_DIR, hex);
-        mkdirs(VFS_SD, p);
-        snprintf(p, sizeof(p), "%s/%s/host.ini", HOSTS_DIR, hex);
-        char *ini = read_text(VFS_SD, p, 4096);
-        ini_text_set(&ini, "program", program);
-        bool ok = ini && write_text(VFS_SD, p, ini);
+    char host_id_as_hex[17], path_str[96];
+    hosts_hex(h->id, host_id_as_hex);
+    memcpy(h->hex, host_id_as_hex, sizeof(host_id_as_hex));
+    uint64_t current_program_id = plat_own_program();
+    uint64_t stored_host_program_id = hosts_kept_program(id);
+    bool running_as_host = !((current_program_id ^ id) & 0x00fffffffffff000ull);
+    if (running_as_host && current_program_id >> 56 == 0x04 && id >> 56 == 0x01 && current_program_id != stored_host_program_id) {
+        char program_id_as_hex[17];
+        hosts_hex(current_program_id, program_id_as_hex);
+        snprintf(path_str, sizeof(path_str), "%s/%s", HOSTS_DIR, host_id_as_hex);
+        mkdirs(VFS_SD, path_str);
+        snprintf(path_str, sizeof(path_str), "%s/%s/host.ini", HOSTS_DIR, host_id_as_hex);
+        char *ini = read_text(VFS_SD, path_str, 4096);
+        ini_text_set(&ini, "program", program_id_as_hex);
+        bool ok = ini && write_text(VFS_SD, path_str, ini);
         free(ini);
-        app_log("host %s: SeedSwap runs over its Switch 2 Edition, program %s%s", hex, program,
+        app_log("host %s: SeedSwap runs over its Switch 2 Edition, program %s%s", host_id_as_hex, program_id_as_hex,
                 ok ? "" : " (it couldn't be kept in host.ini)");
-        kept = own;
+        stored_host_program_id = current_program_id;
     }
     klfs_dir(id, h->dir, sizeof(h->dir));
-    snprintf(p, sizeof(p), "%s/exefs.nsp", h->dir);
-    h->run = kept && !exists(p) ? kept : over && own >> 56 == id >> 56 ? own : id;
+    snprintf(path_str, sizeof(path_str), "%s/exefs.nsp", h->dir);
+    h->run = stored_host_program_id && !exists(path_str) ? stored_host_program_id : running_as_host && current_program_id >> 56 == id >> 56 ? current_program_id : id;
     klfs_dir(h->run, h->dir, sizeof(h->dir));
 }
 
