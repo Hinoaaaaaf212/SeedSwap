@@ -312,7 +312,6 @@ static bool not_placed(FixRecord *r, const char *why) {
 }
 
 #define DEVICE "_ZN2nn2fs19MountDeviceSaveDataEPKc"
-#define MK8DX 0x0100152000022000ull
 #define ACCOUNT_PREFIX "_ZN2nn2fs13MountSaveDataEPKc"
 
 static bool device_64(NsoImage *main, FixRecord *r, const char *dev_name, const char *acc_name) {
@@ -1648,7 +1647,6 @@ static const FixDef FIXES[] = {
       {"d467f5ad367bbee88c51f8c468143cf2", "Pikmin 3 Deluxe 1.1.3 and 1.2.0: main+0x5490 and main+0xe5f4a0"}}},
     {"play-statistics", "Play statistics asked of other games (a Switch 2 Edition's Switch 1 game) answer \"none\"", 0,
      {{NULL, NULL}}},
-    {"device-save", "The device save (shared by all users) goes in the account save", 0, {{NULL, NULL}}},
     {"auto-startup-logo", "The startup logo closes once the game has started, only in a host", 0, {{NULL, NULL}}},
     {"s2e-program0-romfs", "Switch 2 Edition: game data asked for by program number comes from the game's own", 0,
      {{NULL, NULL}}},
@@ -1697,8 +1695,6 @@ int fixes_apply(uint64_t program_id, const uint64_t *other_saves, int nother, bo
             wanted = main && nother > 0 && fixes_checks_other_saves(main);
         } else if (!strcmp(d->id, "play-statistics")) {
             wanted = main && fixes_asks_play_statistics(main);
-        } else if (!strcmp(d->id, "device-save")) {
-            wanted = main && program_id != MK8DX && fixes_imports(main, DEVICE);
         } else if (is_auto_logo) {
             wanted = auto_logo && sdk && !nso_is32(sdk) && fixes_defined(sdk, OE_INITIALIZE) > 0 &&
                      fixes_defined(sdk, OE_FINISH_LOGO) > 0 &&
@@ -1747,8 +1743,6 @@ int fixes_apply(uint64_t program_id, const uint64_t *other_saves, int nother, bo
         else if (!strcmp(d->id, "md2-cache-storage")) ok = md2(main, r->build, r);
         else if (!strcmp(d->id, "mk8dx-device-save"))
             ok = nso_is32(main) ? device_32(main, r, "CommonSave", "UserSave") : device_64(main, r, "CommonSave", "UserSave");
-        else if (!strcmp(d->id, "device-save"))
-            ok = nso_is32(main) ? device_32(main, r, NULL, NULL) : device_64(main, r, NULL, NULL);
         else if (!strcmp(d->id, "oot-temporary-storage")) ok = temp_storage(main, r);
         else ok = sdk ? smo_apply(modules, count, main, sdk, r) : not_placed(r, "the game has no sdk module");
         if (ok) {
