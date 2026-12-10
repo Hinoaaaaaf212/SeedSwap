@@ -81,6 +81,9 @@ int save_commit(void);
 void save_unmount(void);
 int save_get_size(const Uid *uid, int64_t *data, int64_t *journal);
 int save_extend(const Uid *uid, int64_t data, int64_t journal);
+/// Creates the shared device save a game that declares the DeviceSaveData
+/// right needs. Home-side no-op: the host owns the game's saves there.
+int save_create_device(uint64_t title);
 bool user_name(const Uid *uid, char *out, size_t n);
 
 typedef struct { uint64_t id; char name[64]; int platform; bool edition; } AppEntry;

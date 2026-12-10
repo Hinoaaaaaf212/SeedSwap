@@ -6,7 +6,7 @@ B=build/plugin
 rm -rf $B
 mkdir -p $B
 curl -fsSL -o $B/libkaihen.pkg.tar.zst $URL
-echo "$SUM  $B/libkaihen.pkg.tar.zst" | sha256sum -c --quiet
+echo "$SUM  $B/libkaihen.pkg.tar.zst" | shasum -a 256 -c -
 cp -r plugin/Makefile plugin/source $B/
 cp source/sigcmd.h $B/source/
 docker run --rm -v "$PWD/$B:/work" -w /work ounce-devkit bash -c '
@@ -14,4 +14,4 @@ docker run --rm -v "$PWD/$B:/work" -w /work ounce-devkit bash -c '
     bsdtar -xf libkaihen.pkg.tar.zst -C / --exclude .PKGINFO --exclude .MTREE --exclude .BUILDINFO
     make'
 cp $B/seedswap-sig.nso plugin/seedswap-sig.nso
-sha256sum plugin/seedswap-sig.nso
+shasum -a 256 plugin/seedswap-sig.nso

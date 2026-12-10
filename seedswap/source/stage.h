@@ -59,6 +59,7 @@ typedef struct {
     char text[320];
 } PolicyLine;
 #define NPDM_GFX_RAISABLE(v) ((v) <= 0x1FE00000u && !((v) & 0x1FFFFFu))
+bool npdm_wants_device_save(const uint8_t *npdm, size_t n);
 int stage_policy(const uint8_t *game, size_t game_size, const uint8_t *host, size_t host_size, int device_save,
                  const char *host_name, PolicyLine *out, int max);
 int npdm_fit_acid(uint8_t *npdm, size_t n, char *note, size_t noten);

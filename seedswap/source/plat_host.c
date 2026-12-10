@@ -333,6 +333,11 @@ void save_allow_only(const Uid *uid) {
     if (uid) g_allowed = *uid;
 }
 
+int save_create_device(uint64_t title) {
+    (void)title;
+    return 0;
+}
+
 int save_find_files(uint64_t title, const Uid *uid, const char *const *names, int n, char *found, size_t fn) {
     char h[33], path[800], buf[600];
     const char *root = saves_root_of(title, buf, sizeof(buf));

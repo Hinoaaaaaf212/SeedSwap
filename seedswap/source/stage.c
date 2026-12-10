@@ -616,6 +616,12 @@ static uint64_t fs_flags(const uint8_t *block, uint32_t block_size, uint32_t at)
     return n >= 12 ? rd64(r + 4) : 0;
 }
 
+bool npdm_wants_device_save(const uint8_t *npdm, size_t n) {
+    Npdm x;
+    if (!npdm_open(npdm, n, &x)) return false;
+    return fs_flags(x.aci, x.aci_size, 0x20) >> 18 & 1;
+}
+
 typedef struct {
     uint32_t syscalls[8];
     bool thread;
