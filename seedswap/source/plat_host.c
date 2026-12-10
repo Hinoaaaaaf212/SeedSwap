@@ -333,8 +333,10 @@ void save_allow_only(const Uid *uid) {
     if (uid) g_allowed = *uid;
 }
 
-int save_create_device(uint64_t title) {
+int save_create_device(uint64_t title, int64_t size, int64_t journal) {
     (void)title;
+    (void)size;
+    (void)journal;
     return 0;
 }
 

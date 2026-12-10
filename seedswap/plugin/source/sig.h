@@ -11,9 +11,8 @@ enum {
     SIG_CODEINFO = 1 << 3,
     SIG_READER = 1 << 4,
     SIG_DEVICE_SAVE = 1 << 5,
-    SIG_DEVICE_SAVE2 = 1 << 6,
-    SIG_ALL = 0x7f,
-    SIG_SITES = 7,
+    SIG_ALL = 0x3f,
+    SIG_SITES = 6,
     SIG_MAX_CAVES = 32,
 };
 

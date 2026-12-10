@@ -481,29 +481,24 @@ int save_get_size(const Uid *uid, int64_t *data, int64_t *journal) {
     return 0;
 }
 
-int save_create_device(uint64_t title) {
-    // Games that keep progress shared by all users mount a device save. The
-    // system would create it at the game's launch, from the sizes in its
-    // control data; but a HOME install has an average control NCA whose
-    // device size is zero, so nothing is made and the game's first mount
-    // fails. Make it here instead: small, like the ones real games declare.
+int save_create_device(uint64_t title, int64_t size, int64_t journal) {
     FsSaveDataAttribute attr = {0};
     attr.application_id = title;
     attr.save_data_type = FsSaveDataType_Device;
     FsSaveDataCreationInfo create = {0};
-    create.save_data_size = 4 * 1024 * 1024;
-    create.journal_size = 4 * 1024 * 1024;
+    create.save_data_size = size > 0 ? size : 4 * 1024 * 1024;
+    create.journal_size = journal > 0 ? journal : 4 * 1024 * 1024;
     create.available_size = 0x4000;
-    // Device save data lives in the User save space (like account saves);
-    // FS looks for it there when the game mounts it.
+    create.owner_id = title;
     create.save_data_space_id = FsSaveDataSpaceId_User;
     FsSaveDataMetaInfo meta = {0};
     Result rc = fsCreateSaveDataFileSystem(&attr, &create, &meta);
-    if (R_FAILED(rc) && rc != MAKERESULT(2, 2)) {  // PathAlreadyExists: it already has one
+    if (rc == MAKERESULT(2, 2)) return 0;
+    if (R_FAILED(rc)) {
         set_err("create the device save", rc);
         return -1;
     }
-    return 0;
+    return 1;
 }
 
 int save_extend(const Uid *uid, int64_t data, int64_t journal) {

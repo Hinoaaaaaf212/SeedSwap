@@ -113,7 +113,7 @@ typedef struct {
     uint8_t *fitted_npdm;
     size_t fitted_npdm_n;
     bool device_save;
-    PolicyLine host_warning;
+    int64_t device_size, device_journal;
     const uint8_t *icon;
     size_t icon_n;
     bool icon_used, icon_kept;
@@ -134,8 +134,13 @@ static bool patches_ready(char *err, size_t errn) {
     }
     SigSource src = plat_signature_source();
     if (src == SIGSRC_HEN) return true;
-    // Even with the plugin already running, keep the file on the SD card current:
-    // kaiHEN loads it at boot, so an outdated file would keep serving old patches.
+    if (src == SIGSRC_PLUGIN) {
+        int put = plat_signature_plugin_install();
+        if (put > 0) app_log("HOME: a new build of the signature patch plugin is on SD:" SIGCMD_PLUGIN_FILE
+                             " for the next start");
+        else if (put < 0) app_log("ERROR HOME: SD:" SIGCMD_PLUGIN_FILE " could not be written: %s", vfs_last_error());
+        return true;
+    }
     if (klfs_level() < 3) {
         snprintf(err, errn, "Games on HOME need kaiHEN 20261201.1 or newer.");
         return false;
@@ -156,7 +161,6 @@ static bool patches_ready(char *err, size_t errn) {
     else if (src == SIGSRC_PLUGIN_NO_FS && !put)
         snprintf(err, errn, "SeedSwap couldn't hand FS's process to its signature patch plugin. Restart the "
                  "console. If it happens again, see SD:" SIGCMD_STATUS_FILE ".");
-    else if (src == SIGSRC_PLUGIN) return true;  // running, current, FS handed over: all good
     else
         snprintf(err, errn, "Games on HOME need SeedSwap's signature patch plugin. It's on the SD card now: "
                  "restart the console.");
@@ -348,6 +352,8 @@ static bool job_open(const char *base_path, const char *update_path, const char 
     if (pkg_control(base, patch ? upd : NULL, s2_edition ? 1 : 0, &ctl)) {
         snprintf(in->name, sizeof(in->name), "%s", ctl.name);
         snprintf(in->display_version, sizeof(in->display_version), "%s", ctl.display_version);
+        j->device_size = (int64_t)ctl.save_device;
+        j->device_journal = (int64_t)ctl.save_device_journal;
         pkg_control_free(&ctl);
     }
     if (!in->name[0]) nsp_name_from_file(base_path, in->name, sizeof(in->name));
@@ -2875,10 +2881,11 @@ bool home_install(const char *base_path, const char *update_path, const char *ke
         goto close;
     }
     if (j->device_save) {
-        if (save_create_device(app))
+        int made = save_create_device(app, j->device_size, j->device_journal);
+        if (made < 0)
             app_log("HOME: %016llx: the device save could not be made (%s)", (unsigned long long)app, vfs_last_error());
         else
-            app_log("HOME: %016llx: device save made (4 MiB, shared by all users)", (unsigned long long)app);
+            app_log("HOME: %016llx: device save %s", (unsigned long long)app, made ? "made" : "already there");
     }
     if (home_launch_version(app, j->info.version)) app_log("HOME: launch version not set (%s)", home_last_error());
     if (home_control_invalidate(app)) app_log("HOME: name cache not cleared (%s)", home_last_error());
@@ -3020,8 +3027,6 @@ static int control_set(uint64_t app, const uint8_t id[16], const char *keys, con
     } else {
         int what = 0;
         char made_up[0x200] = "", why[160];
-        // The kept control data already carries the device size chosen at
-        // install time; a game that got none there must be added again.
         if (!(data = control_icon(&n, icon, icon_n, &dn, &what, made_up, why, sizeof(why)))) {
             snprintf(err, errn, "The icon can't be put in: %s.", why);
             goto done;
