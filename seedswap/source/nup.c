@@ -431,7 +431,9 @@ static NupField record_nacp(const uint8_t *record, uint64_t size) {
     const uint8_t *data = field(record, size, 2, &len);
     if (len < NACP_SIZE || !memcmp(data, "\xff\xd8\xff", 3) || !memcmp(data, "\x89PNG\r\n\x1a\n", 8))
         return (NupField){0};
-    return (NupField){data, len};
+    for (size_t i = 0; i < NACP_SIZE; i++)
+        if (data[i]) return (NupField){data, len};
+    return (NupField){0};
 }
 
 void nup_record_name(const uint8_t *b, uint64_t size, char *out, size_t outn) {
