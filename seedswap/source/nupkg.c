@@ -563,6 +563,8 @@ static uint8_t *make_control(const Nup *n, char name[0x200], const NupHomeStyle 
     char icon_names[NACP_LANGUAGE_COUNT][48];
     int count = 1;
     bool typed = style->name_typed && style->name && style->name[0];
+    bool s2e_name = matching_game && (app_id >> 56) == 0x04 && style->name && style->name[0] &&
+                    strstr(style->name, "Switch 2");
     if (style->name && style->name[0] && (typed || matching_game))
         snprintf(name, sizeof(titles->name), "%s", style->name);
     else if (default_name[0]) snprintf(name, sizeof(titles->name), "%s", default_name);
@@ -572,7 +574,8 @@ static uint8_t *make_control(const Nup *n, char name[0x200], const NupHomeStyle 
     for (int i = 0; i < NACP_PACKED_TITLES; i++) {
         PkgNacpTitle *t = &titles[i];
         if (!t->name[0] && !t->publisher[0] && !(display & (1u << i))) continue;
-        if (!t->name[0] || typed) snprintf(t->name, sizeof(t->name), "%s", name);
+        if (!t->name[0] || typed || (s2e_name && !strstr(t->name, "Switch 2")))
+            snprintf(t->name, sizeof(t->name), "%s", name);
         if (!t->publisher[0])
             snprintf(t->publisher, sizeof(t->publisher), "%s", publisher[0] ? publisher : "Unknown");
         packed |= i >= NACP_PLAIN_TITLES;
