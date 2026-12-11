@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "stand.h"
 #include "vfs_raw.h"
 
 static int g_level;
@@ -176,7 +177,7 @@ bool klfs_park_own(const char *dir, bool park, char *err, size_t errn) {
         if (park && i == 1) {
             char mark[176];
             snprintf(mark, sizeof(mark), "%s/" KLFS_NPDM_MARK, dir);
-            if (vfs_stat(VFS_SD, mark, &d, NULL) == 0) continue;
+            if (vfs_stat(VFS_SD, mark, &d, NULL) == 0 || stand_marked(dir)) continue;
         }
         if (vfs_stat(VFS_SD, from, &d, NULL) != 0 || !d) continue;
         if (vfs_stat(VFS_SD, to, &d, NULL) == 0) {

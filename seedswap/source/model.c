@@ -13,6 +13,7 @@
 #include "nsp.h"
 #include "sigcmd.h"
 #include "stage.h"
+#include "stand.h"
 #include "users.h"
 
 static bool compat_paths(const Library *L, const Game *g, char *exefs, size_t en, char *gdir, size_t gn);
@@ -172,6 +173,8 @@ static void host_dress(const Host *h, bool self) {
     bool have = loaded && npdm_for_game(host, hn, game, gn, own, &made);
     if (!klfs_set_npdm(h->dir, have ? made : NULL, have ? hn : 0))
         app_log("ERROR host %s: exefs/main.npdm could not be %s", h->hex, have ? "written" : "removed");
+    if (loaded) stand_apply(h->dir, game, gn, have ? made : host, hn, exefs_module_slots(exefs), "host");
+    else stand_clear(h->dir, "host");
     free(host);
     free(game);
     free(made);
@@ -180,6 +183,7 @@ static void host_dress(const Host *h, bool self) {
 static void host_undress(const Host *h) {
     char err[200];
     klfs_set_replace(h->dir, false);
+    stand_clear(h->dir, "host");
     klfs_set_npdm(h->dir, NULL, 0);
     klfs_park_own(h->dir, false, err, sizeof(err));
 }
@@ -558,6 +562,7 @@ void lib_load(Library *L) {
         h->overlay_present = vfs_stat(VFS_SD, pr, &d, &h->overlay_romfs) == 0 && vfs_stat(VFS_SD, pe, &d, &h->overlay_exefs) == 0;
         if (!h->overlay_present) {
             char e2[200];
+            stand_clear(h->dir, "host");
             klfs_set_npdm(h->dir, NULL, 0);
             klfs_park_own(h->dir, false, e2, sizeof(e2));
             continue;

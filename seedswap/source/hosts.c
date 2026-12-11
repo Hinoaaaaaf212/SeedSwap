@@ -558,6 +558,19 @@ bool exefs_read_npdm(const char *path, uint8_t **npdm, size_t *n) {
     return true;
 }
 
+unsigned exefs_module_slots(const char *path) {
+    VfsFile *f = vfs_open(VFS_SD, path, false);
+    if (!f) return 0x3ff;
+    Pfs x;
+    unsigned used = pfs_open(f, &x) ? 0 : 0x3ff;
+    for (int i = 0; used != 0x3ff && i < x.count; i++) {
+        const char *nm = x.e[i].name;
+        if (!strncmp(nm, "subsdk", 6) && nm[6] >= '0' && nm[6] <= '9' && !nm[7]) used |= 1u << (nm[6] - '0');
+    }
+    vfs_close(f);
+    return used;
+}
+
 bool hosts_patch_check(const char *exefs_path, const char *game_dir, uint64_t host, int *changes, ProgressFn cb,
                        char *err, size_t errn) {
     *changes = 0;

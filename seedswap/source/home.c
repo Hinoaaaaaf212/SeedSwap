@@ -15,6 +15,7 @@
 #include "nupkg.h"
 #include "pkg.h"
 #include "stage.h"
+#include "stand.h"
 
 #define MAX_ITEMS 96
 #define MAX_METAS 2
@@ -114,6 +115,9 @@ typedef struct {
     size_t fitted_npdm_n;
     bool device_save;
     int64_t device_size, device_journal;
+    uint8_t *stand_game;
+    size_t stand_game_n;
+    unsigned stand_slots;
     const uint8_t *icon;
     size_t icon_n;
     bool icon_used, icon_kept;
@@ -180,6 +184,7 @@ static const char *base_name(const char *path) {
 static void job_close(Job *j) {
     free(j->donor.npdm);
     free(j->fitted_npdm);
+    free(j->stand_game);
     for (int i = 0; i < j->meta_count; i++) free(j->metas[i].cnmt);
     if (j->pkg[1] && j->pkg[1] != j->pkg[0]) pkg_close(j->pkg[1]);
     pkg_close(j->pkg[0]);
@@ -986,8 +991,13 @@ static bool undo(uint64_t app, const char *text, bool record, char *err, size_t 
                 FAIL("%s could not be deleted (%s).", path, vfs_last_error());
             old_codeinfo_path(program, path, sizeof(path));
             if (vfs_stat(VFS_SD, path, NULL, NULL) == 0) vfs_delete(VFS_SD, path);
+            klfs_dir(program, path, sizeof(path));
+            stand_clear(path, "home");
         }
     }
+    char sdir[64];
+    klfs_dir(app, sdir, sizeof(sdir));
+    stand_clear(sdir, "home");
     char dir[SS_PATH_MAX + 32];
     kept_dir(app, dir, sizeof(dir));
     if (vfs_stat(VFS_SD, dir, NULL, NULL) == 0 && vfs_rmtree(VFS_SD, dir))
@@ -1598,6 +1608,18 @@ static bool exefs_npdm(Nca *n, uint8_t **out, size_t *size, uint64_t *room) {
     *out = b;
     *size = (size_t)sz;
     return true;
+}
+
+static unsigned nca_module_slots(Nca *n) {
+    unsigned used = 0;
+    for (int k = 0; k < 10; k++) {
+        NcaSection s;
+        uint64_t at, sz;
+        char name[16];
+        snprintf(name, sizeof(name), "subsdk%d", k);
+        if (exefs_file(n, &s, name, &at, &sz, NULL, NULL)) used |= 1u << k;
+    }
+    return used;
 }
 
 static bool acid_range(const uint8_t *npdm, size_t n, uint32_t *off, uint32_t *size) {
@@ -2410,6 +2432,10 @@ static bool install_item(Job *j, int index, ProgressFn cb, int64_t *done, bool *
     if (control & CONTROL_ACD) app_log("HOME: %s: control data cleared stale ACD/multi-program fields", n.e->name);
     bool signed_by_donor = false;
     if (it->plain && h[0x205] == NCA_PROGRAM && j->donor.npdm && it->donor_sig) {
+        if (!j->stand_game && exefs_npdm(&n, &j->stand_game, &j->stand_game_n, NULL)) {
+            j->stand_slots = nca_module_slots(&n);
+            if (j->t.files == HOME_FILES_LIBRARY) j->stand_slots |= exefs_module_slots(j->t.exefs);
+        }
         int r = donor_npdm(&n, h, &ds, &j->donor, &j->fitted_npdm, &j->fitted_npdm_n, err, errn);
         if (r < 0) {
             deltas_free(&ds);
@@ -2852,6 +2878,12 @@ bool home_install(const char *base_path, const char *update_path, const char *ke
         if (!install_item(j, i, cb, &done, &stopped, err, errn)) goto close;
     if (cb && !cb(1.0f, "Adding the game to HOME")) { stopped = true; snprintf(err, errn, "Stopped."); goto close; }
     if (!write_codeinfos(j, err, errn)) goto close;
+    if (j->stand_game && j->fitted_npdm && npdm_program(j->stand_game, j->stand_game_n)) {
+        char sdir[64];
+        klfs_dir(npdm_program(j->stand_game, j->stand_game_n), sdir, sizeof(sdir));
+        if (mkdirs(VFS_SD, sdir))
+            stand_apply(sdir, j->stand_game, j->stand_game_n, j->fitted_npdm, j->fitted_npdm_n, j->stand_slots, "home");
+    }
     uint8_t keys[MAX_METAS][16];
     for (int i = 0; i < j->meta_count; i++) {
         size_t n = 0;

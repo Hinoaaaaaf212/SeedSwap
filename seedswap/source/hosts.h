@@ -50,6 +50,7 @@ void hosts_mark_stale(uint64_t id);
 bool hosts_request(const Host *h);
 
 bool exefs_read_npdm(const char *path, uint8_t **npdm, size_t *n);
+unsigned exefs_module_slots(const char *path);
 
 bool hosts_patch_check(const char *exefs_path, const char *game_dir, uint64_t host, int *changes, ProgressFn cb,
                        char *err, size_t errn);

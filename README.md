@@ -57,7 +57,7 @@ yourself, see `seedswap/README.md`.
 
 | Path | What |
 |---|---|
-| `seedswap/` | SeedSwap's source, and `plugin/`, its kaiHEN plugin for games on the HOME menu |
+| `seedswap/` | SeedSwap's source, `plugin/`, its kaiHEN plugin for games on the HOME menu, and `standin/`, the module that answers services a game's host doesn't allow |
 | `images/` | the screenshots above |
 
 ## Licences
@@ -78,3 +78,4 @@ yourself, see `seedswap/README.md`.
 | rushinz | seedsow-semi-untethered |
 | kurumuz | ns2jb |
 | Atmosphère-NX | Zstandard with ZBIC |
+| Olmectron | nx2-flow's service stand-in (`seedswap/standin/`) |
