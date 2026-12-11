@@ -286,7 +286,7 @@ static void scan_mount_rom_calls(const NsoImage *main, long stub, MountScan *ms)
     if (stub < 0) return;
     for (uint32_t at = 0; at + 4 <= main->size[0]; at += 4) {
         uint32_t w = rd32(main->image + at);
-        if (w >> 26 != 0x25 || branch_target(w, at) != stub) continue;
+        if ((w >> 26 != 0x25 && w >> 26 != 0x05) || branch_target(w, at) != stub) continue;
         char name[32];
         if (!string_argument(main, at, name, sizeof(name))) {
             if (!ms->unnamed++) ms->first_unnamed = at;
