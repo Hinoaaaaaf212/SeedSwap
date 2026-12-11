@@ -17,10 +17,7 @@
 #include "stage.h"
 #include "stand.h"
 
-#define MAX_ITEMS 96
 #define MAX_METAS 2
-#define MAX_CODEINFO 8
-#define MAX_CONSOLE 512
 #define STORAGE_NAND 4
 #define STORAGE_SD 5
 #define CHUNK (4u << 20)
@@ -103,12 +100,12 @@ typedef struct {
     Pkg *pkg[2];
     Meta metas[MAX_METAS];
     int meta_count;
-    Item items[MAX_ITEMS];
-    int item_count;
-    uint64_t programs[MAX_CODEINFO];
-    int program_count;
-    CodeInfo infos[MAX_CODEINFO];
-    int info_count;
+    Item *items;
+    int item_count, item_cap;
+    uint64_t *programs;
+    int program_count, program_cap;
+    CodeInfo *infos;
+    int info_count, info_cap;
     HomeInstall info;
     Donor donor;
     uint8_t *fitted_npdm;
@@ -122,10 +119,19 @@ typedef struct {
     size_t icon_n;
     bool icon_used, icon_kept;
     HomeTarget t;
-    uint8_t console[MAX_CONSOLE][24];
-    int console_n;
-    bool keep[MAX_CONSOLE];
+    uint8_t (*console)[24];
+    int console_n, console_cap;
+    bool *keep;
 } Job;
+
+static bool console_room(Job *j, int need) {
+    int cap = j->console_cap;
+    return grow(&j->keep, &cap, need, sizeof(bool)) && grow(&j->console, &j->console_cap, need, 24);
+}
+
+static CodeInfo *info_add(Job *j) {
+    return grow(&j->infos, &j->info_cap, j->info_count + 1, sizeof(CodeInfo)) ? &j->infos[j->info_count++] : NULL;
+}
 
 static bool exefs_npdm(Nca *n, uint8_t **out, size_t *size, uint64_t *room);
 static bool find_donor(const uint8_t *game, size_t gn, uint64_t room, bool s1, Donor *d, char *why, size_t whyn);
@@ -186,6 +192,11 @@ static void job_close(Job *j) {
     free(j->fitted_npdm);
     free(j->stand_game);
     for (int i = 0; i < j->meta_count; i++) free(j->metas[i].cnmt);
+    free(j->items);
+    free(j->programs);
+    free(j->infos);
+    free(j->console);
+    free(j->keep);
     if (j->pkg[1] && j->pkg[1] != j->pkg[0]) pkg_close(j->pkg[1]);
     pkg_close(j->pkg[0]);
     for (int i = 0; i < 2; i++)
@@ -223,8 +234,8 @@ static uint8_t *cnmt_read(Pkg *p, int entry, size_t *size) {
 static int add_item(Job *j, Pkg *p, int entry, const uint8_t id[16], char *err, size_t errn) {
     for (int i = 0; i < j->item_count; i++)
         if (!memcmp(j->items[i].id, id, 16)) return i;
-    if (j->item_count >= MAX_ITEMS) {
-        snprintf(err, errn, "The game has more than %d files; that is more than SeedSwap handles.", MAX_ITEMS);
+    if (!grow(&j->items, &j->item_cap, j->item_count + 1, sizeof(Item))) {
+        snprintf(err, errn, "Not enough memory.");
         return -1;
     }
     Nca n;
@@ -416,7 +427,8 @@ static bool job_open(const char *base_path, const char *update_path, const char 
         in->code_infos++;
         bool known = false;
         for (int k = 0; k < j->program_count; k++) known |= j->programs[k] == it->program_id;
-        if (!known && j->program_count < MAX_CODEINFO) j->programs[j->program_count++] = it->program_id;
+        if (!known && grow(&j->programs, &j->program_cap, j->program_count + 1, sizeof(uint64_t)))
+            j->programs[j->program_count++] = it->program_id;
     }
     return true;
 }
@@ -539,16 +551,17 @@ bool home_is_ours(uint64_t app) {
     return vfs_stat(VFS_SD, path, NULL, NULL) == 0;
 }
 
-int home_list(HomeInstall *out, int max) {
+int home_list(HomeInstall **out, int *cap) {
     VfsEntry *e = NULL;
     int count = 0, n = 0;
     if (vfs_list(VFS_SD, HOME_DIR, &e, &count)) return 0;
-    for (int i = 0; i < count && n < max; i++) {
+    for (int i = 0; i < count; i++) {
         if (e[i].is_dir || !ends_with(e[i].name, ".ini")) continue;
+        if (!grow(out, cap, n + 1, sizeof(HomeInstall))) break;
         char path[300];
         snprintf(path, sizeof(path), "%s/%s", HOME_DIR, e[i].name);
         char *t = read_text(VFS_SD, path, 64 * 1024);
-        if (t && parse_install(t, &out[n])) n++;
+        if (t && parse_install(t, &(*out)[n])) n++;
         free(t);
     }
     free(e);
@@ -2092,8 +2105,8 @@ static int ph_write(void *placeholder, uint64_t off, const void *buf, size_t n) 
 
 static bool header_finish(Job *j, const Item *it, const Nca *n, uint8_t h[0xc00], bool changed, bool signed_by_donor,
                           uint8_t enc[0xc00]) {
-    if (it->plain && h[0x205] == NCA_PROGRAM && j->info_count < MAX_CODEINFO) {
-        CodeInfo *ci = &j->infos[j->info_count++];
+    CodeInfo *ci = it->plain && h[0x205] == NCA_PROGRAM ? info_add(j) : NULL;
+    if (ci) {
         ci->program = rd64(h + 0x210);
         memset(ci->entry, 0, sizeof(ci->entry));
         fsha256(h + 0x200, 0x200, ci->entry);
@@ -2126,8 +2139,8 @@ static bool header_finish(Job *j, const Item *it, const Nca *n, uint8_t h[0xc00]
         aes128_xts_encrypt(it->pkg->header_key, 0, h, enc, 0xc00);
     } else if (changed) {
         aes128_xts_encrypt(it->pkg->header_key, 0, h, enc, 0xc00);
-        if (h[0x205] == NCA_PROGRAM && j->info_count < MAX_CODEINFO) {
-            CodeInfo *ci = &j->infos[j->info_count++];
+        CodeInfo *ci = h[0x205] == NCA_PROGRAM ? info_add(j) : NULL;
+        if (ci) {
             ci->program = rd64(h + 0x210);
             uint8_t *e = ci->entry;
             memset(e, 0, sizeof(ci->entry));
@@ -2567,11 +2580,17 @@ static bool write_codeinfos(const Job *j, char *err, size_t errn) {
         bool before = false;
         for (int k = 0; k < p; k++) before |= (j->programs[k] & ~0xfffull) == folder;
         if (before) continue;
-        uint8_t data[MAX_CODEINFO * CODEINFO_ENTRY];
+        uint8_t data[KLFS_VERIFICATION_MAX * CODEINFO_ENTRY];
         int count = 0;
         for (int i = 0; i < j->info_count; i++)
-            if ((j->infos[i].program & ~0xfffull) == folder)
+            if ((j->infos[i].program & ~0xfffull) == folder) {
+                if (count == KLFS_VERIFICATION_MAX) {
+                    snprintf(err, errn, "The game has more than %d code files; kaiHEN checks at most %d.",
+                             KLFS_VERIFICATION_MAX, KLFS_VERIFICATION_MAX);
+                    return false;
+                }
                 memcpy(data + CODEINFO_ENTRY * count++, j->infos[i].entry, CODEINFO_ENTRY);
+            }
         if (!count) continue;
         char path[128], dir[64];
         klfs_dir(folder, dir, sizeof(dir));
@@ -2650,20 +2669,22 @@ static bool job_base_only(Job *j, const char *base_path, const char *keys_path, 
     HomeTarget t = j->t;
     const uint8_t *icon = j->icon;
     size_t icon_n = j->icon_n;
-    int n = j->console_n;
-    uint8_t (*c)[24] = malloc(24 * (size_t)(n + 1));
-    if (!c) {
-        snprintf(err, errn, "Not enough memory.");
-        return false;
-    }
-    memcpy(c, j->console, 24 * (size_t)n);
+    int n = j->console_n, cap = j->console_cap;
+    uint8_t (*c)[24] = j->console;
+    bool *keep = j->keep;
+    j->console = NULL;
+    j->keep = NULL;
+    j->console_n = j->console_cap = 0;
     job_close(j);
     bool ok = job_open(base_path, NULL, keys_path, j, err, errn) && job_target(j, &t, err, errn);
-    memcpy(j->console, c, 24 * (size_t)n);
+    free(j->console);
+    free(j->keep);
+    j->console = c;
+    j->keep = keep;
     j->console_n = n;
+    j->console_cap = cap;
     j->icon = icon;
     j->icon_n = icon_n;
-    free(c);
     return ok;
 }
 
@@ -2714,15 +2735,23 @@ static int check_free(Job *j, const char *base_path, const char *keys_path, char
         char *t = read_text(VFS_SD, path, 64 * 1024);
         int n = 0;
         uint8_t *c = t ? ini_records(t, "console=", &n) : NULL;
-        if (c && n) {
-            j->console_n = n < MAX_CONSOLE ? n : MAX_CONSOLE;
-            memcpy(j->console, c, 24 * (size_t)j->console_n);
+        if (c && n && console_room(j, n)) {
+            j->console_n = n;
+            memcpy(j->console, c, 24 * (size_t)n);
         }
         free(c);
         free(t);
     } else if (exists) {
-        int n = 0;
-        if (home_record_list(app, j->console, MAX_CONSOLE, &n)) {
+        int n = 0, r = 0;
+        for (int cap = 64; !r; cap *= 2) {
+            if (!console_room(j, cap)) {
+                snprintf(err, errn, "Not enough memory.");
+                return -1;
+            }
+            r = home_record_list(app, j->console, j->console_cap, &n);
+            if (!r && n < j->console_cap) break;
+        }
+        if (r) {
             snprintf(err, errn, "This game (%016llx) is already on the console, and its HOME entry can't be read (%s).",
                      (unsigned long long)app, home_last_error());
             return -1;
@@ -3106,9 +3135,9 @@ int home_set_icon(uint64_t app, const char *keys_path, const uint8_t *icon, size
         snprintf(err, errn, "The icon is over %u KB.", HOME_ICON_MAX / 1024);
         return -1;
     }
-    uint8_t keys[MAX_METAS][16], ids[MAX_ITEMS][16];
-    uint64_t sizes[MAX_ITEMS];
-    int kc = 0, ic = 0, changed = 0, r = -1;
+    uint8_t keys[MAX_METAS][16], (*ids)[16] = NULL;
+    uint64_t *sizes = NULL;
+    int kc = 0, ic = 0, id_cap = 0, size_cap = 0, changed = 0, r = -1;
     bool failed = false;
     for (const char *l = t; l && *l && kc < MAX_METAS; l = strchr(l, '\n') ? strchr(l, '\n') + 1 : NULL)
         if (!strncmp(l, "key=", 4) && unhex(l + 4, keys[kc], 16)) kc++;
@@ -3134,7 +3163,12 @@ int home_set_icon(uint64_t app, const char *keys_path, const uint8_t *icon, size
             const uint8_t *info = m + at + 0x18 * i;
             bool seen = false;
             for (int c = 0; c < ic; c++) seen |= !memcmp(ids[c], info, 16);
-            if (info[0x16] != CONTENT_CONTROL || seen || ic == MAX_ITEMS) continue;
+            if (info[0x16] != CONTENT_CONTROL || seen) continue;
+            if (!grow(&ids, &id_cap, ic + 1, 16) || !grow(&sizes, &size_cap, ic + 1, sizeof(*sizes))) {
+                snprintf(err, errn, "Not enough memory.");
+                failed = true;
+                break;
+            }
             memcpy(ids[ic], info, 16);
             sizes[ic] = 0;
             int got = control_set(app, ids[ic], kt, icon, icon_n, &sizes[ic], err, errn);
@@ -3176,6 +3210,8 @@ out:
     memset(kt, 0, strlen(kt));
     free(kt);
     free(m);
+    free(ids);
+    free(sizes);
     return r;
 }
 

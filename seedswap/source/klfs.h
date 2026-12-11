@@ -22,7 +22,7 @@ void klfs_signature_data_path(uint64_t program, char *out, size_t n);
 void klfs_code_verification_path(uint64_t program, char *out, size_t n);
 int klfs_romfs_files(const char *romfs_path);
 
-int klfs_hosts_read(uint64_t *ids, int max);
+int klfs_hosts_read(uint64_t **ids);
 bool klfs_hosts_add(uint64_t id);
 bool klfs_hosts_remove(uint64_t id);
 
