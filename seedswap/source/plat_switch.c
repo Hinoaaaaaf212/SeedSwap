@@ -1003,25 +1003,33 @@ int plat_signature_patches_set(bool on) {
 
 extern const uint8_t seedswap_sig_nso[];
 extern const uint8_t seedswap_sig_nso_end[];
+extern const uint8_t seedswap_wake_nso[];
+extern const uint8_t seedswap_wake_nso_end[];
 
-int plat_signature_plugin_install(void) {
-    size_t n = (size_t)(seedswap_sig_nso_end - seedswap_sig_nso);
-    VfsFile *f = vfs_open(VFS_SD, SIGCMD_PLUGIN_FILE, false);
+static int put_plugin(const char *path, const uint8_t *data, size_t n) {
+    VfsFile *f = vfs_open(VFS_SD, path, false);
     if (f) {
         bool same = vfs_size(f) == (int64_t)n;
         uint8_t *have = same ? malloc(n) : NULL;
         size_t got = 0;
-        same = have && vfs_read(f, 0, have, n, &got) == 0 && got == n && !memcmp(have, seedswap_sig_nso, n);
+        same = have && vfs_read(f, 0, have, n, &got) == 0 && got == n && !memcmp(have, data, n);
         free(have);
         vfs_close(f);
         if (same) return 0;
     }
     mkdirs(VFS_SD, "/kaihen/plugins");
-    if (vfs_stat(VFS_SD, SIGCMD_PLUGIN_FILE, NULL, NULL) == 0) vfs_delete(VFS_SD, SIGCMD_PLUGIN_FILE);
-    f = vfs_create(VFS_SD, SIGCMD_PLUGIN_FILE, (int64_t)n) == 0 ? vfs_open(VFS_SD, SIGCMD_PLUGIN_FILE, true) : NULL;
-    bool ok = f && vfs_write(f, 0, seedswap_sig_nso, n) == 0 && vfs_flush(f) == 0;
+    if (vfs_stat(VFS_SD, path, NULL, NULL) == 0) vfs_delete(VFS_SD, path);
+    f = vfs_create(VFS_SD, path, (int64_t)n) == 0 ? vfs_open(VFS_SD, path, true) : NULL;
+    bool ok = f && vfs_write(f, 0, data, n) == 0 && vfs_flush(f) == 0;
     if (f) vfs_close(f);
     return ok ? 1 : -1;
+}
+
+int plat_signature_plugin_install(void) {
+    int sig = put_plugin(SIGCMD_PLUGIN_FILE, seedswap_sig_nso, (size_t)(seedswap_sig_nso_end - seedswap_sig_nso));
+    if (sig < 0) return sig;
+    int wake = put_plugin(SIGCMD_WAKE_FILE, seedswap_wake_nso, (size_t)(seedswap_wake_nso_end - seedswap_wake_nso));
+    return wake < 0 ? wake : sig || wake;
 }
 
 int plat_read_program_policy(uint64_t program, uint8_t **npdm, size_t *n, uint8_t info[0x1a4]) {

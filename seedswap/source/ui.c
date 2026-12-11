@@ -916,7 +916,7 @@ static const char *home_nup_blocker(uint64_t app) {
 
 static const char *home_start_note(void) {
     return plat_signature_source() == SIGSRC_HEN ? "It starts only while kaiHEN is running."
-        : "It starts only while kaiHEN is running. After each kaiHEN start, open SeedSwap once first.";
+        : "It starts only while kaiHEN is running. If it won't start after a kaiHEN start, open SeedSwap once.";
 }
 
 static void hide_notice(const HomeInstall *res, char *out, size_t n) {

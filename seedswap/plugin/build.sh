@@ -14,4 +14,5 @@ docker run --rm -v "$PWD/$B:/work" -w /work ounce-devkit bash -c '
     bsdtar -xf libkaihen.pkg.tar.zst -C / --exclude .PKGINFO --exclude .MTREE --exclude .BUILDINFO
     make'
 cp $B/seedswap-sig.nso plugin/seedswap-sig.nso
-shasum -a 256 plugin/seedswap-sig.nso
+cp $B/seedswap-wake.nso plugin/seedswap-wake.nso
+shasum -a 256 plugin/seedswap-sig.nso plugin/seedswap-wake.nso

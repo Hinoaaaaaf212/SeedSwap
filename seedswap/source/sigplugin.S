@@ -6,3 +6,11 @@ seedswap_sig_nso:
     .incbin "plugin/seedswap-sig.nso"
     .global seedswap_sig_nso_end
 seedswap_sig_nso_end:
+
+    .section .rodata.seedswap_wake_nso, "a"
+    .balign 16
+    .global seedswap_wake_nso
+seedswap_wake_nso:
+    .incbin "plugin/seedswap-wake.nso"
+    .global seedswap_wake_nso_end
+seedswap_wake_nso_end:

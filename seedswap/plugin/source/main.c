@@ -5,6 +5,7 @@
 #include <kaihen/patch.h>
 #include <kaihen/plugin.h>
 
+#include "guard.h"
 #include "sig.h"
 #include "sigcmd.h"
 
@@ -15,7 +16,7 @@ void __appExit(void) {}
 
 #define FS_PROGRAM 0x0400000000000000ULL
 #define MAX_SESSIONS 8
-#define MAX_PATCHES 48
+#define MAX_PATCHES 64
 #define MESSAGE_SIZE 0x100
 
 static Service g_ro;
@@ -58,6 +59,18 @@ static int ro_remove(void *ctx, int id) {
 }
 
 static const SigOps OPS = {NULL, ro_read, ro_install, ro_remove};
+
+static Ag g_guard;
+static bool g_guard_want = true;
+static AgStatus g_guard_status = AG_OK;
+static bool g_guard_tried;
+
+static int guard_read(uint64_t address, void *out, size_t size) { return ro_read(NULL, address, out, size); }
+static int guard_install(uint64_t address, const void *expected, const void *replacement, size_t size, bool staging,
+                         int *id) {
+    return ro_install(NULL, address, expected, replacement, size, staging, id);
+}
+static int guard_remove(int id) { return ro_remove(NULL, id); }
 
 static Result find_text(u64 *base, u64 *size) {
     u64 address = 0;
@@ -110,10 +123,12 @@ static void write_status(void) {
     char t[640];
     snprintf(t, sizeof(t),
              "seedswap-sig %d\nfs process: %s\nchoice: %s\nfound: 0x%x\non: 0x%x\ntext: 0x%lx +0x%lx\ncaves: %d\n"
-             "ro:dmnt: 0x%x\nresult: 0x%x\n%s%s",
-             SIGCMD_VERSION, g_fs != INVALID_HANDLE ? "yes" : "not yet (open SeedSwap once after kaiHEN starts)",
+             "ro:dmnt: 0x%x\nresult: 0x%x\n%s%sapplet guard: %s, %s, %d of 3 hooks (0x%x)\n",
+             SIGCMD_VERSION, g_fs != INVALID_HANDLE ? "yes" : "not yet (seedswap-wake gives it once LayeredFS is up; opening SeedSwap does too)",
              g_want ? "on" : "off", g_sig.found, g_sig.on, (unsigned long)g_sig.base, (unsigned long)g_sig.size,
-             g_sig.ncaves, g_ro_result, g_result, g_sig.why[0] ? g_sig.why : "", g_sig.why[0] ? "\n" : "");
+             g_sig.ncaves, g_ro_result, g_result, g_sig.why[0] ? g_sig.why : "", g_sig.why[0] ? "\n" : "",
+             g_guard_want ? "on" : "off", g_guard_tried ? ag_name(g_guard_status) : "not tried", ag_installed(&g_guard),
+             g_guard.result);
     write_sd(SIGCMD_STATUS_FILE, t);
 }
 
@@ -132,6 +147,10 @@ static Result apply(void) {
         g_located = true;
     }
     g_result = (Result)sig_set(&g_sig, &OPS, g_want ? SIG_ALL : 0);
+    // Its caves must not be the ones sig_locate chose, filled or not.
+    const AgOps guard_ops = {guard_read, guard_install, guard_remove, g_sig.caves, g_sig.ncaves};
+    g_guard_status = g_guard_want ? ag_on(&g_guard, &guard_ops, g_sig.base, g_sig.size) : ag_off(&g_guard, &guard_ops);
+    g_guard_tried = true;
     if (!g_result && g_want && (g_sig.on & SIGCMD_NEEDED) != SIGCMD_NEEDED)
         g_result = (Result)(g_sig.result ? g_sig.result : SIG_ERR_NOT_FOUND);
     write_status();
@@ -313,6 +332,7 @@ static void serve(void) {
 }
 
 int main(void) {
+    ag_init(&g_guard);
     for (int i = 0; i < MAX_SESSIONS; i++) g_sessions[i] = INVALID_HANDLE;
     Handle ready = INVALID_HANDLE;
     Result rc = pluginRuntimeInitializeWithService(&ready, &g_control);
@@ -323,6 +343,7 @@ int main(void) {
         fsFsCreateDirectory(&g_sd, dir);
         char t[16];
         g_want = read_sd(SIGCMD_SETTING, t, sizeof(t)) && !strncmp(t, "on", 2);
+        g_guard_want = !(read_sd(SIGCMD_GUARD_SETTING, t, sizeof(t)) && !strncmp(t, "off", 3));
     }
     g_ro_result = ouncehenOpenCodePatchService(&g_ro);
     g_ro_open = R_SUCCEEDED(g_ro_result);

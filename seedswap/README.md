@@ -13,7 +13,7 @@ Docker, use the same toolchain image, ouncebrew/ounce-devkit at `75cea55`. That 
 This makes `seedswap.nro`. The same image gives the same bytes as the tested build that
 `../SHA256SUMS.txt` lists; CI checks every build against it.
 
-The build includes `plugin/seedswap-sig.nso`, SeedSwap's kaiHEN plugin for games on the HOME menu
+The build includes `plugin/seedswap-sig.nso` and `plugin/seedswap-wake.nso`, SeedSwap's kaiHEN plugins for games on the HOME menu
 (`plugin/README.md`). To build that too, run `bash plugin/build.sh` here first, with the same image
 tagged `ounce-devkit`. It downloads libkaihen from kaiHEN's 20261201.1 release and gives the same bytes.
 

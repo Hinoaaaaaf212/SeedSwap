@@ -33,7 +33,7 @@ $(BUILD)/%.o: source/%.c $(HEADERS) | $(BUILD)
 $(BUILD)/compat_%.o: source/compat/%.c $(HEADERS) | $(BUILD)
 	$(PREFIX)gcc $(CFLAGS) -O3 -c $< -o $@
 
-$(BUILD)/sigplugin.o: source/sigplugin.S plugin/seedswap-sig.nso | $(BUILD)
+$(BUILD)/sigplugin.o: source/sigplugin.S plugin/seedswap-sig.nso plugin/seedswap-wake.nso | $(BUILD)
 	$(PREFIX)gcc $(ARCH) -c $< -o $@
 
 $(BUILD)/standinmod.o: source/standinmod.S standin/standin.nso | $(BUILD)

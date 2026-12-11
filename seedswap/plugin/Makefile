@@ -15,9 +15,9 @@ LDFLAGS := $(ARCH) -specs=$(DEVKITPRO)/libounce/switch.specs -Wl,--gc-sections
 LIBS := -L$(DEVKITPRO)/portlibs/switch2/lib -L$(DEVKITPRO)/libounce/lib \
     -lkaihen_plugin -lounce_core
 
-OBJS := $(BUILD)/main.o $(BUILD)/sig.o
+OBJS := $(BUILD)/main.o $(BUILD)/sig.o $(BUILD)/guard.o
 
-all: $(TARGET).nso
+all: $(TARGET).nso seedswap-wake.nso
 
 $(BUILD):
 	mkdir -p $@
@@ -31,7 +31,13 @@ $(BUILD)/$(TARGET).elf: $(OBJS)
 $(TARGET).nso: $(BUILD)/$(TARGET).elf
 	$(DEVKITPRO)/tools/bin/elf2nso $< $@
 
+$(BUILD)/seedswap-wake.elf: $(BUILD)/wake.o
+	$(PREFIX)gcc $(LDFLAGS) $^ $(LIBS) -o $@
+
+seedswap-wake.nso: $(BUILD)/seedswap-wake.elf
+	$(DEVKITPRO)/tools/bin/elf2nso $< $@
+
 clean:
-	rm -rf $(BUILD) $(TARGET).nso
+	rm -rf $(BUILD) $(TARGET).nso seedswap-wake.nso
 
 .PHONY: all clean
