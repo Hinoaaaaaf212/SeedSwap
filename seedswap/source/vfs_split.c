@@ -9,8 +9,6 @@
 #include <string.h>
 #include <strings.h>
 
-#define SPLIT_MAX 64
-
 enum { K_PLAIN, K_DIR, K_SIB, K_ALT };
 
 static void delete_parts(VfsRoot r, const char *path);
@@ -102,68 +100,93 @@ static bool raw_file(VfsRoot r, const char *path, int64_t *size) {
     return pvfs_stat(r, path, &dir, size) == 0 && !dir;
 }
 
-static int lookup(VfsRoot r, const char *path, int *kind, int *n, int64_t *sizes) {
-    bool dir = false;
-    int64_t size = 0;
+static bool put_size(int64_t **s, int *cap, int64_t **want, int i, int64_t v) {
+    if (!want) return true;
+    if (!grow(s, cap, i + 1, sizeof(**s))) return false;
+    (*s)[i] = v;
+    return true;
+}
+
+static int lookup(VfsRoot r, const char *path, int *kind, int *n, int64_t **sizes) {
+    bool dir = false, ok = true;
+    int64_t size = 0, *s = NULL;
+    int cap = 0, t = -1;
     char p[1024];
     *n = 0;
+    if (sizes) *sizes = NULL;
     if (pvfs_stat(r, path, &dir, &size) == 0) {
         if (!dir) {
             *kind = K_PLAIN;
             *n = 1;
-            if (sizes) sizes[0] = size;
-            return 0;
+            ok = put_size(&s, &cap, sizes, 0, size);
+            t = 0;
+            goto done;
         }
         if (!parts_folder_name(path)) return 1;
         *kind = K_DIR;
     } else {
         *kind = K_SIB;
     }
-    for (int i = 0; i < SPLIT_MAX; i++) {
+    for (int i = 0; ok; i++) {
         part_name(*kind, path, i, p, sizeof(p));
         if (!raw_file(r, p, &size)) break;
-        if (sizes) sizes[i] = size;
+        ok = put_size(&s, &cap, sizes, i, size);
         ++*n;
     }
-    if (*n) return 0;
-    if (*kind == K_DIR) return 1;
-    if (!dump_name(path)) return -1;
-    for (int w = 0; w < ALT_N; w++) {
+    if (*n) {
+        t = 0;
+        goto done;
+    }
+    if (*kind == K_DIR) {
+        t = 1;
+        goto done;
+    }
+    if (!dump_name(path)) goto done;
+    for (int w = 0; ok && t < 0 && w < ALT_N; w++) {
         int c = 0;
-        for (; c < SPLIT_MAX; c++) {
+        for (; ok; c++) {
             if (!alt_name(&ALT[w], path, c, p, sizeof(p)) || !raw_file(r, p, &size)) break;
-            if (sizes) sizes[c] = size;
+            ok = put_size(&s, &cap, sizes, c, size);
         }
         if (c >= 2) {
             *kind = K_ALT + w;
             *n = c;
-            return 0;
+            t = 0;
         }
     }
-    return -1;
+done:
+    if (!ok) {
+        free(s);
+        lerr("not enough memory for the parts of %s", path);
+        return -1;
+    }
+    if (t == 0 && sizes) *sizes = s;
+    else free(s);
+    return t;
 }
 
 int vfs_stat(VfsRoot r, const char *path, bool *is_dir, int64_t *size) {
     g_lset = false;
     if (r != VFS_SD) return pvfs_stat(r, path, is_dir, size);
     int kind, n;
-    int64_t sizes[SPLIT_MAX];
-    int t = lookup(r, path, &kind, &n, sizes);
+    int64_t *sizes = NULL;
+    int t = lookup(r, path, &kind, &n, size ? &sizes : NULL);
     if (t < 0) return -1;
     if (is_dir) *is_dir = t == 1;
     if (size) {
         *size = 0;
         for (int i = 0; t == 0 && i < n; i++) *size += sizes[i];
     }
+    free(sizes);
     return 0;
 }
 
 static bool part_suffix(const char *name, size_t *base_len, int *num) {
-    size_t l = strlen(name);
-    if (l < 4 || name[l - 3] != '.' || name[l - 2] < '0' || name[l - 2] > '9' || name[l - 1] < '0' || name[l - 1] > '9')
-        return false;
-    *base_len = l - 3;
-    *num = (name[l - 2] - '0') * 10 + (name[l - 1] - '0');
+    size_t l = strlen(name), d = 0;
+    while (d < l && name[l - 1 - d] >= '0' && name[l - 1 - d] <= '9') d++;
+    if (d < 2 || d > 4 || d + 2 > l || name[l - 1 - d] != '.' || (d > 2 && name[l - d] == '0')) return false;
+    *base_len = l - d - 1;
+    *num = atoi(name + l - d);
     return true;
 }
 
@@ -185,13 +208,13 @@ static int alt_parts(const VfsEntry *e, int n, const char *whole, int *idx) {
     if (find_file(e, n, p) >= 0) return -1;
     for (int w = 0; w < ALT_N; w++) {
         int c = 0;
-        while (c < SPLIT_MAX && alt_name(&ALT[w], whole, c, p, sizeof(p)) && (idx[c] = find_file(e, n, p)) >= 0) c++;
+        while (c < n && alt_name(&ALT[w], whole, c, p, sizeof(p)) && (idx[c] = find_file(e, n, p)) >= 0) c++;
         if (c >= 2) return w | c << 8;
     }
     return -1;
 }
 
-static void alt_group(VfsEntry *e, int n, int i, bool *drop) {
+static void alt_group(VfsEntry *e, int n, int i, bool *drop, int *idx) {
     char whole[3][256];
     const char *name = e[i].name, *dot = strrchr(name, '.');
     int m = 0;
@@ -207,7 +230,6 @@ static void alt_group(VfsEntry *e, int n, int i, bool *drop) {
             break;
         }
     for (int k = 0; k < m; k++) {
-        int idx[SPLIT_MAX];
         int got = alt_parts(e, n, whole[k], idx);
         if (got < 0 || idx[0] != i) continue;
         const int parts = got >> 8;
@@ -226,9 +248,11 @@ int vfs_list(VfsRoot r, const char *dir, VfsEntry **out, int *count) {
     VfsEntry *e = *out;
     int n = *count, m = 0;
     bool *drop = calloc((size_t)n + 1, 1), *group = calloc((size_t)n + 1, 1);
-    if (!drop || !group) { free(drop); free(group); return 0; }
+    int *idx = malloc(((size_t)n + 1) * sizeof(int));
+    if (!drop || !group || !idx) { free(drop); free(group); free(idx); return 0; }
     for (int i = 0; i < n; i++)
-        if (!e[i].is_dir && !drop[i]) alt_group(e, n, i, drop);
+        if (!e[i].is_dir && !drop[i]) alt_group(e, n, i, drop, idx);
+    free(idx);
     for (int i = 0; i < n; i++) {
         size_t bl;
         int num;
@@ -236,14 +260,15 @@ int vfs_list(VfsRoot r, const char *dir, VfsEntry **out, int *count) {
         if (e[i].is_dir && parts_folder_name(e[i].name)) {
             char p[1024];
             int kind, parts;
-            int64_t sizes[SPLIT_MAX];
+            int64_t *sizes = NULL;
             size_t dl = strlen(dir);
             snprintf(p, sizeof(p), "%.*s/%s", (int)(dl && dir[dl - 1] == '/' ? dl - 1 : dl), dir, e[i].name);
-            if (lookup(r, p, &kind, &parts, sizes) == 0) {
+            if (lookup(r, p, &kind, &parts, &sizes) == 0) {
                 e[i].is_dir = false;
                 e[i].size = 0;
                 for (int k = 0; k < parts; k++) e[i].size += sizes[k];
             }
+            free(sizes);
         } else if (!e[i].is_dir && part_suffix(e[i].name, &bl, &num)) {
             if (find_entry(e, n, e[i].name, bl) >= 0) continue;
             if (num != 0) {
@@ -258,7 +283,7 @@ int vfs_list(VfsRoot r, const char *dir, VfsEntry **out, int *count) {
         int num;
         if (!group[i] || !part_suffix(e[i].name, &bl, &num)) continue;
         int64_t total = e[i].size;
-        for (int k = 1; k < SPLIT_MAX; k++) {
+        for (int k = 1;; k++) {
             char q[300];
             snprintf(q, sizeof(q), "%.*s.%02d", (int)bl, e[i].name, k);
             int j = find_entry(e, n, q, strlen(q));
@@ -278,12 +303,33 @@ int vfs_list(VfsRoot r, const char *dir, VfsEntry **out, int *count) {
 
 struct VfsFile {
     VfsRoot r;
-    int kind, n;
+    int kind, n, cap;
     bool write;
-    PVfsFile *p[SPLIT_MAX];
-    int64_t start[SPLIT_MAX + 1];
+    PVfsFile **p;
+    int64_t *start;
     char path[768];
 };
+
+static bool file_room(VfsFile *f, int need) {
+    if (need <= f->cap) return true;
+    int cap = f->cap ? f->cap : 4;
+    while (cap < need) cap *= 2;
+    PVfsFile **p = realloc(f->p, (size_t)cap * sizeof(*p));
+    if (!p) return false;
+    f->p = p;
+    int64_t *s = realloc(f->start, ((size_t)cap + 1) * sizeof(*s));
+    if (!s) return false;
+    if (!f->start) s[0] = 0;
+    f->start = s;
+    f->cap = cap;
+    return true;
+}
+
+static void file_free(VfsFile *f) {
+    free(f->p);
+    free(f->start);
+    free(f);
+}
 
 VfsFile *vfs_open(VfsRoot r, const char *path, bool write) {
     g_lset = false;
@@ -292,14 +338,19 @@ VfsFile *vfs_open(VfsRoot r, const char *path, bool write) {
     f->r = r;
     f->write = write;
     snprintf(f->path, sizeof(f->path), "%s", path);
-    int64_t sizes[SPLIT_MAX];
+    int64_t *sizes = NULL;
     if (r != VFS_SD) {
         f->kind = K_PLAIN;
         f->n = 1;
-        sizes[0] = 0;
-    } else if (lookup(r, path, &f->kind, &f->n, sizes) != 0) {
+    } else if (lookup(r, path, &f->kind, &f->n, &sizes) != 0) {
         lerr("open %s: no such file", path);
         free(f);
+        return NULL;
+    }
+    if (!file_room(f, f->n)) {
+        lerr("open %s: not enough memory", path);
+        free(sizes);
+        file_free(f);
         return NULL;
     }
     for (int i = 0; i < f->n; i++) {
@@ -308,11 +359,13 @@ VfsFile *vfs_open(VfsRoot r, const char *path, bool write) {
         f->p[i] = pvfs_open(r, p, write);
         if (!f->p[i]) {
             for (int k = 0; k < i; k++) pvfs_close(f->p[k]);
-            free(f);
+            free(sizes);
+            file_free(f);
             return NULL;
         }
-        f->start[i + 1] = f->start[i] + (f->kind == K_PLAIN ? 0 : sizes[i]);
+        f->start[i + 1] = f->start[i] + (f->kind == K_PLAIN || !sizes ? 0 : sizes[i]);
     }
+    free(sizes);
     return f;
 }
 
@@ -391,7 +444,7 @@ int vfs_write(VfsFile *f, int64_t off, const void *buf, size_t n) {
         int64_t end = f->start[i] + cap;
         if (off > f->start[f->n]) { lerr("write past the end of %s", f->path); return -1; }
         if (off >= end) {
-            if (f->n == SPLIT_MAX) { lerr("%s would need more than %d parts", f->path, SPLIT_MAX); return -1; }
+            if (!file_room(f, f->n + 1)) { lerr("%s: not enough memory for another part", f->path); return -1; }
             char p[1024];
             part_name(f->kind, f->path, f->n, p, sizeof(p));
             if (pvfs_create(f->r, p, 0) != 0 || !(f->p[f->n] = pvfs_open(f->r, p, true))) return -1;
@@ -432,14 +485,19 @@ int64_t vfs_size(VfsFile *f) {
 void vfs_close(VfsFile *f) {
     if (!f) return;
     for (int i = 0; i < f->n; i++) pvfs_close(f->p[i]);
-    free(f);
+    file_free(f);
 }
 
 static void delete_parts(VfsRoot r, const char *path) {
-    for (int i = 0; i < SPLIT_MAX; i++) {
+    for (int i = 0, miss = 0; miss < 64; i++) {
         char p[1024];
         part_name(K_SIB, path, i, p, sizeof(p));
-        if (raw_file(r, p, NULL)) pvfs_delete(r, p);
+        if (raw_file(r, p, NULL)) {
+            pvfs_delete(r, p);
+            miss = 0;
+        } else {
+            miss++;
+        }
     }
 }
 
@@ -452,7 +510,6 @@ int vfs_create(VfsRoot r, const char *path, int64_t size) {
     snprintf(first, sizeof(first), "%s", pvfs_last_error());
     const int64_t part = vfs_part_size();
     int parts = (int)((size + part - 1) / part);
-    if (parts > SPLIT_MAX) { lerr("create %s: %lld bytes need more than %d parts", path, (long long)size, SPLIT_MAX); return -1; }
     const int kind = parts_kind(path);
     if (kind == K_DIR && vfs_mkdir(r, path) != 0) {
         lerr("create %s (as one file: %s; in parts: %s)", path, first, pvfs_last_error());

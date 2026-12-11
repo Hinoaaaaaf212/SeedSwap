@@ -75,6 +75,26 @@ bool ini_get(const char *text, const char *key, char *out, size_t n) {
     return false;
 }
 
+char *ini_dup(const char *text, const char *key) {
+    size_t kl = strlen(key);
+    for (const char *p = text; p && *p;) {
+        const char *eol = strchr(p, '\n');
+        size_t len = eol ? (size_t)(eol - p) : strlen(p);
+        if (len > kl && !strncmp(p, key, kl) && p[kl] == '=') {
+            size_t vl = len - kl - 1;
+            if (vl && p[kl + vl] == '\r') vl--;
+            char *out = malloc(vl + 1);
+            if (out) {
+                memcpy(out, p + kl + 1, vl);
+                out[vl] = 0;
+            }
+            return out;
+        }
+        p = eol ? eol + 1 : NULL;
+    }
+    return calloc(1, 1);
+}
+
 void ini_text_set(char **text, const char *key, const char *value) {
     const char *t = *text ? *text : "";
     size_t kl = strlen(key), cap = strlen(t) + (value ? strlen(value) : 0) + kl + 4;
@@ -375,6 +395,22 @@ bool tree_save_room(VfsRoot r, const char *path, int64_t *blocks, int64_t *large
     }
     free(e);
     return ok;
+}
+
+bool grow(void *list, int *cap, int need, size_t size) {
+    if (need <= *cap) return true;
+    int n = *cap > 0 ? *cap : 16;
+    while (n < need) {
+        if (n > (1 << 28)) return false;
+        n *= 2;
+    }
+    void *old, *p;
+    memcpy(&old, list, sizeof(old));
+    if (!(p = realloc(old, (size_t)n * size))) return false;
+    memset((char *)p + (size_t)*cap * size, 0, (size_t)(n - *cap) * size);
+    memcpy(list, &p, sizeof(p));
+    *cap = n;
+    return true;
 }
 
 bool clear_dir(VfsRoot r, const char *path) {

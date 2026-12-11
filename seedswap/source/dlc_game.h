@@ -3,7 +3,7 @@
 #include "util.h"
 
 #define DLC_KEPT_IMAGE "exefs-nodlc.nsp"
-#define DLC_IDS_TEXT 1712
+#define GAME_INI_MAX (1 << 20)
 #define DLC_NAMES_TEXT 2048
 
 typedef struct {

@@ -3,7 +3,6 @@
 #include "klfs.h"
 #include "util.h"
 
-#define HOSTS_MAX 16
 #define LEGACY_HOSTS_INI "/kaihen/ml/install/hosts.ini"
 #define LEGACY_HOST_DIRS "/ns2jb-modloader/contents"
 #define OLD_LOADER "/kaihen/s2_ml.lua"
@@ -22,8 +21,8 @@ typedef struct {
 } Host;
 
 typedef struct {
-    Host list[HOSTS_MAX];
-    int count;
+    Host *list;
+    int count, cap;
     bool ini;
     bool klfs_on;
     bool klfs_s1;

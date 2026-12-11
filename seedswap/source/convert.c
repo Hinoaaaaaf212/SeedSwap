@@ -418,25 +418,23 @@ static bool nup_has_addon_id(const Nup *n, uint64_t want, uint64_t program_id) {
 static void dlc_again(const char *old_ids, const Nup *bundled_nup, const char *keys_path, const char *folder,
                       const char *gdir, uint64_t program_id, int64_t version_code, ConvertResult *res) {
     if (!old_ids[0]) return;
-    NspInfo *list = calloc(MAX_NSPS, sizeof(NspInfo));
-    int n = list ? nsp_scan(list, MAX_NSPS) : 0;
-    char ids[DLC_IDS_TEXT], added[sizeof(res->dlc)] = "", failed[sizeof(res->dlc)] = "";
+    NspInfo *list = NULL;
+    int cap = 0, n = nsp_scan(&list, &cap);
+    char *ids = strdup(old_ids), added[sizeof(res->dlc)] = "", failed[sizeof(res->dlc)] = "";
     int nadded = 0;
-    snprintf(ids, sizeof(ids), "%s", old_ids);
-    const char *siblings[MAX_NSPS];
+    const char **siblings = malloc(((size_t)n + 1) * sizeof(*siblings)), **paths = malloc(((size_t)n + 1) * sizeof(*paths));
     int nsib = 0;
-    for (int i = 0; i < n; i++)
+    for (int i = 0; siblings && i < n; i++)
         if (list[i].kind == NSP_DLC && dlc_for_game(nsp_base_id(list[i].title_id), program_id))
             siblings[nsib++] = list[i].path;
-    const char *paths[MAX_NSPS];
     int npaths = 0;
-    for (char *tok = strtok(ids, ","); tok; tok = strtok(NULL, ",")) {
+    for (char *tok = ids ? strtok(ids, ",") : NULL; tok; tok = strtok(NULL, ",")) {
         uint64_t want = strtoull(tok, NULL, 16);
         if (nup_has_addon_id(bundled_nup, want, program_id)) continue;
         int found = -1;
         for (int i = 0; i < n; i++)
             if (list[i].kind == NSP_DLC && dlc_same_id(list[i].title_id, want, program_id)) found = i;
-        if (found >= 0 && npaths < MAX_NSPS) {
+        if (found >= 0 && paths && siblings) {
             paths[npaths++] = list[found].path;
             continue;
         }
@@ -468,6 +466,9 @@ static void dlc_again(const char *old_ids, const Nup *bundled_nup, const char *k
     }
     if (added[0]) append(res->dlc, sizeof(res->dlc), "; ", added);
     if (failed[0]) append(res->dlc, sizeof(res->dlc), "; ", failed);
+    free(ids);
+    free(siblings);
+    free(paths);
     free(list);
 }
 
@@ -507,7 +508,7 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
     size_t host_n = 0, unpadded = 0;
     PkgControl ctl = {0};
     bool have_ctl = false;
-    char *old_ini = NULL;
+    char *old_ini = NULL, *old_dlc = NULL;
     FixRecord fixes[12];
     int nfix = 0;
     if (pi < 0) {
@@ -782,9 +783,8 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
         }
     }
     snprintf(path, sizeof(path), "%s/game.ini", gdir);
-    old_ini = read_text(VFS_SD, path, 16384);
-    char old_dlc[DLC_IDS_TEXT] = "";
-    if (old_ini) ini_get(old_ini, "dlc", old_dlc, sizeof(old_dlc));
+    old_ini = read_text(VFS_SD, path, GAME_INI_MAX);
+    if (old_ini) old_dlc = ini_dup(old_ini, "dlc");
     snprintf(path, sizeof(path), "%s/romfs.bin", folder);
     if (!replace_file(part_romfs, path, err, errn)) goto done;
     snprintf(path, sizeof(path), "%s/exefs.nsp", folder);
@@ -927,7 +927,7 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
             append(res->warnings, sizeof(res->warnings), " ", line);
         }
     }
-    dlc_again(old_dlc, d.nup, keys_path, folder, gdir, c->program_id, version_code, res);
+    dlc_again(old_dlc ? old_dlc : "", d.nup, keys_path, folder, gdir, c->program_id, version_code, res);
     bool no_dlc = false;
     char e3[300];
     if (!dlc_none(folder, gdir, &no_dlc, e3, sizeof(e3))) app_log("convert %s: %s", id, e3);
@@ -944,6 +944,7 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
 done:
     if (!ok && new_dir) vfs_rmtree(VFS_SD, gdir);
     free(old_ini);
+    free(old_dlc);
     if (have_ctl) pkg_control_free(&ctl);
     free(image);
     free(npdm);

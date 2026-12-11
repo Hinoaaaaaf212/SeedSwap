@@ -6,7 +6,6 @@
 #include "util.h"
 
 #define HOME_OLD_CODEINFO_DIR "/ns2jb-modloader/codeinfo"
-#define HOME_MAX_INSTALLS 64
 #define HOME_ICON_MAX 0x20000
 
 typedef struct {
@@ -57,7 +56,7 @@ typedef struct {
 int home_dlc_add(uint64_t app, const char *const *paths, int npaths, const char *keys_path, bool check_only,
                  ProgressFn cb, HomeDlcInfo *info, char *err, size_t errn);
 bool home_dlc_has(uint64_t app, uint64_t dlc);
-int home_list(HomeInstall *out, int max);
+int home_list(HomeInstall **out, int *cap);
 void home_adopt(void);
 bool home_old_codeinfo_needed(void);
 bool home_is_ours(uint64_t app);
