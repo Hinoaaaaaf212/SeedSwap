@@ -4,9 +4,13 @@
 
 #define SIGCMD_PLUGIN_NAME "seedswap-sig"
 #define SIGCMD_PLUGIN_FILE "/kaihen/plugins/seedswap-sig.nso"
-#define SIGCMD_VERSION 4
+// Gives seedswap-sig FS's process once per kaiHEN start, so SeedSwap needn't be opened first.
+#define SIGCMD_WAKE_FILE "/kaihen/plugins/seedswap-wake.nso"
+#define SIGCMD_VERSION 5
 #define SIGCMD_SETTING "/kaihen/config/seedswap-sig.txt"
 #define SIGCMD_STATUS_FILE "/kaihen/seedswap-sig-status.txt"
+// "off" turns the applet guard off; it is on otherwise.
+#define SIGCMD_GUARD_SETTING "/kaihen/config/seedswap-applet-guard.txt"
 
 enum {
     SIGCMD_GET_STATUS = 0,
