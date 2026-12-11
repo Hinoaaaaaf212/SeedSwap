@@ -24,6 +24,7 @@ void ss_paths_set(const char *root, const char *config);
 typedef bool (*ProgressFn)(float frac, const char *text);
 
 bool ini_get(const char *text, const char *key, char *out, size_t n);
+char *ini_dup(const char *text, const char *key);
 void ini_text_set(char **text, const char *key, const char *value);
 int64_t ini_get_i64(const char *text, const char *key, int64_t def);
 
@@ -41,6 +42,7 @@ void uid_hex(const Uid *u, char out[33]);
 bool uid_parse(const char *hex, Uid *u);
 void fmt_bytes(int64_t n, char *out, size_t sz);
 bool mkdirs(VfsRoot r, const char *path);
+bool grow(void *list, int *cap, int need, size_t size);
 
 typedef struct { int files, dirs; int64_t bytes; } TreeStats;
 bool tree_stats(VfsRoot r, const char *path, TreeStats *st);

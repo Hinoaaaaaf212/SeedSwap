@@ -32,8 +32,24 @@ const char *pkg_kind_name(int kind) {
     return kind >= 0 && kind < 4 ? N[kind] : "dump";
 }
 
+static bool room(void *list, int *cap, int need, size_t size) {
+    if (need <= *cap) return true;
+    int n = *cap > 0 ? *cap : 16;
+    while (n < need) {
+        if (n > (1 << 28)) return false;
+        n *= 2;
+    }
+    void *old, *p;
+    memcpy(&old, list, sizeof(old));
+    if (!(p = realloc(old, (size_t)n * size))) return false;
+    memset((char *)p + (size_t)*cap * size, 0, (size_t)(n - *cap) * size);
+    memcpy(list, &p, sizeof(p));
+    *cap = n;
+    return true;
+}
+
 static bool add_entry(Pkg *p, const char *name, uint64_t offset, uint64_t size) {
-    if (p->count >= PKG_MAX_ENTRIES) return false;
+    if (!room(&p->entries, &p->entry_cap, p->count + 1, sizeof(PkgEntry))) return false;
     PkgEntry *e = &p->entries[p->count++];
     memset(e, 0, sizeof(*e));
     snprintf(e->name, sizeof(e->name), "%s", name);
@@ -44,85 +60,103 @@ static bool add_entry(Pkg *p, const char *name, uint64_t offset, uint64_t size) 
 }
 
 static bool read_pfs0(Pkg *p, char *err, size_t errn) {
-    size_t want = p->size < 0x8000 ? (size_t)p->size : 0x8000, needed = 0;
-    uint8_t *head = malloc(want);
-    if (!head || !rd(p, 0, head, want)) {
-        free(head);
+    uint8_t h[0x10];
+    if (!rd(p, 0, h, sizeof(h))) {
         snprintf(err, errn, "The file could not be read.");
         return false;
     }
-    Pfs0Entry *list = malloc(sizeof(Pfs0Entry) * PKG_MAX_ENTRIES);
-    int n = list ? pfs0_parse(head, want, UINT64_MAX, list, PKG_MAX_ENTRIES, &needed) : -1;
-    if (n == -2 && needed <= 4u * 1024 * 1024 && needed <= p->size) {
-        free(head);
-        head = malloc(needed);
-        want = needed;
-        n = head && rd(p, 0, head, want) ? pfs0_parse(head, want, UINT64_MAX, list, PKG_MAX_ENTRIES, &needed) : -1;
-    }
-    free(head);
-    if (n <= 0) {
-        free(list);
-        snprintf(err, errn, "The file's table of contents is damaged, or it holds more than %d files.", PKG_MAX_ENTRIES);
+    uint32_t count = rd32(h + 4), names_size = rd32(h + 8);
+    uint64_t names = 0x10 + (uint64_t)count * 0x18, base = names + names_size;
+    if (!count || base > p->size) {
+        snprintf(err, errn, "The file's table of contents is damaged.");
         return false;
     }
-    for (int i = 0; i < n; i++) add_entry(p, list[i].name, list[i].offset, list[i].size);
-    free(list);
-    return true;
+    uint8_t *t = malloc((size_t)base + 1);
+    if (!t || !rd(p, 0, t, (size_t)base)) {
+        free(t);
+        snprintf(err, errn, t ? "The file could not be read." : "Not enough memory.");
+        return false;
+    }
+    t[base] = 0;
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < count; i++) {
+        const uint8_t *e = t + 0x10 + 0x18 * (size_t)i;
+        uint64_t offset = rd64(e), length = rd64(e + 8);
+        uint32_t name = rd32(e + 16);
+        ok = name < names_size && offset <= p->size - base && length <= p->size - base - offset &&
+             add_entry(p, (const char *)t + names + name, base + offset, length);
+    }
+    free(t);
+    if (!ok) snprintf(err, errn, "The file's table of contents is damaged.");
+    return ok;
 }
 
-static int read_hfs0(Pkg *p, uint64_t at, char names[][64], uint64_t *offs, uint64_t *sizes, int max) {
+typedef struct {
+    char name[64];
+    uint64_t off, size;
+} HfsFile;
+
+static int read_hfs0(Pkg *p, uint64_t at, HfsFile **out) {
     uint8_t h[16];
-    if (!rd(p, at, h, 16) || memcmp(h, "HFS0", 4)) return -1;
+    *out = NULL;
+    if (at > p->size || !rd(p, at, h, 16) || memcmp(h, "HFS0", 4)) return -1;
     uint32_t count = rd32(h + 4), strsize = rd32(h + 8);
-    if (count > (uint32_t)max || strsize > 0x100000) return -1;
-    size_t table = 0x40 * (size_t)count;
-    uint8_t *t = malloc(table + strsize + 1);
-    if (!t || !rd(p, at + 16, t, table + strsize)) {
+    uint64_t table = 0x40 * (uint64_t)count;
+    if (!count || table + strsize + 16 > p->size - at) return -1;
+    uint8_t *t = malloc((size_t)(table + strsize) + 1);
+    HfsFile *f = calloc(count, sizeof(HfsFile));
+    if (!t || !f || !rd(p, at + 16, t, (size_t)(table + strsize))) {
         free(t);
+        free(f);
         return -1;
     }
     t[table + strsize] = 0;
     uint64_t data = at + 16 + table + strsize;
     for (uint32_t i = 0; i < count; i++) {
-        const uint8_t *r = t + 0x40 * i;
+        const uint8_t *r = t + 0x40 * (size_t)i;
         uint32_t name_at = rd32(r + 16);
         if (name_at >= strsize) {
             free(t);
+            free(f);
             return -1;
         }
-        snprintf(names[i], 64, "%s", (const char *)t + table + name_at);
-        offs[i] = data + rd64(r);
-        sizes[i] = rd64(r + 8);
+        snprintf(f[i].name, sizeof(f[i].name), "%s", (const char *)t + table + name_at);
+        f[i].off = data + rd64(r);
+        f[i].size = rd64(r + 8);
     }
     free(t);
+    *out = f;
     return (int)count;
 }
 
 static bool read_xci(Pkg *p, uint64_t base, char *err, size_t errn) {
     uint8_t h[0x200];
     if (!rd(p, base, h, sizeof(h))) return false;
-    uint64_t root = base + rd64(h + 0x130);
-    static char names[PKG_MAX_ENTRIES][64];
-    static uint64_t offs[PKG_MAX_ENTRIES], sizes[PKG_MAX_ENTRIES];
-    int n = read_hfs0(p, root, names, offs, sizes, 8);
+    HfsFile *f = NULL;
+    int n = read_hfs0(p, base + rd64(h + 0x130), &f);
     int secure = -1;
     for (int i = 0; i < n; i++)
-        if (!strcmp(names[i], "secure")) secure = i;
+        if (!strcmp(f[i].name, "secure")) secure = i;
+    uint64_t at = secure >= 0 ? f[secure].off : 0;
+    free(f);
     if (secure < 0) {
         snprintf(err, errn, "The cartridge image has no readable \"secure\" partition; it is damaged or trimmed too far.");
         return false;
     }
-    n = read_hfs0(p, offs[secure], names, offs, sizes, PKG_MAX_ENTRIES);
+    n = read_hfs0(p, at, &f);
     if (n <= 0) {
         snprintf(err, errn, "The cartridge image's game partition is damaged.");
         return false;
     }
-    for (int i = 0; i < n; i++) add_entry(p, names[i], offs[i], sizes[i]);
-    return true;
+    bool ok = true;
+    for (int i = 0; ok && i < n; i++) ok = add_entry(p, f[i].name, f[i].off, f[i].size);
+    free(f);
+    if (!ok) snprintf(err, errn, "Not enough memory.");
+    return ok;
 }
 
 static void parse_ticket(Pkg *p, const uint8_t *data, size_t n) {
-    if (p->ticket_count >= PKG_MAX_TICKETS) return;
+    if (!room(&p->tickets, &p->ticket_cap, p->ticket_count + 1, sizeof(PkgTicket))) return;
     PkgTicket *t = &p->tickets[p->ticket_count++];
     memset(t, 0, sizeof(*t));
     uint32_t type = n >= 4 ? rd32(data) : 0;
@@ -410,9 +444,15 @@ static bool parse_cnmt(const uint8_t *c, size_t size, PkgMeta *m) {
         m->other_id = rd64(c + 0x20);
         m->required = rd32(c + 0x28);
     }
-    for (unsigned r = 0; r < records && m->count < PKG_MAX_CONTENTS; r++) {
+    if (records && !(m->contents = calloc(records, sizeof(PkgContent)))) return false;
+    for (unsigned r = 0; r < records; r++) {
         size_t at = 0x20 + extended + 0x38 * (size_t)r;
-        if (at + 0x38 > size) return false;
+        if (at + 0x38 > size) {
+            free(m->contents);
+            m->contents = NULL;
+            m->count = 0;
+            return false;
+        }
         PkgContent *x = &m->contents[m->count++];
         memcpy(x->id, c + at + 0x20, 16);
         x->size = rd32(c + at + 0x30) | (uint64_t)(c[at + 0x34] | c[at + 0x35] << 8) << 32;
@@ -440,7 +480,7 @@ static bool read_meta_nca(Pkg *p, int entry, char *err, size_t errn) {
         ok = false;
         for (int k = 0; k < count; k++)
             if (ends_with(inner[k].name, ".cnmt") && inner[k].offset + inner[k].size <= pfs_size &&
-                p->meta_count < PKG_MAX_METAS)
+                room(&p->metas, &p->meta_cap, p->meta_count + 1, sizeof(PkgMeta)))
                 ok = parse_cnmt(pfs + inner[k].offset, (size_t)inner[k].size, &p->metas[p->meta_count]) &&
                      (p->meta_count++, true);
     }
@@ -560,6 +600,11 @@ void pkg_close(Pkg *p) {
         memset(p->keys, 0, strlen(p->keys));
         free(p->keys);
     }
+    for (int i = 0; i < p->meta_count; i++) free(p->metas[i].contents);
+    free(p->metas);
+    if (p->tickets) memset(p->tickets, 0, (size_t)p->ticket_cap * sizeof(PkgTicket));
+    free(p->tickets);
+    free(p->entries);
     memset(p, 0, sizeof(*p));
     free(p);
 }
@@ -893,7 +938,7 @@ bool pkg_control(Pkg *base, Pkg *update, int index, PkgControl *out) {
     for (int round = 0; round < 2; round++) {
         Pkg *p = round == 0 ? update : base;
         if (!p) continue;
-        for (int k = 0; k < PKG_MAX_METAS; k++) {
+        for (int k = 0; k < p->meta_count; k++) {
             const PkgMeta *m = pkg_meta(p, round == 0 ? META_PATCH : META_APPLICATION, k);
             if (!m) break;
             if (round == 0 && m->other_id != app->title_id) continue;

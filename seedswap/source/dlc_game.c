@@ -15,8 +15,6 @@
 #include "nup.h"
 #include "stage.h"
 
-_Static_assert(DLC_IDS_TEXT > 17 * AOC_MAX_ADD_ONS, "game.ini dlc holds AOC_MAX_ADD_ONS IDs");
-
 #define CHUNK (1024 * 1024)
 #define HEADER_MAX 0x8000
 
@@ -374,9 +372,13 @@ static DlcVerdict judge_new(const DlcPackage *pkg, const char *label, const Buil
                  label);
         return DLC_REFUSE;
     }
-    DlcPack others[AOC_MAX_ADD_ONS + 8];
+    DlcPack *others = malloc(((size_t)nbuilt + 8) * sizeof(DlcPack));
     DlcPackage read[8];
     int n = 0, nread = 0;
+    if (!others) {
+        snprintf(msg, msgn, "Not enough memory.");
+        return DLC_REFUSE;
+    }
     for (int i = 0; i < nbuilt; i++)
         others[n++] = (DlcPack){built[i].label, built[i].image, built[i].image ? built[i].size : 0, built[i].is_signed};
     for (int i = 0; i < nsiblings && nread < 8; i++) {
@@ -394,7 +396,14 @@ static DlcVerdict judge_new(const DlcPackage *pkg, const char *label, const Buil
     }
     DlcVerdict v = dlc_judge(&me, others, n, msg, msgn);
     for (int i = 0; i < nread; i++) dlcpkg_free(&read[i]);
+    free(others);
     return v;
+}
+
+static int count_ids(const char *list) {
+    int n = 1;
+    for (const char *p = list; p && *p; p++) n += *p == ',';
+    return n;
 }
 
 static int parse_ids(const char *list, uint64_t *ids, int max) {
@@ -539,10 +548,13 @@ static bool dlc_add_set(const char *const *paths, int npaths, bool strict, const
                         int nsiblings, ProgressFn cb, DlcResult *out, char *err, size_t errn) {
     memset(out, 0, sizeof(*out));
     bool ok = false, header_written = false;
-    char *keys = NULL, *ini = NULL;
+    char *keys = NULL, *ini = NULL, *list = NULL, *signed_list = NULL, *ids_text = NULL, *signed_ids = NULL;
     NewPack *np = NULL;
     int np_cap = 0, npacks = 0;
-    Built built[AOC_MAX_ADD_ONS] = {0};
+    Built *built = NULL;
+    uint64_t *ids = NULL, *final_ids = NULL;
+    int *indices = NULL;
+    RomfsNewFile *files = NULL;
     int nbuilt = 0, nnew = 0;
     RomfsPlan plan = {0};
     VfsFile *rf = NULL;
@@ -569,13 +581,20 @@ static bool dlc_add_set(const char *const *paths, int npaths, bool strict, const
         if (!all_nup) { snprintf(err, errn, "The keys file %s could not be read.", keys_path); goto out; }
         keys = strdup("");
     }
-    ini = read_text(VFS_SD, ini_path, 16384);
+    ini = read_text(VFS_SD, ini_path, GAME_INI_MAX);
     if (!ini) ini = strdup("");
-    char list[DLC_IDS_TEXT] = "", base_hex[200] = "", signed_list[DLC_IDS_TEXT] = "";
-    ini_get(ini, "dlc", list, sizeof(list));
-    bool signed_known = ini_get(ini, "dlc_signed", signed_list, sizeof(signed_list));
-    uint64_t ids[AOC_MAX_ADD_ONS + 1];
-    int nids = parse_ids(list, ids, AOC_MAX_ADD_ONS + 1);
+    char base_hex[200] = "", probe[2];
+    bool signed_known = ini && ini_get(ini, "dlc_signed", probe, sizeof(probe));
+    list = ini ? ini_dup(ini, "dlc") : NULL;
+    signed_list = ini ? ini_dup(ini, "dlc_signed") : NULL;
+    int id_room = list ? count_ids(list) : 0;
+    ids = malloc(((size_t)id_room + 1) * sizeof(*ids));
+    built = calloc((size_t)id_room + 1, sizeof(*built));
+    if (!ini || !list || !signed_list || !ids || !built) {
+        snprintf(err, errn, "Not enough memory.");
+        goto out;
+    }
+    int nids = parse_ids(list, ids, id_room);
     for (int k = 0; k < npaths; k++) {
         const char *base = strrchr(paths[k], '/');
         const char *short_name = base ? base + 1 : paths[k];
@@ -678,12 +697,6 @@ static bool dlc_add_set(const char *const *paths, int npaths, bool strict, const
         }
         vfs_close(nf);
     }
-    if (nnew && nids + nnew > AOC_MAX_ADD_ONS) {
-        if (strict) snprintf(err, errn, "This game has %d add-ons built in, the most SeedSwap can add.", nids);
-        else snprintf(err, errn, "That would make %d add-ons; the most SeedSwap can add is %d.", nids + nnew,
-                      AOC_MAX_ADD_ONS);
-        goto out;
-    }
     if (!nnew) {
         snprintf(err, errn, "None of them could be added. %s", out->skipped);
         goto out;
@@ -781,9 +794,15 @@ static bool dlc_add_set(const char *const *paths, int npaths, bool strict, const
             }
         if (nnew > 1) snprintf(out->name, sizeof(out->name), "%d add-ons", nnew);
     }
-    int indices[AOC_MAX_ADD_ONS];
-    uint64_t final_ids[AOC_MAX_ADD_ONS];
-    RomfsNewFile files[AOC_MAX_ADD_ONS];
+    indices = malloc(((size_t)nbuilt + (size_t)nnew + 1) * sizeof(*indices));
+    final_ids = malloc(((size_t)nbuilt + (size_t)nnew + 1) * sizeof(*final_ids));
+    files = malloc(((size_t)nbuilt + (size_t)nnew + 1) * sizeof(*files));
+    ids_text = calloc(1, 17 * ((size_t)nbuilt + (size_t)nnew) + 1);
+    signed_ids = calloc(1, 17 * ((size_t)nbuilt + (size_t)nnew) + 1);
+    if (!indices || !final_ids || !files || !ids_text || !signed_ids) {
+        snprintf(err, errn, "Not enough memory.");
+        goto out;
+    }
     for (int i = 0; i < nbuilt; i++) {
         indices[i] = built[i].index;
         final_ids[i] = built[i].title_id;
@@ -938,15 +957,16 @@ static bool dlc_add_set(const char *const *paths, int npaths, bool strict, const
     }
 
     {
-        char ids_text[DLC_IDS_TEXT] = "", names[DLC_NAMES_TEXT] = "", v[64];
+        char names[DLC_NAMES_TEXT] = "", v[64];
+        size_t text_n = 17 * (size_t)count + 1, ids_at = 0, signed_at = 0;
         bool names_full = false;
         for (int i = 0; i < count; i++) {
             uint64_t id = final_ids[i];
             const char *n = dlc_known_name(id);
             char fallback[40], item[160];
             snprintf(fallback, sizeof(fallback), "add-on content %d", indices[i]);
-            snprintf(ids_text + strlen(ids_text), sizeof(ids_text) - strlen(ids_text), "%s%016llx", i ? "," : "",
-                     (unsigned long long)id);
+            ids_at += (size_t)snprintf(ids_text + ids_at, text_n - ids_at, "%s%016llx", i ? "," : "",
+                                       (unsigned long long)id);
             if (names_full) continue;
             size_t at = strlen(names);
             snprintf(item, sizeof(item), "%s%s", i ? ", " : "", n[0] ? n : fallback);
@@ -957,7 +977,6 @@ static bool dlc_add_set(const char *const *paths, int npaths, bool strict, const
         }
         ini_set(&ini, "dlc", ids_text);
         ini_set(&ini, "dlc_names", names);
-        char signed_ids[DLC_IDS_TEXT] = "";
         for (int i = 0; i < count; i++) {
             uint64_t id = final_ids[i];
             int fresh = -1;
@@ -965,8 +984,8 @@ static bool dlc_add_set(const char *const *paths, int npaths, bool strict, const
                 if (np[k].take && np[k].pkg.title_id == id) fresh = k;
             bool s = fresh >= 0 ? np[fresh].pkg.is_signed : signed_known && id_listed(signed_list, id);
             if (s)
-                snprintf(signed_ids + strlen(signed_ids), sizeof(signed_ids) - strlen(signed_ids), "%s%016llx",
-                         signed_ids[0] ? "," : "", (unsigned long long)id);
+                signed_at += (size_t)snprintf(signed_ids + signed_at, text_n - signed_at, "%s%016llx",
+                                              signed_at ? "," : "", (unsigned long long)id);
         }
         if (signed_known || nids == 0) ini_set(&ini, "dlc_signed", signed_ids);
         snprintf(v, sizeof(v), "%lld", (long long)plan.new_size);
@@ -1008,7 +1027,16 @@ undo:
     vfs_delete(VFS_SD, nocompat_part);
 out:
     if (rf) vfs_close(rf);
-    for (int i = 0; i < nbuilt; i++) free(built[i].image);
+    for (int i = 0; built && i < nbuilt; i++) free(built[i].image);
+    free(built);
+    free(ids);
+    free(list);
+    free(signed_list);
+    free(indices);
+    free(final_ids);
+    free(files);
+    free(ids_text);
+    free(signed_ids);
     romfs_plan_free(&plan);
     for (int k = 0; np && k < npacks; k++) {
         dlcpkg_free(&np[k].pkg);
@@ -1049,7 +1077,7 @@ bool dlc_none(const char *folder, const char *game_dir, bool *done, char *err, s
     snprintf(kept, sizeof(kept), "%s/" DLC_KEPT_IMAGE, game_dir);
     snprintf(kept_nc, sizeof(kept_nc), "%s/exefs-nocompat-nodlc.nsp", game_dir);
     snprintf(ini_path, sizeof(ini_path), "%s/game.ini", game_dir);
-    char *ini = read_text(VFS_SD, ini_path, 16384), list[DLC_IDS_TEXT] = "";
+    char *ini = read_text(VFS_SD, ini_path, GAME_INI_MAX), list[20] = "";
     bool has_dlc = ini && ini_get(ini, "dlc", list, sizeof(list)) && list[0];
     if (has_dlc || exists(kept, NULL)) {
         free(ini);
@@ -1127,7 +1155,7 @@ bool dlc_remove(const char *folder, const char *game_dir, char *err, size_t errn
                  "go back to.", kept);
         return false;
     }
-    char *ini = read_text(VFS_SD, ini_path, 16384);
+    char *ini = read_text(VFS_SD, ini_path, GAME_INI_MAX);
     char base_hex[200] = "";
     uint8_t base[0x50];
     bool have_header = ini && ini_get(ini, "romfs_base_header", base_hex, sizeof(base_hex)) && unhex(base_hex, base, 0x50);

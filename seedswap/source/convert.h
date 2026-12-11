@@ -3,7 +3,7 @@
 #include "model.h"
 #include "pkg.h"
 
-#define CONVERT_MAX_PROGRAMS 8
+#define CONVERT_MAX_PROGRAMS 256
 
 typedef struct {
     int index;

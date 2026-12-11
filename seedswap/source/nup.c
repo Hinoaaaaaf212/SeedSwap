@@ -20,7 +20,6 @@
 #define CODEC_ZSTD 1
 #define CODEC_LZ4B 2
 #define TABLE_MAX (512ull * 1024 * 1024)
-#define MAX_TITLES 64
 #define MAX_ENTRIES (1u << 26)
 #define DATA_START 0x200u
 #define DIR_FIXED 0x18
@@ -51,8 +50,8 @@ struct Nup {
     uint32_t ndirs;
     uint64_t nfiles, nchildren, names_size;
     const uint8_t *dirs, *files, *children, *names;
-    NupTitle titles[MAX_TITLES];
-    uint64_t blob_off[MAX_TITLES], blob_size[MAX_TITLES];
+    NupTitle *titles;
+    uint64_t *blob_off, *blob_size;
     int count, base, newest, under;
     uint32_t repaired;
     uint8_t *cache;
@@ -111,6 +110,9 @@ static bool rd(Nup *n, uint64_t off, void *buf, size_t len) {
 void nup_close(Nup *n) {
     if (!n) return;
     free(n->toc);
+    free(n->titles);
+    free(n->blob_off);
+    free(n->blob_size);
     free(n->cache);
     ZSTD_freeDCtx(n->dctx);
     free(n->zin);
@@ -174,7 +176,7 @@ Nup *nup_open(NupReadFn read, void *user, uint64_t size, char *err, size_t errn)
     n->nfiles = rd64(t + 0x10);
     uint64_t names_off = rd64(t + 0x18);
     n->names_size = rd64(t + 0x20);
-    if (memcmp(t, "TOC\x01", 4) || !ntitles || ntitles > MAX_TITLES || ntitles != rd32(h + 0x48) ||
+    if (memcmp(t, "TOC\x01", 4) || !ntitles || ntitles != rd32(h + 0x48) ||
         n->ndirs < 2 * ntitles || n->ndirs > MAX_ENTRIES || n->nfiles > MAX_ENTRIES) {
         fail(err, errn, "The .nup's file table has a layout SeedSwap does not know.");
         goto bad;
@@ -192,6 +194,13 @@ Nup *nup_open(NupReadFn read, void *user, uint64_t size, char *err, size_t errn)
         goto bad;
     }
     n->names = t + names_off;
+    n->titles = calloc(ntitles, sizeof(NupTitle));
+    n->blob_off = calloc(ntitles, sizeof(uint64_t));
+    n->blob_size = calloc(ntitles, sizeof(uint64_t));
+    if (!n->titles || !n->blob_off || !n->blob_size) {
+        fail(err, errn, "Not enough memory.");
+        goto bad;
+    }
     repair_counts(n);
     for (uint32_t i = 0; i < n->ndirs; i++) {
         const uint8_t *e = dir_at(n, i);

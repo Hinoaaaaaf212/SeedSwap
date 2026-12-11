@@ -52,10 +52,10 @@ typedef enum {
     ACT_DELETE_GAME, ACT_ADOPT, ACT_LINK
 } Action;
 
-#define DEL_MAX 104
 
 typedef struct { bool app; int i; } HostRow;
 typedef struct { int game, mod; } ModRow;
+typedef char PathText[320];
 
 #define HEAD_Y 86
 #define FOOT_Y 648
@@ -73,8 +73,9 @@ typedef struct { int game, mod; } ModRow;
 
 static struct {
     Library lib;
-    NspInfo nsps[MAX_NSPS];
-    int nsp_count;
+    NspInfo *nsps;
+    int nsp_count, nsp_cap, nsp_room;
+    const char **nsp_paths, **nsp_sibs;
     int tab, sel[TAB_COUNT], scroll[TAB_COUNT];
     DlgKind dlg;
     Action act;
@@ -117,14 +118,14 @@ static struct {
     bool hs_has_dump_icon;
     Image hs_dump_preview;
     char hs_status[300];
-    HomeInstall home_installs[HOME_MAX_INSTALLS];
-    int home_count;
-    int home_pick[MAX_NSPS], home_pick_count, home_pick_sel, home_pick_top;
-    int link[MAX_GAMES], link_rows, link_sel, link_top, link_unknown, link_game;
+    HomeInstall *home_installs;
+    int home_count, home_cap;
+    int *home_pick, home_pick_count, home_pick_sel, home_pick_top;
+    int *link, link_cap, link_rows, link_sel, link_top, link_unknown, link_game;
     uint64_t link_program;
-    bool home_pick_added[MAX_NSPS];
+    bool *home_pick_added;
     int home_action_sel;
-    int home_dlc[MAX_NSPS], home_dlc_n;
+    int *home_dlc, home_dlc_n;
     bool home_remove_prompt;
     HomeWhere home_where;
     bool home_where_ok[2];
@@ -136,8 +137,9 @@ static struct {
     bool vl_hidden;
     VfsEntry *icons;
     int icon_count, icon_sel, icon_top;
-    char del_paths[DEL_MAX][320];
-    int del_n;
+    PathText *del_paths;
+    uint64_t *del_ids;
+    int del_n, del_cap, del_ids_cap;
     bool del_dlc;
     int64_t del_bytes;
     bool del_saves_offer;
@@ -146,17 +148,18 @@ static struct {
     int del_lib_game;
     UserRow users[USERS_MAX];
     int user_count, user_sel;
-    HostRow host_rows[HOSTS_MAX + 64];
-    int host_row_count, host_sel, host_top;
-    AppEntry apps[64];
+    HostRow *host_rows;
+    int host_row_count, host_row_cap, host_sel, host_top;
+    AppEntry *apps;
     int app_count;
-    ModSet mod_sets[MAX_GAMES + KAIHEN_TITLES_MAX];
-    ModRow mod_rows[(MAX_GAMES + KAIHEN_TITLES_MAX) * MODS_MAX];
-    int mod_row_count;
+    ModSet *mod_sets;
+    int mod_set_count, mod_set_cap, mod_kbase;
+    ModRow *mod_rows;
+    int mod_row_count, mod_row_cap;
     bool mods_loaded;
-    KaihenTitle ktitles[KAIHEN_TITLES_MAX];
-    Game kgames[KAIHEN_TITLES_MAX];
-    int ktitle_count;
+    KaihenTitle *ktitles;
+    Game *kgames;
+    int ktitle_count, kgame_cap;
 } U;
 
 static int hs_rows(void) { return U.hs_icon_only ? 3 : 4; }
@@ -298,8 +301,8 @@ static int home_whole(uint64_t app) {
 }
 
 static int dlc_count(const Game *g) {
-    int n = g->dlc[0] ? 1 : 0;
-    for (const char *p = g->dlc; *p; p++) n += *p == ',';
+    int n = g->dlc && g->dlc[0] ? 1 : 0;
+    for (const char *p = g->dlc; p && *p; p++) n += *p == ',';
     return n;
 }
 
@@ -337,10 +340,12 @@ static int mods_on(const ModSet *s) {
     return n;
 }
 
-static const KaihenTitle *row_kaihen(int game) { return game >= MAX_GAMES ? &U.ktitles[game - MAX_GAMES] : NULL; }
-static const Game *row_game(int game) { return game >= MAX_GAMES ? &U.kgames[game - MAX_GAMES] : &U.lib.games[game]; }
+static const KaihenTitle *row_kaihen(int game) {
+    return game >= U.mod_kbase && game - U.mod_kbase < U.ktitle_count ? &U.ktitles[game - U.mod_kbase] : NULL;
+}
+static const Game *row_game(int game) { return row_kaihen(game) ? &U.kgames[game - U.mod_kbase] : &U.lib.games[game]; }
 static const char *row_blocker(int game) {
-    return game >= MAX_GAMES ? lib_kaihen_blocker(&U.lib, row_kaihen(game)) : lib_mods_blocker(&U.lib, game);
+    return row_kaihen(game) ? lib_kaihen_blocker(&U.lib, row_kaihen(game)) : lib_mods_blocker(&U.lib, game);
 }
 
 static void compat_text(const Game *g, char *out, size_t n, Color *c) {
@@ -370,6 +375,29 @@ static int find_game(const char *id) {
     return -1;
 }
 
+static bool nsp_room(int need) {
+    if (need <= U.nsp_room) return true;
+    int *pick = realloc(U.home_pick, (size_t)need * sizeof(int));
+    if (pick) U.home_pick = pick;
+    bool *added = realloc(U.home_pick_added, (size_t)need * sizeof(bool));
+    if (added) U.home_pick_added = added;
+    int *dlc = realloc(U.home_dlc, (size_t)need * sizeof(int));
+    if (dlc) U.home_dlc = dlc;
+    const char **paths = realloc(U.nsp_paths, (size_t)need * sizeof(char *));
+    if (paths) U.nsp_paths = paths;
+    const char **sibs = realloc(U.nsp_sibs, (size_t)need * sizeof(char *));
+    if (sibs) U.nsp_sibs = sibs;
+    if (!pick || !added || !dlc || !paths || !sibs) return false;
+    U.nsp_room = need;
+    return true;
+}
+
+static bool del_add(const char *path) {
+    if (!grow(&U.del_paths, &U.del_cap, U.del_n + 1, sizeof(*U.del_paths))) return false;
+    snprintf(U.del_paths[U.del_n++], sizeof(*U.del_paths), "%s", path);
+    return true;
+}
+
 static void reload(void) {
     char keep[24] = {0};
     if (U.lib.count) snprintf(keep, sizeof(keep), "%s", U.lib.games[U.sel[TAB_LIBRARY]].id);
@@ -377,8 +405,9 @@ static void reload(void) {
     U.mods_loaded = false;
     int i = keep[0] ? find_game(keep) : -1;
     U.sel[TAB_LIBRARY] = i >= 0 ? i : (lib_active(&U.lib) >= 0 ? lib_active(&U.lib) : 0);
-    U.nsp_count = nsp_scan(U.nsps, MAX_NSPS);
-    U.home_count = home_list(U.home_installs, HOME_MAX_INSTALLS);
+    U.nsp_count = nsp_scan(&U.nsps, &U.nsp_cap);
+    if (!nsp_room(U.nsp_count + 1)) U.nsp_count = U.nsp_room ? U.nsp_room - 1 : 0;
+    U.home_count = home_list(&U.home_installs, &U.home_cap);
     U.vl_hidden = home_updates_hidden();
     if (U.sel[TAB_HOME] >= U.home_count + 1) U.sel[TAB_HOME] = U.home_count ? U.home_count - 1 : 0;
     bool named = false;
@@ -1250,7 +1279,7 @@ static void run_action(void) {
         snprintf(name, sizeof(name), "%s", L->games[U.act_arg].name);
         begin_progress("Adding DLC");
         DlcResult res;
-        const char *siblings[MAX_NSPS];
+        const char **siblings = U.nsp_sibs;
         int nsib = 0;
         uint64_t game = 0;
         for (int i = 0; i < U.nsp_count; i++)
@@ -1262,7 +1291,7 @@ static void run_action(void) {
         U.dlc_all = false;
         bool ok;
         if (all) {
-            const char *paths[MAX_NSPS];
+            const char **paths = U.nsp_paths;
             int np = 0;
             paths[np++] = U.act_path;
             for (int i = 0; game && i < U.nsp_count; i++)
@@ -1274,15 +1303,14 @@ static void run_action(void) {
         } else
             ok = lib_dlc_add(L, U.act_arg, U.act_path, U.keys_path, siblings, nsib, progress_cb, &res, err, sizeof(err));
         bool active = L->games[U.act_arg].active;
-        static char tried[DEL_MAX][320];
-        static uint64_t tried_id[DEL_MAX];
         int ntried = 0;
-        for (int i = 0; game && i < U.nsp_count && ntried < DEL_MAX; i++)
+        U.del_n = 0;
+        for (int i = 0; game && i < U.nsp_count; i++)
             if (U.nsps[i].kind == NSP_DLC && nsp_base_id(U.nsps[i].title_id) == game &&
-                (all || !strcmp(U.nsps[i].path, U.act_path))) {
-                snprintf(tried[ntried], sizeof(tried[0]), "%s", U.nsps[i].path);
-                tried_id[ntried++] = U.nsps[i].title_id;
-            }
+                (all || !strcmp(U.nsps[i].path, U.act_path)) &&
+                grow(&U.del_ids, &U.del_ids_cap, ntried + 1, sizeof(*U.del_ids)) && del_add(U.nsps[i].path))
+                U.del_ids[ntried++] = U.nsps[i].title_id;
+        U.del_n = 0;
         char gid[24];
         snprintf(gid, sizeof(gid), "%s", L->games[U.act_arg].id);
         reload();
@@ -1302,12 +1330,12 @@ static void run_action(void) {
         U.del_bytes = 0;
         U.del_n = 0;
         U.del_dlc = true;
-        memset(U.del_paths, 0, sizeof(U.del_paths));
         for (int t = 0; gi >= 0 && t < ntried; t++) {
             int64_t sz = 0;
             bool d = false;
-            if (lib_dlc_built_in(&L->games[gi], tried_id[t]) && vfs_stat(VFS_SD, tried[t], &d, &sz) == 0 && !d) {
-                snprintf(U.del_paths[U.del_n++], sizeof(U.del_paths[0]), "%s", tried[t]);
+            if (lib_dlc_built_in(&L->games[gi], U.del_ids[t]) && vfs_stat(VFS_SD, U.del_paths[t], &d, &sz) == 0 && !d) {
+                if (t != U.del_n) memcpy(U.del_paths[U.del_n], U.del_paths[t], sizeof(*U.del_paths));
+                U.del_n++;
                 U.del_bytes += sz;
             }
         }
@@ -1429,7 +1457,7 @@ static void run_action(void) {
         snprintf(name, sizeof(name), "%s", U.home.name);
         bool had_lib = U.del_lib;
         int done = 0;
-        for (int k = 0; k < U.del_n && k < DEL_MAX; k++)
+        for (int k = 0; k < U.del_n; k++)
             if (U.del_paths[k][0] && vfs_delete(VFS_SD, U.del_paths[k]) == 0) {
                 app_log("HOME: deleted the leftover dump %s", U.del_paths[k]);
                 done++;
@@ -1460,7 +1488,7 @@ static void run_action(void) {
     case ACT_HOME_DLC: {
         char name[128];
         snprintf(name, sizeof(name), "%s", U.home.name);
-        const char *paths[MAX_NSPS], *sib[MAX_NSPS];
+        const char **paths = U.nsp_paths, **sib = U.nsp_sibs;
         int nsib = 0;
         for (int i = 0; i < U.home_dlc_n; i++) paths[i] = U.nsps[U.home_dlc[i]].path;
         for (int i = 0; i < U.nsp_count; i++)
@@ -1520,7 +1548,8 @@ static void run_action(void) {
     case ACT_MODS_APPLY: if (row_kaihen(U.act_arg)) {
         const KaihenTitle kt = *row_kaihen(U.act_arg);
         static ModSet set;
-        set = U.mod_sets[U.act_arg];
+        mods_set_free(&set);
+        mods_set_copy(&set, &U.mod_sets[U.act_arg]);
         int on = mods_on(&set);
         begin_progress(on ? "Copying mods" : "Taking the mods out");
         ModResult res;
@@ -1544,7 +1573,8 @@ static void run_action(void) {
     } else {
         int gi = U.act_arg;
         static ModSet set;
-        set = U.mod_sets[gi];
+        mods_set_free(&set);
+        mods_set_copy(&set, &U.mod_sets[gi]);
         char name[128], gid[24];
         snprintf(name, sizeof(name), "%s", L->games[gi].name);
         snprintf(gid, sizeof(gid), "%s", L->games[gi].id);
@@ -1559,6 +1589,7 @@ static void run_action(void) {
         if (!ok) {
             int now = find_game(gid);
             static ModSet after;
+            mods_set_free(&after);
             bool none = now < 0 || lib_mods_scan(L, now, &after) < 0 || !after.applied;
             message(C_BAD, on ? "Mods not built in" : "Mods not taken off", "%s\n\n%s", err,
                     none ? "No mods are built in now." : "The game's files are as they were.");
@@ -1607,18 +1638,14 @@ static void run_action(void) {
         if (res.replaced) snprintf(place, sizeof(place), ", replacing %s (save kept)", res.replaced_version);
         U.del_bytes = 0;
         U.del_dlc = false;
-        int ndel = 0;
-        memset(U.del_paths, 0, sizeof(U.del_paths));
+        U.del_n = 0;
         const char *paths[2] = {U.plan.base_path, strcmp(U.plan.update_path, U.plan.base_path) ? U.plan.update_path : ""};
         for (int k = 0; k < 2; k++) {
             int64_t sz = 0;
             bool d = false;
-            if (paths[k][0] && vfs_stat(VFS_SD, paths[k], &d, &sz) == 0) {
-                snprintf(U.del_paths[ndel++], sizeof(U.del_paths[0]), "%s", paths[k]);
-                U.del_bytes += sz;
-            }
+            if (paths[k][0] && vfs_stat(VFS_SD, paths[k], &d, &sz) == 0 && del_add(paths[k])) U.del_bytes += sz;
         }
-        U.del_n = ndel;
+        int ndel = U.del_n;
         char freed[32], head[600];
         fmt_bytes(U.del_bytes, freed, sizeof(freed));
         snprintf(head, sizeof(head), "%s %s is in the library%s (%s, took %d:%02d). %s", res.name, res.version, place,
@@ -1637,7 +1664,7 @@ static void run_action(void) {
     }
     case ACT_DELETE_DUMPS: {
         int done = 0;
-        for (int k = 0; k < U.del_n && k < DEL_MAX; k++)
+        for (int k = 0; k < U.del_n; k++)
             if (U.del_paths[k][0] && vfs_delete(VFS_SD, U.del_paths[k]) == 0) {
                 app_log("deleted the dump %s after %s", U.del_paths[k], U.del_dlc ? "adding it" : "converting it");
                 done++;
@@ -1958,7 +1985,7 @@ static void draw_library(void) {
         info_row(fx, fy, fw, "Patches", v, cc);
         fy += INFO_H;
     }
-    if (g->dlc[0]) {
+    if (g->dlc && g->dlc[0]) {
         if (dlc_count(g) > 3) snprintf(v, sizeof(v), "%d add-ons built in", dlc_count(g));
         else snprintf(v, sizeof(v), "%s built in", g->dlc_names[0] ? g->dlc_names : g->dlc);
         info_row(fx, fy, fw, "DLC", v, C_GOOD);
@@ -2069,9 +2096,12 @@ static void library_delete(void) {
 static void open_hosts(void) {
     Library *L = &U.lib;
     U.host_row_count = 0;
-    for (int i = 0; i < L->hs.count; i++) U.host_rows[U.host_row_count++] = (HostRow){false, i};
-    U.app_count = lib_host_candidates(L, U.apps, 64);
-    for (int i = 0; i < U.app_count; i++) U.host_rows[U.host_row_count++] = (HostRow){true, i};
+    free(U.apps);
+    U.app_count = lib_host_candidates(L, &U.apps);
+    if (grow(&U.host_rows, &U.host_row_cap, L->hs.count + (U.app_count > 0 ? U.app_count : 0), sizeof(HostRow))) {
+        for (int i = 0; i < L->hs.count; i++) U.host_rows[U.host_row_count++] = (HostRow){false, i};
+        for (int i = 0; i < U.app_count; i++) U.host_rows[U.host_row_count++] = (HostRow){true, i};
+    }
     U.host_sel = L->host_chosen ? L->host : 0;
     U.host_top = U.host_sel >= HOST_ROWS ? U.host_sel - HOST_ROWS + 1 : 0;
     U.dlg = DLG_HOSTS;
@@ -2128,6 +2158,7 @@ static void link_offer(int i) {
     U.link_unknown = i;
     U.link_program = lib_unknown_program(L, i);
     U.link_rows = 1;
+    if (!grow(&U.link, &U.link_cap, L->count + 1, sizeof(int))) return;
     for (int pass = 0; pass < 2; pass++)
         for (int k = 0; k < L->count; k++) {
             const Game *x = &L->games[k];
@@ -2484,7 +2515,7 @@ static void convert_confirm(int k) {
             snprintf(lib, sizeof(lib), "\n\nYou already have %s. It will be rebuilt.", have);
         else snprintf(lib, sizeof(lib), "\n\nThis replaces your %s. Your save is kept.", have);
         if (g->active) snprintf(lib + strlen(lib), sizeof(lib) - strlen(lib), " It's backed up first.");
-        if (g->dlc[0]) snprintf(lib + strlen(lib), sizeof(lib) - strlen(lib), " Its DLC is added again.");
+        if (g->dlc && g->dlc[0]) snprintf(lib + strlen(lib), sizeof(lib) - strlen(lib), " Its DLC is added again.");
     }
     U.allow_older = older;
     U.act = ACT_CONVERT;
@@ -2866,7 +2897,7 @@ static void home_add_open(void) {
     for (int i = 0; i < U.nsp_count; i++) unread += !U.nsps[i].inspected;
     if (unread > 4) begin_progress("Reading the dumps");
     for (int pass = 0; pass < 2; pass++)
-        for (int i = 0; i < U.nsp_count && U.home_pick_count < MAX_NSPS; i++) {
+        for (int i = 0; i < U.nsp_count && U.home_pick_count < U.nsp_room; i++) {
             NspInfo *n = &U.nsps[i];
             if (!n->inspected) {
                 if (unread > 4) progress_cb((float)i / (float)U.nsp_count, n->file);
@@ -2938,7 +2969,7 @@ static void home_dlc_offer(void) {
         snprintf(U.dlg_body, sizeof(U.dlg_body), "Adds %s to its library copy, which it runs from. You can remove it "
                  "again in the Convert tab.", U.home_dlc_n == 1 ? U.nsps[U.home_dlc[0]].name : "its DLC on the SD card");
     } else {
-        const char *paths[MAX_NSPS];
+        const char **paths = U.nsp_paths;
         for (int i = 0; i < U.home_dlc_n; i++) paths[i] = U.nsps[U.home_dlc[i]].path;
         HomeDlcInfo in;
         begin_progress("Reading the DLC");
@@ -2977,8 +3008,7 @@ static void home_clean_open(void) {
     U.del_dlc = false;
     U.del_lib = false;
     U.del_lib_game = -1;
-    memset(U.del_paths, 0, sizeof(U.del_paths));
-    for (int i = 0; i < U.nsp_count && U.del_n < DEL_MAX; i++) {
+    for (int i = 0; i < U.nsp_count; i++) {
         NspInfo *n = &U.nsps[i];
         if (!n->inspected) nsp_inspect(n);
         if (!n->ok) continue;
@@ -2997,8 +3027,7 @@ static void home_clean_open(void) {
         if (!take) continue;
         bool d = false;
         int64_t sz = 0;
-        if (vfs_stat(VFS_SD, n->path, &d, &sz) != 0 || d) continue;
-        snprintf(U.del_paths[U.del_n++], sizeof(U.del_paths[0]), "%s", n->path);
+        if (vfs_stat(VFS_SD, n->path, &d, &sz) != 0 || d || !del_add(n->path)) continue;
         dumps_bytes += sz;
     }
     bool lib_blocked = !code_only && gi >= 0 && lib_delete_blocker(&U.lib, gi) != NULL;
@@ -3301,27 +3330,42 @@ static void draw_saves(void) {
     scrollbar(area, U.scroll[TAB_SAVES], L->backup_count, per);
 }
 
+static void mod_row(int game, int mod) {
+    if (grow(&U.mod_rows, &U.mod_row_cap, U.mod_row_count + 1, sizeof(ModRow))) U.mod_rows[U.mod_row_count++] = (ModRow){game, mod};
+}
+
 static void load_mods(void) {
     Library *L = &U.lib;
     U.mod_row_count = 0;
+    for (int i = 0; i < U.mod_set_count; i++) mods_set_free(&U.mod_sets[i]);
+    U.mod_set_count = 0;
+    free(U.ktitles);
+    U.ktitle_count = lib_kaihen_titles(L, &U.ktitles);
+    if (!grow(&U.kgames, &U.kgame_cap, U.ktitle_count, sizeof(Game))) U.ktitle_count = 0;
+    U.mod_kbase = L->count;
+    if (!grow(&U.mod_sets, &U.mod_set_cap, L->count + U.ktitle_count, sizeof(ModSet))) {
+        U.ktitle_count = 0;
+        U.mods_loaded = true;
+        return;
+    }
+    U.mod_set_count = L->count + U.ktitle_count;
     for (int i = 0; i < L->count; i++) {
         ModSet *s = &U.mod_sets[i];
         if (lib_mods_scan(L, i, s) < 0) continue;
-        for (int k = 0; k < s->count; k++) U.mod_rows[U.mod_row_count++] = (ModRow){i, k};
-        if (!s->count && (s->applied || s->partial)) U.mod_rows[U.mod_row_count++] = (ModRow){i, -1};
+        for (int k = 0; k < s->count; k++) mod_row(i, k);
+        if (!s->count && (s->applied || s->partial)) mod_row(i, -1);
     }
-    U.ktitle_count = lib_kaihen_titles(L, U.ktitles, KAIHEN_TITLES_MAX);
     for (int i = 0; i < U.ktitle_count; i++) {
         const KaihenTitle *t = &U.ktitles[i];
-        ModSet *s = &U.mod_sets[MAX_GAMES + i];
+        ModSet *s = &U.mod_sets[U.mod_kbase + i];
         Game *g = &U.kgames[i];
         memset(g, 0, sizeof(*g));
         snprintf(g->id, sizeof(g->id), "%016llx", (unsigned long long)t->id);
         snprintf(g->name, sizeof(g->name), "%s", t->name);
         g->title_id = t->id;
         mods_scan(t->id, t->rec, s);
-        for (int k = 0; k < s->count; k++) U.mod_rows[U.mod_row_count++] = (ModRow){MAX_GAMES + i, k};
-        if (!s->count && s->applied) U.mod_rows[U.mod_row_count++] = (ModRow){MAX_GAMES + i, -1};
+        for (int k = 0; k < s->count; k++) mod_row(U.mod_kbase + i, k);
+        if (!s->count && s->applied) mod_row(U.mod_kbase + i, -1);
     }
     U.mods_loaded = true;
 }
