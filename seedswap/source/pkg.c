@@ -687,6 +687,27 @@ const uint8_t *pkg_romfs_file(const uint8_t *img, size_t size, const char *name,
     return pkg_romfs_file_in(img, size, NULL, name, len);
 }
 
+bool pkg_text_ok(const char *in, size_t len) {
+    const uint8_t *s = (const uint8_t *)in;
+    size_t n = strnlen(in, len);
+    for (size_t i = 0; i < n;) {
+        const uint8_t c = s[i];
+        if (c < 0x80) {
+            if ((c < 0x20 && c != '\t' && c != '\n' && c != '\r') || c == 0x7f) return false;
+            i++;
+            continue;
+        }
+        const size_t more = c >= 0xc2 && c <= 0xdf ? 1 : c >= 0xe0 && c <= 0xef ? 2 : c >= 0xf0 && c <= 0xf4 ? 3 : 0;
+        if (!more) return false;
+        for (size_t k = 1; k <= more; k++) {
+            if (i + k == n) return true;
+            if ((s[i + k] & 0xc0) != 0x80) return false;
+        }
+        i += 1 + more;
+    }
+    return true;
+}
+
 void pkg_copy_text(char *out, size_t outn, const char *in, size_t len) {
     if (!outn) return;
     if (!len) {

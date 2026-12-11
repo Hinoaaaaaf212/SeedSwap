@@ -377,6 +377,8 @@ static const uint8_t *field(const uint8_t *b, uint64_t size, uint16_t type, uint
 }
 
 void nup_field_text(NupField field, char *out, size_t outn) {
+    // Some packages carry other data under a text field's number (a 32-byte hash as the publisher, for one).
+    if (field.data && !pkg_text_ok((const char *)field.data, field.size)) field.size = 0;
     pkg_copy_text(out, outn, (const char *)field.data, field.size);
 }
 
