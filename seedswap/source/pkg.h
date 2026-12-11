@@ -115,6 +115,9 @@ typedef struct { char name[0x200], publisher[0x100]; } PkgNacpTitle;
 typedef struct { const char *icon, *tag, *alias; } PkgNacpLanguage;
 extern const PkgNacpLanguage pkg_nacp_languages[NACP_LANGUAGE_COUNT];
 void pkg_copy_text(char *out, size_t outn, const char *in, size_t len);
+// Whether the bytes up to the first NUL (at most len) are UTF-8 text: no control characters but tab and line
+// breaks, no malformed sequences. A sequence cut short at the end passes: a copy into a short buffer does that.
+bool pkg_text_ok(const char *in, size_t len);
 const PkgNacpTitle *pkg_nacp_titles(const uint8_t *nacp, size_t len, PkgNacpTitle **unpacked, int *count);
 int pkg_nacp_names(const uint8_t *nacp, size_t len, char *name, size_t namen, char *publisher, size_t pubn);
 bool pkg_name_made_up(const uint8_t *nacp);
