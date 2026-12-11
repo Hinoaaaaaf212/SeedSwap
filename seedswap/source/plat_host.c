@@ -640,11 +640,13 @@ int plat_error_reports(ErrorReport *out, int max) {
     return n;
 }
 
-int apps_list(AppEntry *out, int max) {
+int apps_list(AppEntry **list) {
     const char *a = getenv("SEEDSWAP_APPS");
+    *list = NULL;
     if (!a) return -1;
-    int n = 0;
-    for (const char *p = a; *p && n < max;) {
+    int n = 0, cap = 0;
+    for (const char *p = a; *p && grow(list, &cap, n + 1, sizeof(AppEntry));) {
+        AppEntry *out = *list;
         size_t k = strcspn(p, ",");
         char id[17] = "";
         const char *eq = memchr(p, '=', k);
@@ -889,7 +891,7 @@ int home_record_list(uint64_t app, uint8_t (*out)[24], int max, int *n) {
         while (f && fgets(line, sizeof(line), f)) {
             size_t l = strcspn(line, "\r\n");
             if (l != 32 && l != 48) continue;
-            if (*n >= max) { fclose(f); snprintf(g_home_err, sizeof(g_home_err), "too many parts"); return -1; }
+            if (*n >= max) { fclose(f); return 0; }
             uint8_t *r = out[*n];
             memset(r, 0, 24);
             bool ok = true;

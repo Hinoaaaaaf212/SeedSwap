@@ -123,18 +123,19 @@ static bool parse_id(const char *s, size_t len, uint64_t *id) {
     return true;
 }
 
-int klfs_hosts_read(uint64_t *ids, int max) {
-    char *ini = read_text(VFS_SD, KLFS_HOSTS_INI, 8192);
-    int n = 0;
+int klfs_hosts_read(uint64_t **ids) {
+    char *ini = read_text(VFS_SD, KLFS_HOSTS_INI, 1 << 20);
+    int n = 0, cap = 0;
+    *ids = NULL;
     for (const char *p = ini; p && *p;) {
         const char *eol = strchr(p, '\n');
         size_t len = eol ? (size_t)(eol - p) : strlen(p);
         if (len && p[len - 1] == '\r') len--;
         uint64_t id;
-        if (len > 5 && !strncmp(p, "host=", 5) && parse_id(p + 5, len - 5, &id) && klfs_covers(id) && n < max) {
+        if (len > 5 && !strncmp(p, "host=", 5) && parse_id(p + 5, len - 5, &id) && klfs_covers(id)) {
             bool have = false;
-            for (int i = 0; i < n; i++) have |= ids[i] == id;
-            if (!have) ids[n++] = id;
+            for (int i = 0; i < n; i++) have |= (*ids)[i] == id;
+            if (!have && grow(ids, &cap, n + 1, sizeof(**ids))) (*ids)[n++] = id;
         }
         p = eol ? eol + 1 : NULL;
     }
@@ -142,28 +143,39 @@ int klfs_hosts_read(uint64_t *ids, int max) {
     return n;
 }
 
+static bool hosts_write(const uint64_t *ids, int n) {
+    if (!n) return vfs_delete(VFS_SD, KLFS_HOSTS_INI) == 0;
+    char *text = malloc((size_t)n * 24 + 1);
+    if (!text) return false;
+    size_t k = 0;
+    for (int i = 0; i < n; i++) k += (size_t)snprintf(text + k, 25, "host=%016llx\n", (unsigned long long)ids[i]);
+    bool ok = write_text(VFS_SD, KLFS_HOSTS_INI, text);
+    free(text);
+    return ok;
+}
+
 bool klfs_hosts_add(uint64_t id) {
-    uint64_t ids[32];
-    int n = klfs_hosts_read(ids, 32);
-    for (int i = 0; i < n; i++)
-        if (ids[i] == id) return true;
-    if (n >= 32 || !klfs_covers(id)) return false;
-    char text[32 * 24 + 8] = "";
-    for (int i = 0; i < n; i++)
-        snprintf(text + strlen(text), sizeof(text) - strlen(text), "host=%016llx\n", (unsigned long long)ids[i]);
-    snprintf(text + strlen(text), sizeof(text) - strlen(text), "host=%016llx\n", (unsigned long long)id);
-    return write_text(VFS_SD, KLFS_HOSTS_INI, text);
+    uint64_t *ids = NULL;
+    int n = klfs_hosts_read(&ids), cap = n;
+    bool have = false, ok = false;
+    for (int i = 0; i < n; i++) have |= ids[i] == id;
+    if (have) ok = true;
+    else if (klfs_covers(id) && grow(&ids, &cap, n + 1, sizeof(*ids))) {
+        ids[n++] = id;
+        ok = hosts_write(ids, n);
+    }
+    free(ids);
+    return ok;
 }
 
 bool klfs_hosts_remove(uint64_t id) {
-    uint64_t ids[32];
-    int n = klfs_hosts_read(ids, 32), kept = 0;
-    char text[32 * 24 + 8] = "";
+    uint64_t *ids = NULL;
+    int n = klfs_hosts_read(&ids), kept = 0;
     for (int i = 0; i < n; i++)
-        if (ids[i] != id && ++kept)
-            snprintf(text + strlen(text), sizeof(text) - strlen(text), "host=%016llx\n", (unsigned long long)ids[i]);
-    if (kept == n) return true;
-    return kept ? write_text(VFS_SD, KLFS_HOSTS_INI, text) : vfs_delete(VFS_SD, KLFS_HOSTS_INI) == 0;
+        if (ids[i] != id) ids[kept++] = ids[i];
+    bool ok = kept == n || hosts_write(ids, kept);
+    free(ids);
+    return ok;
 }
 
 bool klfs_park_own(const char *dir, bool park, char *err, size_t errn) {

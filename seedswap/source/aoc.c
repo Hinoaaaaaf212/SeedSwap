@@ -411,7 +411,7 @@ bool aoc_locate(const NsoImage *sdk, const NsoImage *main, AocSites *out, char *
 }
 
 enum { L_DONE, L_TABLE, L_NEXT, L_OUT, L_BAD, L_TEMPLATE, L_DIGIT, L_COUNT };
-enum { F_B, F_BL, F_CBZ, F_CBNZ, F_TBNZ31, F_BEQ, F_BNE, F_BHI, F_BGE, F_BLT, F_ADR };
+enum { F_B, F_BL, F_CBZ, F_CBNZ, F_TBNZ31, F_BEQ, F_BNE, F_BHI, F_BGE, F_BLT, F_ADR, F_BLO };
 
 typedef struct {
     uint32_t base;
@@ -463,6 +463,9 @@ static void strb_post(Asm *a, int t, int n, int imm) { emit(a, 0x38000400u | (ui
 static void ldr_w_index(Asm *a, int t, int n, int m) { emit(a, 0xB8605800u | (uint32_t)m << 16 | (uint32_t)n << 5 | (uint32_t)t); }
 static void str_w_index(Asm *a, int t, int n, int m) { emit(a, 0xB8205800u | (uint32_t)m << 16 | (uint32_t)n << 5 | (uint32_t)t); }
 static void ldrh_w_index(Asm *a, int t, int n, int m) { emit(a, 0x78605800u | (uint32_t)m << 16 | (uint32_t)n << 5 | (uint32_t)t); }
+static void ldrh_w_imm(Asm *a, int t, int n, int imm) { emit(a, 0x79400000u | (uint32_t)(imm / 2) << 10 | (uint32_t)n << 5 | (uint32_t)t); }
+static void add_w_reg(Asm *a, int d, int n, int m) { emit(a, 0x0B000000u | (uint32_t)m << 16 | (uint32_t)n << 5 | (uint32_t)d); }
+static void sub_w_reg(Asm *a, int d, int n, int m) { emit(a, 0x4B000000u | (uint32_t)m << 16 | (uint32_t)n << 5 | (uint32_t)d); }
 static void adrp_to(Asm *a, int d, uint32_t target) {
     uint32_t at = a->base + 4 * (uint32_t)a->n;
     int64_t pages = ((int64_t)(target & ~0xFFFu) - (int64_t)(at & ~0xFFFu)) / 4096;
@@ -471,7 +474,7 @@ static void adrp_to(Asm *a, int d, uint32_t target) {
 
 static bool finish(Asm *a) {
     if (a->overflow) return false;
-    static const uint32_t COND[] = {[F_BEQ] = 0, [F_BNE] = 1, [F_BHI] = 8, [F_BGE] = 10, [F_BLT] = 11};
+    static const uint32_t COND[] = {[F_BEQ] = 0, [F_BNE] = 1, [F_BHI] = 8, [F_BGE] = 10, [F_BLT] = 11, [F_BLO] = 3};
     for (int i = 0; i < a->nfix; i++) {
         int64_t at = a->base + 4 * a->fix[i].at;
         int64_t dest = a->fix[i].label >= 0 ? a->label[a->fix[i].label] : a->fix[i].target;
@@ -524,7 +527,7 @@ static void path_onto_stack(Asm *a, int slot, int digits_at) {
 }
 
 typedef struct {
-    uint8_t blob[AOC_TARGETS][1024];
+    uint8_t blob[AOC_TARGETS][16384];
     size_t size[AOC_TARGETS];
 } Bodies;
 
@@ -533,9 +536,77 @@ static bool put(Bodies *b, int k, Asm *a, const void *data, size_t data_size) {
     size_t code = 4 * (size_t)a->n;
     if (code + data_size > sizeof(b->blob[k])) return false;
     for (int i = 0; i < a->n; i++) wr32(b->blob[k] + 4 * i, a->words[i]);
-    memcpy(b->blob[k] + code, data, data_size);
+    if (data_size) memcpy(b->blob[k] + code, data, data_size);
     b->size[k] = code + data_size;
     return true;
+}
+
+static void list_body(Asm *a, uint32_t base, bool ranges, int n, int64_t where) {
+    asm_init(a, base);
+    mov_x(a, 12, 0);
+    movz_w(a, 0, 0, 0);
+    if (!ranges) branch_to(a, F_TBNZ31, L_DONE, 0, 1);
+    if (where < 0) {
+        branch_to(a, F_ADR, L_TABLE, 0, 9);
+    } else {
+        adrp_to(a, 9, (uint32_t)where);
+        add_x(a, 9, 9, (int)(where & 0xFFF));
+    }
+    if (ranges) {
+        movz_w(a, 10, (uint32_t)n, 0);
+        label(a, L_NEXT);
+        branch_to(a, F_CBZ, L_DONE, 0, 10);
+        ldrh_w_imm(a, 13, 9, 0);
+        ldrh_w_imm(a, 14, 9, 2);
+        cmp_w(a, 1, 14);
+        branch_to(a, F_BLO, L_OUT, 0, 0);
+        sub_w_reg(a, 1, 1, 14);
+        add_x(a, 9, 9, 4);
+        subs_w(a, 10, 10, 1);
+        branch_to(a, F_B, L_NEXT, 0, 0);
+        label(a, L_OUT);
+        cmp_w(a, 0, 2);
+        branch_to(a, F_BGE, L_DONE, 0, 0);
+        add_w_reg(a, 11, 13, 1);
+        str_w_index(a, 11, 12, 0);
+        add_w(a, 0, 0, 1);
+        add_w(a, 1, 1, 1);
+        branch_to(a, F_B, L_NEXT, 0, 0);
+    } else {
+        label(a, L_NEXT);
+        cmp_w_imm(a, 1, n);
+        branch_to(a, F_BGE, L_DONE, 0, 0);
+        cmp_w(a, 0, 2);
+        branch_to(a, F_BGE, L_DONE, 0, 0);
+        if (where < 0) ldr_w_index(a, 11, 9, 1);
+        else ldrh_w_index(a, 11, 9, 1);
+        str_w_index(a, 11, 12, 0);
+        add_w(a, 1, 1, 1);
+        add_w(a, 0, 0, 1);
+        branch_to(a, F_B, L_NEXT, 0, 0);
+    }
+    label(a, L_DONE);
+    emit(a, RET);
+    label(a, L_TABLE);
+}
+
+static bool try_list(Bodies *b, const AocSites *s, bool ranges, int n, const void *data, size_t data_size, bool in_list) {
+    Asm a;
+    if (in_list) {
+        list_body(&a, s->target[AOC_LIST], ranges, n, -1);
+        return put(b, AOC_LIST, &a, data, data_size) && b->size[AOC_LIST] <= s->room[AOC_LIST];
+    }
+    for (int pass = 0; pass < 2; pass++) {
+        int host = pass ? AOC_QUERY : AOC_MOUNT;
+        size_t at = b->size[host];
+        if (at + data_size > s->room[host] || at + data_size > sizeof(b->blob[host])) continue;
+        list_body(&a, s->target[AOC_LIST], ranges, n, s->target[host] + (uint32_t)at);
+        if (!put(b, AOC_LIST, &a, NULL, 0) || b->size[AOC_LIST] > s->room[AOC_LIST]) return false;
+        memcpy(b->blob[host] + at, data, data_size);
+        b->size[host] = (at + data_size + 3) & ~(size_t)3;
+        return true;
+    }
+    return false;
 }
 
 static bool build_bodies(const AocSites *s, const int *indices, int count, Bodies *b, char *err, size_t errn) {
@@ -546,8 +617,6 @@ static bool build_bodies(const AocSites *s, const int *indices, int count, Bodie
         return false;
     }
     int digits_at = (int)(strstr(template, "/0000.") - template) + 1;
-    int32_t table[AOC_MAX_ADD_ONS];
-    for (int i = 0; i < count; i++) table[i] = indices[i];
     Asm a;
     bool ok = true;
 
@@ -555,26 +624,6 @@ static bool build_bodies(const AocSites *s, const int *indices, int count, Bodie
     movz_w(&a, 0, (uint32_t)count, 0);
     emit(&a, RET);
     ok = ok && put(b, AOC_COUNT, &a, NULL, 0);
-
-    asm_init(&a, s->target[AOC_LIST]);
-    mov_x(&a, 12, 0);
-    movz_w(&a, 0, 0, 0);
-    branch_to(&a, F_TBNZ31, L_DONE, 0, 1);
-    branch_to(&a, F_ADR, L_TABLE, 0, 9);
-    label(&a, L_NEXT);
-    cmp_w_imm(&a, 1, count);
-    branch_to(&a, F_BGE, L_DONE, 0, 0);
-    cmp_w(&a, 0, 2);
-    branch_to(&a, F_BGE, L_DONE, 0, 0);
-    ldr_w_index(&a, 11, 9, 1);
-    str_w_index(&a, 11, 12, 0);
-    add_w(&a, 1, 1, 1);
-    add_w(&a, 0, 0, 1);
-    branch_to(&a, F_B, L_NEXT, 0, 0);
-    label(&a, L_DONE);
-    emit(&a, RET);
-    label(&a, L_TABLE);
-    ok = ok && put(b, AOC_LIST, &a, table, 4 * (size_t)count);
 
     asm_init(&a, s->target[AOC_QUERY]);
     stp_pre(&a, FP, LR, -0x60);
@@ -645,49 +694,63 @@ static bool build_bodies(const AocSites *s, const int *indices, int count, Bodie
     label(&a, L_TEMPLATE);
     ok = ok && put(b, AOC_MOUNT, &a, template, PATH_ROOM);
 
-    if (ok && b->size[AOC_LIST] > s->room[AOC_LIST]) {
-        int host = b->size[AOC_MOUNT] + 2 * (size_t)count <= s->room[AOC_MOUNT] ? AOC_MOUNT : AOC_QUERY;
-        if (b->size[host] + 2 * (size_t)count > s->room[host] || b->size[host] + 2 * (size_t)count > sizeof(b->blob[host])) {
-            snprintf(err, errn, "%d add-on contents are more than this game's sdk has room for.", count);
-            return false;
-        }
-        uint32_t where = s->target[host] + (uint32_t)b->size[host];
-        for (int i = 0; i < count; i++) {
-            b->blob[host][b->size[host]++] = (uint8_t)indices[i];
-            b->blob[host][b->size[host]++] = (uint8_t)(indices[i] >> 8);
-        }
-        b->size[host] = (b->size[host] + 3) & ~(size_t)3;
-        asm_init(&a, s->target[AOC_LIST]);
-        mov_x(&a, 12, 0);
-        movz_w(&a, 0, 0, 0);
-        branch_to(&a, F_TBNZ31, L_DONE, 0, 1);
-        adrp_to(&a, 9, where);
-        add_x(&a, 9, 9, (int)(where & 0xFFF));
-        label(&a, L_NEXT);
-        cmp_w_imm(&a, 1, count);
-        branch_to(&a, F_BGE, L_DONE, 0, 0);
-        cmp_w(&a, 0, 2);
-        branch_to(&a, F_BGE, L_DONE, 0, 0);
-        ldrh_w_index(&a, 11, 9, 1);
-        str_w_index(&a, 11, 12, 0);
-        add_w(&a, 1, 1, 1);
-        add_w(&a, 0, 0, 1);
-        branch_to(&a, F_B, L_NEXT, 0, 0);
-        label(&a, L_DONE);
-        emit(&a, RET);
-        ok = put(b, AOC_LIST, &a, NULL, 0);
+    if (!ok) {
+        snprintf(err, errn, "The new sdk code could not be assembled.");
+        return false;
     }
-
-    if (!ok) snprintf(err, errn, "The new sdk code could not be assembled.");
+    int32_t *table = malloc(4 * ((size_t)count + 1));
+    uint16_t *halves = malloc(4 * ((size_t)count + 1));
+    if (!table || !halves) {
+        free(table);
+        free(halves);
+        snprintf(err, errn, "Not enough memory.");
+        return false;
+    }
+    int nranges = 0;
+    for (int i = 0; i < count; i++) {
+        table[i] = indices[i];
+        if (nranges && halves[2 * nranges - 2] + halves[2 * nranges - 1] == indices[i]) {
+            halves[2 * nranges - 1]++;
+        } else {
+            halves[2 * nranges] = (uint16_t)indices[i];
+            halves[2 * nranges + 1] = 1;
+            nranges++;
+        }
+    }
+    bool small = count < 4096;
+    ok = (small && try_list(b, s, false, count, table, 4 * (size_t)count, true));
+    if (!ok && small) {
+        for (int i = 0; i < count; i++) halves[i] = (uint16_t)indices[i];
+        ok = try_list(b, s, false, count, halves, 2 * (size_t)count, false);
+        nranges = 0;
+        for (int i = 0; !ok && i < count; i++) {
+            if (nranges && halves[2 * nranges - 2] + halves[2 * nranges - 1] == indices[i]) {
+                halves[2 * nranges - 1]++;
+            } else {
+                halves[2 * nranges] = (uint16_t)indices[i];
+                halves[2 * nranges + 1] = 1;
+                nranges++;
+            }
+        }
+    }
+    ok = ok || try_list(b, s, true, nranges, halves, 4 * (size_t)nranges, true) ||
+         try_list(b, s, true, nranges, halves, 4 * (size_t)nranges, false);
+    free(table);
+    free(halves);
+    if (!ok) snprintf(err, errn, "%d add-on contents are more than this game's sdk has room for.", count);
     return ok;
 }
 
 static int cmp_int(const void *x, const void *y) { return *(const int *)x - *(const int *)y; }
 
 int aoc_apply(NsoImage *sdk, const AocSites *s, const int *indices_in, int count, char *err, size_t errn) {
-    int indices[AOC_MAX_ADD_ONS];
-    if (count < 0 || count > AOC_MAX_ADD_ONS) {
-        snprintf(err, errn, "At most %d add-on contents can be built in.", AOC_MAX_ADD_ONS);
+    if (count < 0 || count > AOC_MAX_INDEX + 1) {
+        snprintf(err, errn, "At most %d add-on contents can be built in.", AOC_MAX_INDEX + 1);
+        return -1;
+    }
+    int *indices = malloc(sizeof(int) * ((size_t)count + 1));
+    if (!indices) {
+        snprintf(err, errn, "Not enough memory.");
         return -1;
     }
     if (count > 0) {
@@ -697,13 +760,16 @@ int aoc_apply(NsoImage *sdk, const AocSites *s, const int *indices_in, int count
     for (int i = 0; i < count; i++)
         if (indices[i] < 0 || indices[i] > AOC_MAX_INDEX || (i && indices[i] == indices[i - 1])) {
             snprintf(err, errn, "Add-on content numbers must be different numbers from 0 to %d.", AOC_MAX_INDEX);
+            free(indices);
             return -1;
         }
     Bodies *b = malloc(sizeof(Bodies));
     if (!b || !build_bodies(s, indices, count, b, err, errn)) {
         free(b);
+        free(indices);
         return -1;
     }
+    free(indices);
     int changed = 0;
     for (int k = 0; k < AOC_TARGETS; k++) {
         if (b->size[k] > s->room[k]) {
@@ -800,7 +866,7 @@ static bool run(Sim *m, const uint8_t *code, uint64_t code_size, int key, uint64
     a64_init(&cpu);
     cpu.svc = svc;
     cpu.user = m;
-    cpu.max_steps = 20000;
+    cpu.max_steps = 20000 + 32 * (uint64_t)m->count;
     m->ncalls = 0;
     memset(stack, 0, REGION);
     if (a64_map(&cpu, BASE, code_size, (uint8_t *)code, 0, 0, 0) < 0 || a64_map(&cpu, STACK, REGION, stack, 1, 0, 0) < 0 ||
@@ -824,8 +890,9 @@ static bool run(Sim *m, const uint8_t *code, uint64_t code_size, int key, uint64
 }
 
 bool aoc_check(const NsoImage *sdk, const AocSites *s, const int *indices_in, int count, char *err, size_t errn) {
-    int indices[AOC_MAX_ADD_ONS];
-    if (count < 0 || count > AOC_MAX_ADD_ONS) return false;
+    if (count < 0 || count > AOC_MAX_INDEX + 1) return false;
+    int *indices = malloc(sizeof(int) * ((size_t)count + 1));
+    if (!indices) return false;
     if (count > 0) {
         memcpy(indices, indices_in, sizeof(int) * (size_t)count);
         qsort(indices, (size_t)count, sizeof(int), cmp_int);
@@ -852,7 +919,8 @@ bool aoc_check(const NsoImage *sdk, const AocSites *s, const int *indices_in, in
     memset(heap, 0, REGION);
     if (!run(&m, code, code_size, AOC_COUNT, 0, 0, 0, 0, &r, stack, stop) || r != (uint32_t)count)
         FAIL("CountAddOnContent does not return %d.", count);
-    static const int TRIES[][2] = {{0, 16}, {0, 1}, {1, 16}, {-1, 16}, {0, 0}, {0, 2000}, {AOC_MAX_ADD_ONS, 16}};
+    const int TRIES[][2] = {{0, 16}, {0, 1}, {1, 16}, {-1, 16}, {0, 0}, {0, 2000}, {100, 16}, {count / 2, 16},
+                            {count - 1, 16}, {0, AOC_MAX_INDEX + 1}};
     for (size_t t = 0; t < sizeof(TRIES) / sizeof(*TRIES); t++) {
         int off = TRIES[t][0], want = TRIES[t][1];
         memset(heap, 0, REGION);
@@ -908,6 +976,7 @@ bool aoc_check(const NsoImage *sdk, const AocSites *s, const int *indices_in, in
         FAIL("A failed mount does not close the file again.");
 #undef FAIL
 out:
+    free(indices);
     free(code);
     free(stack);
     free(heap);
@@ -1026,8 +1095,18 @@ bool romfs_plan(RomfsReadFn read, void *user, const uint8_t header[0x50], uint64
                 const RomfsNewFile *files, int count, RomfsPlan *out, char *err, size_t errn) {
     memset(out, 0, sizeof(*out));
     Tables t;
-    if (count < 1 || count > AOC_MAX_ADD_ONS || !tables_read(read, user, header, &t)) {
+    if (count < 1 || !tables_read(read, user, header, &t)) {
         snprintf(err, errn, "The game's romfs.bin does not have readable RomFS tables.");
+        return false;
+    }
+    uint32_t *records = malloc(sizeof(uint32_t) * (size_t)count);
+    out->file_offset = calloc((size_t)count, sizeof(uint64_t));
+    if (!records || !out->file_offset) {
+        free(records);
+        free(out->file_offset);
+        out->file_offset = NULL;
+        tables_free(&t);
+        snprintf(err, errn, "Not enough memory for the new RomFS tables.");
         return false;
     }
     bool ok = false;
@@ -1066,7 +1145,6 @@ bool romfs_plan(RomfsReadFn read, void *user, const uint8_t header[0x50], uint64
         uint64_t files_end = align_up(append_at + tail, 16) - append_at;
         uint32_t new_dir = (uint32_t)t.h[4];
         uint64_t dir_meta = t.h[4] + align_up(DIR_FIXED + name_len, 4), file_meta = t.h[8];
-        uint32_t records[AOC_MAX_ADD_ONS];
         for (int i = 0; i < count; i++) {
             records[i] = (uint32_t)file_meta;
             file_meta += align_up(FILE_FIXED + strlen(files[i].name), 4);
@@ -1126,10 +1204,17 @@ bool romfs_plan(RomfsReadFn read, void *user, const uint8_t header[0x50], uint64
     }
 done:
     tables_free(&t);
+    free(records);
+    if (!ok) {
+        free(out->file_offset);
+        out->file_offset = NULL;
+    }
     return ok;
 }
 
 void romfs_plan_free(RomfsPlan *p) {
     free(p->tail);
     p->tail = NULL;
+    free(p->file_offset);
+    p->file_offset = NULL;
 }
