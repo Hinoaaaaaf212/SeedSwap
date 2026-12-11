@@ -75,7 +75,5 @@ yourself, see `seedswap/README.md`.
 | Who | Project |
 |---|---|
 | ouncebrew | kaiHEN, libounce, ounce-devkit |
-| rushinz | seedsow-semi-untethered |
-| kurumuz | ns2jb |
 | Atmosphère-NX | Zstandard with ZBIC |
 | Olmectron | nx2-flow's service stand-in (`seedswap/standin/`) |

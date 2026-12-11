@@ -3,7 +3,7 @@ $(error "Please set DEVKITPRO in your environment")
 endif
 
 TARGET := seedswap
-VERSION := 1.7.0
+VERSION := 1.8.0
 ADD_TO_HOME := 1
 BUILD := build
 PREFIX := $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-
