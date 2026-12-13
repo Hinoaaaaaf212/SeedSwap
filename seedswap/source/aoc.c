@@ -62,7 +62,7 @@ static bool syms_open(const NsoImage *nso, Syms *s) {
     uint64_t dyn = (uint64_t)mod0 + (uint64_t)(int64_t)(int32_t)rd32(nso->image + mod0 + 4);
     uint64_t hash = 0;
     bool has_hash = false;
-    for (int i = 0; i < 128 && dyn + 16 * (uint64_t)(i + 1) <= s->size; i++) {
+    for (int i = 0; i < 4096 && dyn + 16 * (uint64_t)(i + 1) <= s->size; i++) {
         uint64_t tag = rd64(nso->image + dyn + 16 * i), val = rd64(nso->image + dyn + 16 * i + 8);
         if (!tag) break;
         switch (tag) {
@@ -307,8 +307,12 @@ static bool resolve_mount_scan(const NsoImage *main, const MountScan *ms, bool a
         snprintf(out, out_sz, "%s", ms->names[0]);
         found = ms->calls;
     } else if (ms->distinct > 1) {
+        static const char *const PRIMARY[] = {"contents", "content", "romfs", "aocup"};
         int picked = -1;
-        if (allow_secondary) {
+        for (size_t p = 0; p < sizeof(PRIMARY) / sizeof(*PRIMARY) && picked < 0; p++)
+            for (int i = 0; i < ms->distinct; i++)
+                if (!strcasecmp(ms->names[i], PRIMARY[p])) picked = i;
+        if (picked < 0 && allow_secondary) {
             char nrr[32];
             if (nrr_mount_name(main, nrr, sizeof(nrr))) {
                 for (int i = 0; i < ms->distinct; i++)
@@ -402,7 +406,7 @@ bool aoc_locate(const NsoImage *sdk, const NsoImage *main, AocSites *out, char *
     MountScan s3, s4;
     scan_mount_rom_calls(main, stub, &s3);
     if (s3.calls || s3.unnamed) {
-        if (!resolve_mount_scan(main, &s3, false, out->mount_name, sizeof(out->mount_name), err, errn)) return false;
+        if (!resolve_mount_scan(main, &s3, true, out->mount_name, sizeof(out->mount_name), err, errn)) return false;
     } else {
         scan_mount_rom_calls(main, stub_idx, &s4);
         if (!resolve_mount_scan(main, &s4, true, out->mount_name, sizeof(out->mount_name), err, errn)) return false;

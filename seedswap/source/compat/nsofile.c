@@ -314,14 +314,14 @@ int nso_is32(const NsoImage *nso) {
         return 0;
     uint64_t dynamic = (uint64_t)mod0 + (int32_t)rd32(nso->image + mod0 + 4);
     int strtab32 = 0, symtab32 = 0, strtab64 = 0, symtab64 = 0;
-    for (int i = 0; i < 64 && dynamic + 8 * (uint64_t)(i + 1) <= nso->image_size; i++) {
+    for (int i = 0; i < 4096 && dynamic + 8 * (uint64_t)(i + 1) <= nso->image_size; i++) {
         int32_t tag = (int32_t)rd32(nso->image + dynamic + 8 * i);
         if (!tag)
             break;
         strtab32 |= tag == 5;
         symtab32 |= tag == 6;
     }
-    for (int i = 0; i < 64 && dynamic + 16 * (uint64_t)(i + 1) <= nso->image_size; i++) {
+    for (int i = 0; i < 4096 && dynamic + 16 * (uint64_t)(i + 1) <= nso->image_size; i++) {
         int64_t tag = (int64_t)rd64(nso->image + dynamic + 16 * i);
         if (!tag)
             break;
