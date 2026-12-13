@@ -333,6 +333,13 @@ void save_allow_only(const Uid *uid) {
     if (uid) g_allowed = *uid;
 }
 
+int save_create_device(uint64_t title, int64_t size, int64_t journal) {
+    (void)title;
+    (void)size;
+    (void)journal;
+    return 0;
+}
+
 int save_find_files(uint64_t title, const Uid *uid, const char *const *names, int n, char *found, size_t fn) {
     char h[33], path[800], buf[600];
     const char *root = saves_root_of(title, buf, sizeof(buf));
@@ -638,11 +645,13 @@ uint64_t plat_own_program(void) {
     return p && strlen(p) == 16 ? strtoull(p, NULL, 16) : 0;
 }
 
-int apps_list(AppEntry *out, int max) {
+int apps_list(AppEntry **list) {
     const char *a = getenv("SEEDSWAP_APPS");
+    *list = NULL;
     if (!a) return -1;
-    int n = 0;
-    for (const char *p = a; *p && n < max;) {
+    int n = 0, cap = 0;
+    for (const char *p = a; *p && grow(list, &cap, n + 1, sizeof(AppEntry));) {
+        AppEntry *out = *list;
         size_t k = strcspn(p, ",");
         char id[17] = "";
         const char *eq = memchr(p, '=', k);
@@ -887,7 +896,7 @@ int home_record_list(uint64_t app, uint8_t (*out)[24], int max, int *n) {
         while (f && fgets(line, sizeof(line), f)) {
             size_t l = strcspn(line, "\r\n");
             if (l != 32 && l != 48) continue;
-            if (*n >= max) { fclose(f); snprintf(g_home_err, sizeof(g_home_err), "too many parts"); return -1; }
+            if (*n >= max) { fclose(f); return 0; }
             uint8_t *r = out[*n];
             memset(r, 0, 24);
             bool ok = true;

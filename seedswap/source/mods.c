@@ -137,7 +137,7 @@ static void ini_path(const char *game_dir, char *out, size_t n) { snprintf(out, 
 static char *ini_read(const char *game_dir) {
     char p[300];
     ini_path(game_dir, p, sizeof(p));
-    char *t = read_text(VFS_SD, p, 65536);
+    char *t = read_text(VFS_SD, p, 16 * 1024 * 1024);
     return t ? t : calloc(1, 1);
 }
 
@@ -437,9 +437,7 @@ static bool title_dir(uint64_t tid, char *out, size_t n) {
 int mods_scan(uint64_t title_id, const char *game_dir, ModSet *out) {
     memset(out, 0, sizeof(*out));
     char *ini = ini_read(game_dir);
-    char off[4096] = "", applied[4096] = "", state[16] = "";
-    ini_get(ini, "off", off, sizeof(off));
-    ini_get(ini, "applied", applied, sizeof(applied));
+    char *off = ini_dup(ini, "off"), *applied = ini_dup(ini, "applied"), state[16] = "";
     ini_get(ini, "state", state, sizeof(state));
     out->applied = applied_count(applied);
     out->partial = !strcmp(state, "applying");
@@ -449,8 +447,9 @@ int mods_scan(uint64_t title_id, const char *game_dir, ModSet *out) {
         int n = 0;
         if (vfs_list(VFS_SD, dir, &e, &n) == 0) {
             if (n > 1) qsort(e, (size_t)n, sizeof(*e), cmp_entry);
-            for (int i = 0; i < n && out->count < MODS_MAX; i++) {
+            for (int i = 0; i < n; i++) {
                 if (!e[i].is_dir || junk(e[i].name) || strchr(e[i].name, ':') || strlen(e[i].name) >= 64) continue;
+                if (!grow(&out->mods, &out->cap, out->count + 1, sizeof(ModInfo))) break;
                 ModInfo *m = &out->mods[out->count++];
                 memset(m, 0, sizeof(*m));
                 snprintf(m->name, sizeof(m->name), "%s", e[i].name);
@@ -465,8 +464,25 @@ int mods_scan(uint64_t title_id, const char *game_dir, ModSet *out) {
         }
     }
     mods_update_pending(out);
+    free(off);
+    free(applied);
     free(ini);
     return out->count;
+}
+
+void mods_set_free(ModSet *set) {
+    free(set->mods);
+    memset(set, 0, sizeof(*set));
+}
+
+bool mods_set_copy(ModSet *dst, const ModSet *src) {
+    *dst = *src;
+    dst->mods = NULL;
+    dst->count = dst->cap = 0;
+    if (!grow(&dst->mods, &dst->cap, src->count, sizeof(ModInfo))) return false;
+    if (src->count) memcpy(dst->mods, src->mods, (size_t)src->count * sizeof(ModInfo));
+    dst->count = src->count;
+    return true;
 }
 
 void mods_update_pending(ModSet *set) {
@@ -483,18 +499,28 @@ void mods_update_pending(ModSet *set) {
 
 bool mods_set_on(const char *game_dir, const char *name, bool on) {
     char *ini = ini_read(game_dir);
-    char off[4096] = "", next[4096] = "";
-    ini_get(ini, "off", off, sizeof(off));
+    char *off = ini_dup(ini, "off");
+    size_t cap = (off ? strlen(off) : 0) + strlen(name) + 2;
+    char *next = malloc(cap);
+    if (!off || !next) {
+        free(off);
+        free(next);
+        free(ini);
+        return false;
+    }
+    next[0] = 0;
     for (const char *p = off; *p;) {
         const char *e = strchr(p, '/');
         size_t len = e ? (size_t)(e - p) : strlen(p);
         if (len && !(len == strlen(name) && !strncmp(p, name, len)))
-            snprintf(next + strlen(next), sizeof(next) - strlen(next), "%s%.*s", next[0] ? "/" : "", (int)len, p);
+            snprintf(next + strlen(next), cap - strlen(next), "%s%.*s", next[0] ? "/" : "", (int)len, p);
         p = e ? e + 1 : p + len;
     }
-    if (!on) snprintf(next + strlen(next), sizeof(next) - strlen(next), "%s%s", next[0] ? "/" : "", name);
+    if (!on) snprintf(next + strlen(next), cap - strlen(next), "%s%s", next[0] ? "/" : "", name);
     ini_set(&ini, "off", next[0] ? next : NULL);
     bool ok = ini_write(game_dir, ini);
+    free(off);
+    free(next);
     free(ini);
     return ok;
 }
@@ -1540,10 +1566,20 @@ static bool copy_in(VfsFile *dst, uint64_t at, const ModFile *f, uint8_t sha[32]
 
 typedef struct {
     FileList romfs, modules, stubs, patches;
-    char names[4096];
+    char *names;
 } Gathered;
 
+static void names_add(char **s, const char *name, uint32_t fp) {
+    size_t have = *s ? strlen(*s) : 0, need = have + strlen(name) + 11;
+    char *p = realloc(*s, need);
+    if (!p) return;
+    snprintf(p + have, need - have, "%s%s:%08x", have ? "/" : "", name, (unsigned)fp);
+    *s = p;
+}
+
 static void gathered_free(Gathered *g) {
+    free(g->names);
+    g->names = NULL;
     list_free(&g->romfs);
     list_free(&g->modules);
     list_free(&g->stubs);
@@ -1567,8 +1603,7 @@ static bool gather(uint64_t tid, const ModSet *set, const char *names, Gathered 
             gathered_free(g);
             return false;
         }
-        snprintf(g->names + strlen(g->names), sizeof(g->names) - strlen(g->names), "%s%s:%08x", g->names[0] ? "/" : "",
-                 m->name, (unsigned)again.fingerprint);
+        names_add(&g->names, m->name, again.fingerprint);
     }
     romfs_dedupe(&g->romfs);
     return true;
@@ -1693,7 +1728,7 @@ static bool apply_gathered(const char *folder, const char *game_dir, Gathered *g
                     sizeof(added), err, errn))
         goto out;
     ini_set(&ini, "state", NULL);
-    ini_set(&ini, "applied", g->names[0] ? g->names : NULL);
+    ini_set(&ini, "applied", g->names);
     ini_set(&ini, "code_changed", changed[0] ? changed : NULL);
     ini_set(&ini, "code_added", added[0] ? added : NULL);
     if (!g->romfs.n) {
@@ -1801,7 +1836,7 @@ bool mods_apply(const char *folder, const char *game_dir, uint64_t title_id, con
                   : apply_gathered(folder, game_dir, &g, cb, res, err, errn);
     if (ok)
         app_log("mods: %s built into %s: %d file%s replaced, %d added (%lld bytes), %d module%s, %d patch%s%s",
-                g.names[0] ? g.names : "none", folder, res->replaced, res->replaced == 1 ? "" : "s", res->added,
+                g.names ? g.names : "none", folder, res->replaced, res->replaced == 1 ? "" : "s", res->added,
                 (long long)res->bytes, res->modules, res->modules == 1 ? "" : "s", res->patches,
                 res->patches == 1 ? "" : "es", res->unmatched ? " (some for another version)" : "");
     else app_log("ERROR mods: not built in: %s", err);
@@ -1831,7 +1866,10 @@ bool mods_code_off(const char *folder, const char *game_dir, bool *was_on, char 
     return ok;
 }
 
-static void plain_names(const char *applied, char *out, size_t n) {
+static char *plain_names(const char *applied) {
+    size_t n = strlen(applied) + 1;
+    char *out = malloc(n);
+    if (!out) return NULL;
     out[0] = 0;
     for (const char *p = applied; *p;) {
         const char *e = strchr(p, '/');
@@ -1841,20 +1879,29 @@ static void plain_names(const char *applied, char *out, size_t n) {
         snprintf(out + strlen(out), n - strlen(out), "%s%.*s", out[0] ? "/" : "", (int)nl, p);
         p = e ? e + 1 : p + len;
     }
+    return out;
 }
 
 bool mods_code_on(const char *folder, const char *game_dir, uint64_t title_id, char *err, size_t errn) {
     char *ini = ini_read(game_dir);
-    char off[8] = "", names[4096] = "", plain[4096];
+    char off[8] = "";
     ini_get(ini, "code_off", off, sizeof(off));
-    ini_get(ini, "applied", names, sizeof(names));
+    char *names = off[0] ? ini_dup(ini, "applied") : NULL;
     free(ini);
     if (!off[0]) return true;
-    plain_names(names, plain, sizeof(plain));
+    char *plain = names ? plain_names(names) : NULL;
+    free(names);
+    if (!plain) {
+        snprintf(err, errn, "Out of memory.");
+        return false;
+    }
     ModSet set;
     mods_scan(title_id, game_dir, &set);
     Gathered g;
-    if (!gather(title_id, &set, plain, &g, err, errn)) return false;
+    bool got = gather(title_id, &set, plain, &g, err, errn);
+    mods_set_free(&set);
+    free(plain);
+    if (!got) return false;
     char changed[256] = "", added[256] = "", exefs[300];
     snprintf(exefs, sizeof(exefs), "%s/exefs.nsp", folder);
     ModResult res = {0};
@@ -1871,16 +1918,17 @@ bool mods_code_on(const char *folder, const char *game_dir, uint64_t title_id, c
     return ok;
 }
 
-bool mods_suspend(const char *folder, const char *game_dir, char *names, size_t n, char *err, size_t errn) {
-    names[0] = 0;
+bool mods_suspend(const char *folder, const char *game_dir, char **names, char *err, size_t errn) {
+    *names = NULL;
     if (!mods_built_in(game_dir)) return true;
     char *ini = ini_read(game_dir);
-    char applied[4096] = "";
-    ini_get(ini, "applied", applied, sizeof(applied));
+    char *applied = ini_dup(ini, "applied");
     free(ini);
-    plain_names(applied, names, n);
+    *names = applied ? plain_names(applied) : NULL;
+    free(applied);
     if (mods_remove(folder, game_dir, err, errn)) return true;
-    names[0] = 0;
+    free(*names);
+    *names = NULL;
     return false;
 }
 
@@ -1890,17 +1938,18 @@ bool mods_resume(const char *folder, const char *game_dir, uint64_t title_id, co
     ModSet set;
     mods_scan(title_id, game_dir, &set);
     Gathered g;
-    if (!gather(title_id, &set, names, &g, err, errn)) return false;
+    bool got = gather(title_id, &set, names, &g, err, errn);
+    mods_set_free(&set);
+    if (!got) return false;
     ModResult res = {0};
     bool ok = apply_gathered(folder, game_dir, &g, cb, &res, err, errn);
-    app_log(ok ? "mods: %s back in %s" : "ERROR mods: %s not back in %s", g.names[0] ? g.names : "none", folder);
+    app_log(ok ? "mods: %s back in %s" : "ERROR mods: %s not back in %s", g.names ? g.names : "none", folder);
     gathered_free(&g);
     return ok;
 }
 
 #define KAIHEN_LIST "kaihen-files.txt"
 #define KAIHEN_PATCHES "/kaihen/exefs_patches"
-#define KAIHEN_PATCH_DIRS 64
 
 typedef struct {
     char *text;
@@ -1940,11 +1989,18 @@ static void kaihen_delete(const char *list, uint64_t tid) {
         }
         p = e ? e + 1 : NULL;
     }
-    for (int i = 0; i < KAIHEN_PATCH_DIRS; i++) {
-        char d[96];
-        patch_dir(tid, i, d, sizeof(d));
-        if (exists(d, true, NULL)) vfs_rmtree(VFS_SD, d);
+    char prefix[48];
+    snprintf(prefix, sizeof(prefix), "seedswap-%016llx-", (unsigned long long)tid);
+    VfsEntry *e = NULL;
+    int n = 0;
+    if (vfs_list(VFS_SD, KAIHEN_PATCHES, &e, &n) != 0) return;
+    for (int i = 0; i < n; i++) {
+        if (!e[i].is_dir || strncasecmp(e[i].name, prefix, strlen(prefix))) continue;
+        char d[320];
+        snprintf(d, sizeof(d), KAIHEN_PATCHES "/%s", e[i].name);
+        vfs_rmtree(VFS_SD, d);
     }
+    free(e);
 }
 
 static void kaihen_clear(const char *rec_dir, uint64_t tid) {
@@ -2085,7 +2141,7 @@ bool mods_kaihen_apply(const char *dir, const char *rec_dir, uint64_t title_id, 
         ok = put_file(stub ? NULL : m->src, dst, stub ? 0 : m->size, buf, &pg, err, errn) && lines_add(&list, dst);
         res->modules++;
     }
-    for (int i = 0; ok && i < g.patches.n && npatch < KAIHEN_PATCH_DIRS; i++) {
+    for (int i = 0; ok && i < g.patches.n; i++) {
         const ModFile *f = &g.patches.v[i];
         const char *base = strrchr(f->rel, '/');
         base = base ? base + 1 : f->rel;
@@ -2135,7 +2191,7 @@ bool mods_kaihen_apply(const char *dir, const char *rec_dir, uint64_t title_id, 
         snprintf(p, sizeof(p), "%s/" KAIHEN_LIST, rec_dir);
         ok = write_text(VFS_SD, p, list.text ? list.text : "");
         char *ini = ini_read(rec_dir);
-        ini_set(&ini, "applied", g.names[0] ? g.names : NULL);
+        ini_set(&ini, "applied", g.names);
         ok = ok && ini_write(rec_dir, ini);
         free(ini);
         if (!ok) snprintf(err, errn, "SeedSwap's list of the copied files could not be written.");
@@ -2152,7 +2208,7 @@ bool mods_kaihen_apply(const char *dir, const char *rec_dir, uint64_t title_id, 
             snprintf(res->note, sizeof(res->note), "%d patch%s left out: kaiHEN takes patches named by build ID only.",
                      res->unmatched, res->unmatched == 1 ? " was" : "es were");
         app_log("mods: %s copied into %s: %d file%s (%lld bytes), %d module%s, %d patch%s, %d left out",
-                g.names[0] ? g.names : "none", dir, res->added, res->added == 1 ? "" : "s", (long long)res->bytes,
+                g.names ? g.names : "none", dir, res->added, res->added == 1 ? "" : "s", (long long)res->bytes,
                 res->modules, res->modules == 1 ? "" : "s", res->patches, res->patches == 1 ? "" : "es", skipped);
     }
     free(list.text);

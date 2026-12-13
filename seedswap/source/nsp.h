@@ -5,8 +5,6 @@
 
 #include "util.h"
 
-#define MAX_NSPS 512
-
 enum { NSP_BASE, NSP_UPDATE, NSP_DLC, NSP_UNKNOWN };
 
 typedef struct {
@@ -22,7 +20,7 @@ typedef struct {
     char container[8];
 } NspInfo;
 
-int nsp_scan(NspInfo *out, int max);
+int nsp_scan(NspInfo **out, int *cap);
 void nsp_sort(NspInfo *out, int count);
 bool nsp_is_dump(const char *file_name);
 bool nsp_inspect(NspInfo *n);

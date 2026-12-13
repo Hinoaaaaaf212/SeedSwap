@@ -11,8 +11,10 @@
 #include "compat_words.h"
 #include "home.h"
 #include "nsp.h"
+#include "pkg.h"
 #include "sigcmd.h"
 #include "stage.h"
+#include "stand.h"
 #include "users.h"
 
 static bool compat_paths(const Library *L, const Game *g, char *exefs, size_t en, char *gdir, size_t gn);
@@ -81,8 +83,19 @@ void lib_free(Library *L) {
     for (int i = 0; i < L->count; i++) {
         img_free(&L->games[i].icon_small);
         img_free(&L->games[i].icon_big);
+        free(L->games[i].dlc);
     }
+    free(L->games);
+    free(L->backups);
+    free(L->hs.list);
     memset(L, 0, sizeof(*L));
+}
+
+static Game *add_game(Library *L) {
+    if (!grow(&L->games, &L->cap, L->count + 1, sizeof(Game))) return NULL;
+    Game *g = &L->games[L->count++];
+    memset(g, 0, sizeof(*g));
+    return g;
 }
 
 int lib_active(const Library *L) {
@@ -96,8 +109,9 @@ static void load_backups(Library *L) {
     VfsEntry *e;
     int n;
     if (vfs_list(VFS_SD, BACKUPS_DIR, &e, &n) != 0) return;
-    for (int i = 0; i < n && L->backup_count < MAX_BACKUPS; i++) {
+    for (int i = 0; i < n; i++) {
         if (!e[i].is_dir) continue;
+        if (!grow(&L->backups, &L->backup_cap, L->backup_count + 1, sizeof(Backup))) break;
         Backup *b = &L->backups[L->backup_count++];
         memset(b, 0, sizeof(*b));
         snprintf(b->dir, sizeof(b->dir), "%s", e[i].name);
@@ -111,7 +125,7 @@ static void load_backups(Library *L) {
         tree_stats(VFS_SD, p, &b->st);
     }
     free(e);
-    qsort(L->backups, (size_t)L->backup_count, sizeof(Backup), cmp_backups);
+    if (L->backup_count > 1) qsort(L->backups, (size_t)L->backup_count, sizeof(Backup), cmp_backups);
 }
 
 static void builtin_id(const Host *h, char *out, size_t n) {
@@ -183,6 +197,8 @@ static void host_dress(const Host *h, bool self) {
     else
         app_log("host %s: no exefs/main.npdm, the game starts with %016llx's own: %s", h->hex, (unsigned long long)h->run,
                 !h->npdm ? "its NPDM isn't known yet" : err[0] ? err : "the game's NPDM couldn't be read or merged");
+    if (loaded) stand_apply(h->dir, game, gn, have ? made : host, hn, exefs_module_slots(exefs), "host");
+    else stand_clear(h->dir, "host");
     free(host);
     free(game);
     free(made);
@@ -191,6 +207,7 @@ static void host_dress(const Host *h, bool self) {
 static void host_undress(const Host *h) {
     char err[200];
     klfs_set_replace(h->dir, false);
+    stand_clear(h->dir, "host");
     klfs_set_npdm(h->dir, NULL, 0);
     klfs_park_own(h->dir, false, err, sizeof(err));
 }
@@ -410,7 +427,7 @@ static void record_sizes(Game *g, int64_t romfs, int64_t exefs) {
     if (romfs < 0 || exefs < 0 || (g->romfs_size == romfs && g->exefs_size == exefs)) return;
     char p[200], v[32];
     snprintf(p, sizeof(p), "%s/%s/game.ini", GAMES_DIR, g->id);
-    char *ini = read_text(VFS_SD, p, 16384);
+    char *ini = read_text(VFS_SD, p, GAME_INI_MAX);
     if (!ini) {
         char head[100];
         snprintf(head, sizeof(head), "id=%s\n", g->id);
@@ -503,20 +520,23 @@ void lib_load(Library *L) {
     VfsEntry *e;
     int n;
     if (vfs_list(VFS_SD, GAMES_DIR, &e, &n) == 0) {
-        for (int i = 0; i < n && L->count < MAX_GAMES - 1 - HOSTS_MAX; i++) {
+        for (int i = 0; i < n; i++) {
             if (!e[i].is_dir) continue;
-            Game *g = &L->games[L->count++];
-            memset(g, 0, sizeof(*g));
+            Game *g = add_game(L);
+            if (!g) break;
             g->host = -1;
             char dir[256], p[300];
             snprintf(dir, sizeof(dir), "%s/%s", GAMES_DIR, e[i].name);
             snprintf(g->id, sizeof(g->id), "%s", e[i].name);
             snprintf(p, sizeof(p), "%s/game.ini", dir);
-            char *ini = read_text(VFS_SD, p, 16384);
+            char *ini = read_text(VFS_SD, p, GAME_INI_MAX);
             if (ini) {
                 ini_get(ini, "name", g->name, sizeof(g->name));
                 ini_get(ini, "publisher", g->publisher, sizeof(g->publisher));
                 ini_get(ini, "version", g->version, sizeof(g->version));
+                if (!pkg_text_ok(g->name, sizeof(g->name))) g->name[0] = 0;
+                if (!pkg_text_ok(g->publisher, sizeof(g->publisher))) g->publisher[0] = 0;
+                if (!pkg_text_ok(g->version, sizeof(g->version))) g->version[0] = 0;
                 ini_get(ini, "status", g->status, sizeof(g->status));
                 ini_get(ini, "notes", g->notes, sizeof(g->notes));
                 ini_get(ini, "source", g->source, sizeof(g->source));
@@ -527,7 +547,7 @@ void lib_load(Library *L) {
                 g->exefs_size = ini_get_i64(ini, "exefs_size", -1);
                 g->version_code = ini_get_i64(ini, "version_code", version_code_from_text(g->version));
                 ini_get(ini, "previous_version", g->prev_version, sizeof(g->prev_version));
-                ini_get(ini, "dlc", g->dlc, sizeof(g->dlc));
+                g->dlc = ini_dup(ini, "dlc");
                 ini_get(ini, "dlc_names", g->dlc_names, sizeof(g->dlc_names));
                 char words[96] = "";
                 ini_get(ini, "compat_words", words, sizeof(words));
@@ -553,7 +573,7 @@ void lib_load(Library *L) {
             g->parked = has_r && has_e;
             if (g->parked) { g->romfs_size = rs; g->exefs_size = es; }
             snprintf(p, sizeof(p), "%s/" DLC_KEPT_IMAGE, dir);
-            g->dlc_removable = g->dlc[0] && vfs_stat(VFS_SD, p, &d, NULL) == 0;
+            g->dlc_removable = g->dlc && g->dlc[0] && vfs_stat(VFS_SD, p, &d, NULL) == 0;
             load_icon(g, dir);
             load_slot(L, g);
         }
@@ -569,6 +589,7 @@ void lib_load(Library *L) {
         h->overlay_present = vfs_stat(VFS_SD, pr, &d, &h->overlay_romfs) == 0 && vfs_stat(VFS_SD, pe, &d, &h->overlay_exefs) == 0;
         if (!h->overlay_present) {
             char e2[200];
+            stand_clear(h->dir, "host");
             klfs_set_npdm(h->dir, NULL, 0);
             klfs_park_own(h->dir, false, e2, sizeof(e2));
             continue;
@@ -617,13 +638,13 @@ void lib_load(Library *L) {
             act->host = hi;
             record_sizes(act, h->overlay_romfs, h->overlay_exefs);
             host_dress(h, same_s2_app(act->title_id, h->id));
-        } else if (L->count < MAX_GAMES - 1) {
+        } else {
             if (!program) program = folder_program(h->dir);
             host_note("host %s: SeedSwap doesn't know the game in %s (state.ini says \"%s\", romfs.bin %lld bytes, "
                       "program %016llx)", h->hex, h->dir, h->active_id, (long long)h->overlay_romfs,
                       (unsigned long long)program);
-            Game *g = &L->games[L->count++];
-            memset(g, 0, sizeof(*g));
+            Game *g = add_game(L);
+            if (!g) continue;
             snprintf(g->id, sizeof(g->id), "unknown");
             g->version_code = -1;
             snprintf(g->name, sizeof(g->name), "Unrecognised game");
@@ -649,10 +670,9 @@ void lib_load(Library *L) {
         if (compat_paths(L, g, exefs, sizeof(exefs), gdir, sizeof(gdir))) compat_load(exefs, gdir, &g->compat);
     }
 
-    if (L->host_chosen) {
-        Game *s = &L->games[L->count++];
+    Game *s = L->host_chosen ? add_game(L) : NULL;
+    if (s) {
         Host self = *H;
-        memset(s, 0, sizeof(*s));
         builtin_id(&self, s->id, sizeof(s->id));
         s->version_code = -1;
         snprintf(s->name, sizeof(s->name), "%s", self.name);
@@ -665,7 +685,7 @@ void lib_load(Library *L) {
         load_slot(L, s);
     }
 
-    qsort(L->games, (size_t)L->count, sizeof(Game), cmp_games);
+    if (L->count > 1) qsort(L->games, (size_t)L->count, sizeof(Game), cmp_games);
 
     L->journal_pending = vfs_stat(VFS_SD, JOURNAL_INI, &d, NULL) == 0;
     L->sd_free = vfs_free_space(VFS_SD);
@@ -718,7 +738,7 @@ bool lib_game_files(const Library *L, int idx, char *exefs, size_t en, char *rom
     char kept[SS_PATH_MAX + 64];
     snprintf(kept, sizeof(kept), "%s/%s/" DLC_KEPT_IMAGE, GAMES_DIR, g->id);
     bool d = false;
-    if (!g->dlc[0] && vfs_stat(VFS_SD, kept, &d, NULL) == 0 && !d) snprintf(exefs, en, "%s", kept);
+    if (!(g->dlc && g->dlc[0]) && vfs_stat(VFS_SD, kept, &d, NULL) == 0 && !d) snprintf(exefs, en, "%s", kept);
     return true;
 }
 
@@ -780,16 +800,17 @@ const char *lib_dlc_blocker(const Library *L, int idx) {
     return NULL;
 }
 
-static void mods_back(const char *folder, const char *gdir, uint64_t title_id, const char *names, ProgressFn cb) {
+static void mods_back(const char *folder, const char *gdir, uint64_t title_id, char *names, ProgressFn cb) {
     char e2[300] = "";
-    if (names[0] && !mods_resume(folder, gdir, title_id, names, cb, e2, sizeof(e2)))
+    if (names && names[0] && !mods_resume(folder, gdir, title_id, names, cb, e2, sizeof(e2)))
         app_log("ERROR mods: not put back after the add-on content: %s", e2);
+    free(names);
 }
 
 static bool dlc_list_has(const char *list, uint64_t id) {
     char want[20];
     snprintf(want, sizeof(want), "%016llx", (unsigned long long)id);
-    for (const char *p = list; (p = strstr(p, want)); p += 16)
+    for (const char *p = list; p && (p = strstr(p, want)); p += 16)
         if ((p == list || p[-1] == ',') && (p[16] == 0 || p[16] == ',')) return true;
     return false;
 }
@@ -813,11 +834,11 @@ bool lib_dlc_add(Library *L, int idx, const char *nsp_path, const char *keys_pat
         snprintf(err, errn, "%s", why);
         return false;
     }
-    char gdir[160], folder[160], names[2048];
+    char gdir[160], folder[160], *names;
     const Host *h = lib_game_host(L, g);
     snprintf(gdir, sizeof(gdir), "%s/%s", GAMES_DIR, g->id);
     snprintf(folder, sizeof(folder), "%s", h ? h->dir : gdir);
-    if (!mods_suspend(folder, gdir, names, sizeof(names), err, errn)) return false;
+    if (!mods_suspend(folder, gdir, &names, err, errn)) return false;
     bool ok = dlc_add(nsp_path, keys_path, folder, gdir, g->title_id, g->version_code, siblings, nsiblings, cb, res, err,
                       errn);
     mods_back(folder, gdir, g->title_id, names, cb);
@@ -832,11 +853,11 @@ bool lib_dlc_add_many(Library *L, int idx, const char *const *nsp_paths, int npa
         snprintf(err, errn, "%s", why);
         return false;
     }
-    char gdir[160], folder[160], names[2048];
+    char gdir[160], folder[160], *names;
     const Host *h = lib_game_host(L, g);
     snprintf(gdir, sizeof(gdir), "%s/%s", GAMES_DIR, g->id);
     snprintf(folder, sizeof(folder), "%s", h ? h->dir : gdir);
-    if (!mods_suspend(folder, gdir, names, sizeof(names), err, errn)) return false;
+    if (!mods_suspend(folder, gdir, &names, err, errn)) return false;
     bool ok = dlc_add_many(nsp_paths, npaths, keys_path, folder, gdir, g->title_id, g->version_code, siblings,
                            nsiblings, cb, res, err, errn);
     mods_back(folder, gdir, g->title_id, names, cb);
@@ -851,8 +872,8 @@ bool lib_dlc_remove(Library *L, int idx, char *err, size_t errn) {
         return false;
     }
     const Host *h = lib_game_host(L, g);
-    char names[2048];
-    if (!mods_suspend(h ? h->dir : gdir, gdir, names, sizeof(names), err, errn)) return false;
+    char *names;
+    if (!mods_suspend(h ? h->dir : gdir, gdir, &names, err, errn)) return false;
     bool ok = dlc_remove(h ? h->dir : gdir, gdir, err, errn);
     mods_back(h ? h->dir : gdir, gdir, g->title_id, names, NULL);
     return ok;
@@ -861,7 +882,7 @@ bool lib_dlc_remove(Library *L, int idx, char *err, size_t errn) {
 static const Host *holding_host(const Library *L, const Game *g) {
     const Host *h = lib_game_host(L, g);
     for (int i = 0; !h && i < L->hs.count; i++)
-        if (!strcmp(L->hs.list[i].active_id, g->id)) h = &L->hs.list[i];
+        if (L->hs.list[i].overlay_present && !strcmp(L->hs.list[i].active_id, g->id)) h = &L->hs.list[i];
     return h;
 }
 
@@ -924,6 +945,15 @@ bool lib_delete(Library *L, int idx, bool saves, char *err, size_t errn) {
     }
     app_log("deleted %s (%s) from the library: SD:%s, %d files, %lld bytes", g->name, g->id, gdir, st.files,
             (long long)st.bytes);
+    bool stale = false;
+    for (int i = 0; i < L->hs.count; i++) {
+        Host *h = &L->hs.list[i];
+        if (h->overlay_present || strcmp(h->active_id, g->id)) continue;
+        app_log("host %s: state.ini named %s, which wasn't in it; now it names the host itself", h->hex, g->id);
+        builtin_id(h, h->active_id, sizeof(h->active_id));
+        stale = true;
+    }
+    if (stale && !write_state(L, 0)) app_log("ERROR state.ini could not be written: %s", vfs_last_error());
     if (!saves || vfs_stat(VFS_SD, sdir, &d, NULL) != 0) return true;
     if (vfs_rmtree(VFS_SD, sdir) != 0) {
         snprintf(err, errn, "Its saves in SD:%s couldn't be deleted: %s", sdir, vfs_last_error());
@@ -971,8 +1001,7 @@ static const AppEntry *console_apps(int *n) {
     static AppEntry *apps;
     static int napps = -1;
     if (napps < 0) {
-        apps = malloc(256 * sizeof(AppEntry));
-        napps = apps ? apps_list(apps, 256) : 0;
+        napps = apps_list(&apps);
         if (napps < 0) napps = 0;
     }
     *n = napps;
@@ -1042,13 +1071,14 @@ bool lib_name_ok(const char *s) {
     return true;
 }
 
-int lib_kaihen_titles(const Library *L, KaihenTitle *out, int max) {
+int lib_kaihen_titles(const Library *L, KaihenTitle **out) {
     VfsEntry *e = NULL;
-    int n = 0, count = 0;
+    int n = 0, count = 0, cap = 0;
+    *out = NULL;
     if (vfs_list(VFS_SD, MODS_DIR, &e, &n) != 0) return 0;
-    AppEntry *apps = malloc(256 * sizeof(AppEntry));
-    int napps = apps ? apps_list(apps, 256) : 0;
-    for (int i = 0; i < n && count < max; i++) {
+    AppEntry *apps = NULL;
+    int napps = apps_list(&apps);
+    for (int i = 0; i < n; i++) {
         char *end = NULL;
         uint64_t id = strtoull(e[i].name, &end, 16);
         if (!e[i].is_dir || strlen(e[i].name) != 16 || (end && *end) || !klfs_covers(id)) continue;
@@ -1058,8 +1088,8 @@ int lib_kaihen_titles(const Library *L, KaihenTitle *out, int max) {
             const Game *g = &L->games[k];
             library |= !g->builtin && !g->unknown && same_s2_app(g->title_id, id) && (g->host >= 0 || g->parked);
         }
-        if (library) continue;
-        KaihenTitle *t = &out[count++];
+        if (library || !grow(out, &cap, count + 1, sizeof(KaihenTitle))) continue;
+        KaihenTitle *t = &(*out)[count++];
         memset(t, 0, sizeof(*t));
         t->id = id;
         klfs_dir(id, t->dir, sizeof(t->dir));
@@ -1659,17 +1689,19 @@ void lib_set_host(Library *L, int host) {
     lib_load(L);
 }
 
-int lib_host_candidates(const Library *L, AppEntry *out, int max) {
-    AppEntry *all = malloc(256 * sizeof(AppEntry));
-    if (!all) return -1;
-    int n = apps_list(all, 256), k = 0, mismatch = 0, unknown = 0, editions = 0;
+int lib_host_candidates(const Library *L, AppEntry **out) {
+    AppEntry *all = NULL;
+    *out = NULL;
+    int n = apps_list(&all), k = 0, cap = 0, mismatch = 0, unknown = 0, editions = 0;
     char left[200] = "", s2[200] = "";
-    for (int i = 0; i < n && k < max; i++) {
+    for (int i = 0; i < n; i++) {
         uint64_t id = all[i].id;
         unsigned ns = (unsigned)(id >> 56);
         if (hosts_find(&L->hs, id) >= 0 || (ns != 0x01 && ns != 0x04) || (id & 0xfff)) continue;
         if (ns == 0x01 && edition_in(all, n, id)) {
-            if (hosts_find(&L->hs, (id & 0x00ffffffffffffffull) | 0x0400000000000000ull) < 0) out[k++] = all[i];
+            if (hosts_find(&L->hs, (id & 0x00ffffffffffffffull) | 0x0400000000000000ull) < 0 &&
+                grow(out, &cap, k + 1, sizeof(AppEntry)))
+                (*out)[k++] = all[i];
             continue;
         }
         if (L->hs.klfs_on && !klfs_serves(id)) continue;
@@ -1686,7 +1718,7 @@ int lib_host_candidates(const Library *L, AppEntry *out, int max) {
         } else if (all[i].platform < 0) {
             unknown++;
         }
-        out[k++] = all[i];
+        if (grow(out, &cap, k + 1, sizeof(AppEntry))) (*out)[k++] = all[i];
     }
     free(all);
     static bool logged;
@@ -1710,7 +1742,7 @@ bool lib_host_add(Library *L, uint64_t id, const char *name, char *err, size_t e
         return false;
     }
     if (!L->hs.ini && (L->hs.list[0].user_save || L->hs.list[0].overlay_present)) klfs_hosts_add(SEEDSOW_TITLE);
-    if (L->hs.count >= HOSTS_MAX || !klfs_hosts_add(id)) {
+    if (!klfs_hosts_add(id)) {
         snprintf(err, errn, "The host could not be added to %s.", KLFS_HOSTS_INI);
         return false;
     }

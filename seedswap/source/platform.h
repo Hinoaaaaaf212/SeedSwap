@@ -81,10 +81,11 @@ int save_commit(void);
 void save_unmount(void);
 int save_get_size(const Uid *uid, int64_t *data, int64_t *journal);
 int save_extend(const Uid *uid, int64_t data, int64_t journal);
+int save_create_device(uint64_t title, int64_t size, int64_t journal);
 bool user_name(const Uid *uid, char *out, size_t n);
 
 typedef struct { uint64_t id; char name[64]; int platform; bool edition; } AppEntry;
-int apps_list(AppEntry *out, int max);
+int apps_list(AppEntry **out);
 uint64_t plat_own_program(void);
 
 typedef struct { int64_t time; char code[32]; char program[24]; } ErrorReport;

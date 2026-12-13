@@ -89,7 +89,7 @@ bool nsp_is_dump(const char *f) {
     return ends_with(f, ".nsp") || ends_with(f, ".nsz") || ends_with(f, ".xci") || ends_with(f, ".xcz") || ends_with(f, ".nup");
 }
 
-static void scan_dir(const char *dir, NspInfo *out, int max, int *count) {
+static void scan_dir(const char *dir, NspInfo **out, int *cap, int *count) {
     VfsEntry *e;
     int k;
     if (vfs_list(VFS_SD, dir, &e, &k) != 0) return;
@@ -104,10 +104,7 @@ static void scan_dir(const char *dir, NspInfo *out, int max, int *count) {
         n.size = e[i].size;
         parse_file_name(&n);
         if (!strcmp(n.container, ".nup")) nsp_inspect(&n);
-        int at = *count < max ? (*count)++ : -1;
-        for (int j = max - 1; at < 0 && n.kind != NSP_DLC && j >= 0; j--)
-            if (out[j].kind == NSP_DLC) at = j;
-        if (at >= 0) out[at] = n;
+        if (grow(out, cap, *count + 1, sizeof(NspInfo))) (*out)[(*count)++] = n;
     }
     free(e);
 }
@@ -122,11 +119,11 @@ static int cmp_nsp(const void *a, const void *b) {
 
 void nsp_sort(NspInfo *out, int count) { qsort(out, (size_t)count, sizeof(NspInfo), cmp_nsp); }
 
-int nsp_scan(NspInfo *out, int max) {
+int nsp_scan(NspInfo **out, int *cap) {
     int count = 0;
-    scan_dir(NSP_DIR, out, max, &count);
-    scan_dir("/", out, max, &count);
-    nsp_sort(out, count);
+    scan_dir(NSP_DIR, out, cap, &count);
+    scan_dir("/", out, cap, &count);
+    if (count) nsp_sort(*out, count);
     return count;
 }
 

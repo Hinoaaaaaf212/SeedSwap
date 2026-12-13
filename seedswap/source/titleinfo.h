@@ -14,6 +14,8 @@ bool titleinfo_parse_store_icon(const char *html, char *out, size_t outn);
 bool titleinfo_parse_store_publisher(const char *html, char *out, size_t outn);
 
 uint32_t titleinfo_parse_store_languages(const char *html, uint64_t id);
+bool titleinfo_parse_store_s2e(const char *html, uint64_t id, char *url_key, size_t url_key_n, char *name,
+                               size_t name_n);
 
 enum { TITLEINFO_HOST_REFUSED = -1, TITLEINFO_HOST_OTHER = 0, TITLEINFO_HOST_STORE = 1 };
 int titleinfo_host_policy(const char *host, const char *path);
@@ -29,5 +31,6 @@ bool titleinfo_icon_fit(uint8_t **jpeg, size_t *jn, size_t max);
 
 bool titleinfo_fetch_name(uint64_t id, char *out, size_t outn, HttpsProgressFn progress, void *user, char *err,
                           size_t errn);
-bool titleinfo_fetch_icon(uint64_t id, uint8_t **jpeg, size_t *jn, char *publisher, size_t publisher_n,
-                          uint32_t *languages, HttpsProgressFn progress, void *user, char *err, size_t errn);
+bool titleinfo_fetch_icon(uint64_t id, uint8_t **jpeg, size_t *jn, char *name, size_t name_n, char *publisher,
+                          size_t publisher_n, uint32_t *languages, HttpsProgressFn progress, void *user, char *err,
+                          size_t errn);

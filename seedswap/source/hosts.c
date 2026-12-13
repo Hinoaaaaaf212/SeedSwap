@@ -245,28 +245,34 @@ int hosts_find(const HostSet *s, uint64_t id) {
     return -1;
 }
 
+static Host *hosts_add(HostSet *s, uint64_t id) {
+    if (!grow(&s->list, &s->cap, s->count + 1, sizeof(Host))) return NULL;
+    host_init(&s->list[s->count++], id);
+    return &s->list[s->count - 1];
+}
+
 static bool seedsow_npdm(uint8_t **out, size_t *n);
 static int g_patches = -1;
 
-static void host_name(Host *h, AppEntry *apps, int *napps) {
-    char path_str[96];
-    snprintf(path_str, sizeof(path_str), "%s/%s/host.ini", HOSTS_DIR, h->hex);
-    char *ini = read_text(VFS_SD, path_str, 4096);
+static void host_name(Host *h, AppEntry **apps, int *napps) {
+    char p[96];
+    snprintf(p, sizeof(p), "%s/%s/host.ini", HOSTS_DIR, h->hex);
+    char *ini = read_text(VFS_SD, p, 4096);
     if (ini) ini_get(ini, "name", h->name, sizeof(h->name));
     free(ini);
     if (!strcasecmp(h->name, h->hex)) h->name[0] = 0;
     if (h->name[0]) return;
     if (h->id == SEEDSOW_TITLE) { snprintf(h->name, sizeof(h->name), "Seedsow Lullaby"); return; }
-    if (*napps < 0) *napps = apps_list(apps, 256);
+    if (*napps < 0) *napps = apps_list(apps);
     for (int i = 0; i < *napps; i++)
-        if (apps[i].id == h->id && apps[i].name[0]) {
-            snprintf(h->name, sizeof(h->name), "%s", apps[i].name);
-            snprintf(path_str, sizeof(path_str), "%s/%s", HOSTS_DIR, h->hex);
-            mkdirs(VFS_SD, path_str);
-            snprintf(path_str, sizeof(path_str), "%s/%s/host.ini", HOSTS_DIR, h->hex);
-            char *text = read_text(VFS_SD, path_str, 4096);
+        if ((*apps)[i].id == h->id && (*apps)[i].name[0]) {
+            snprintf(h->name, sizeof(h->name), "%s", (*apps)[i].name);
+            snprintf(p, sizeof(p), "%s/%s", HOSTS_DIR, h->hex);
+            mkdirs(VFS_SD, p);
+            snprintf(p, sizeof(p), "%s/%s/host.ini", HOSTS_DIR, h->hex);
+            char *text = read_text(VFS_SD, p, 4096);
             ini_text_set(&text, "name", h->name);
-            if (text) write_text(VFS_SD, path_str, text);
+            if (text) write_text(VFS_SD, p, text);
             free(text);
             return;
         }
@@ -290,17 +296,18 @@ void hosts_load(HostSet *s) {
             line[len] = 0;
             if (len && line[len - 1] == '\r') line[len - 1] = 0;
             uint64_t id;
-            if (!strncmp(line, "host=", 5) && parse_id(line + 5, &id) && klfs_covers(id) && s->count < HOSTS_MAX &&
+            if (!strncmp(line, "host=", 5) && parse_id(line + 5, &id) && klfs_covers(id) &&
                 hosts_find(s, id) < 0)
-                host_init(&s->list[s->count++], id);
+                hosts_add(s, id);
         }
         p = eol ? eol + 1 : NULL;
     }
     free(ini);
-    uint64_t host_ids[HOSTS_MAX];
-    int host_count = klfs_hosts_read(host_ids, HOSTS_MAX);
-    for (int i = 0; i < host_count && s->count < HOSTS_MAX; i++)
-        if (hosts_find(s, host_ids[i]) < 0) host_init(&s->list[s->count++], host_ids[i]);
+    uint64_t *own = NULL;
+    int nown = klfs_hosts_read(&own);
+    for (int i = 0; i < nown; i++)
+        if (hosts_find(s, own[i]) < 0) hosts_add(s, own[i]);
+    free(own);
     for (int i = 0; i < s->count; i++) {
         Host *h = &s->list[i];
         if (h->run >> 56 != h->id >> 56 && hosts_find(s, (h->id & 0x00ffffffffffffffull) | 0x0400000000000000ull) >= 0) {
@@ -311,7 +318,7 @@ void hosts_load(HostSet *s) {
     VfsEntry *ents = NULL;
     int ne = 0;
     if (vfs_list(VFS_SD, KLFS_CONTENTS, &ents, &ne) != 0) ne = 0;
-    for (int i = 0; i < ne && s->count < HOSTS_MAX; i++) {
+    for (int i = 0; i < ne; i++) {
         uint64_t id;
         char dir[64], p[128];
         if (!ents[i].is_dir || !parse_id(ents[i].name, &id) || !klfs_covers(id) || hosts_find(s, id) >= 0) continue;
@@ -330,20 +337,18 @@ void hosts_load(HostSet *s) {
         files &= vfs_stat(VFS_SD, p, &d, NULL) == 0;
         uint64_t record = (id & 0x00ffffffffffffffull) | 0x0100000000000000ull;
         if (marked && files && id >> 56 == 0x04 && (hosts_find(s, record) >= 0 || hosts_kept_program(record))) id = record;
-        if (!marked || !files || hosts_find(s, id) >= 0 || !klfs_hosts_add(id)) continue;
-        host_init(&s->list[s->count++], id);
+        if (!marked || !files || hosts_find(s, id) >= 0 || !klfs_hosts_add(id) || !hosts_add(s, id)) continue;
         app_log("host %s: SeedSwap's game files are in %s, but no host list named it; it is a host again", s->list[s->count - 1].hex, dir);
     }
     free(ents);
     s->ini = s->count > 0;
-    if (!s->count) host_init(&s->list[s->count++], SEEDSOW_TITLE);
-    AppEntry *apps = malloc(256 * sizeof(AppEntry));
+    if (!s->count) hosts_add(s, SEEDSOW_TITLE);
+    AppEntry *apps = NULL;
     int napps = -1;
     char p[96];
     for (int i = 0; i < s->count; i++) {
         Host *h = &s->list[i];
-        if (apps) host_name(h, apps, &napps);
-        else snprintf(h->name, sizeof(h->name), "%s", h->id == SEEDSOW_TITLE ? "Seedsow Lullaby" : h->hex);
+        host_name(h, &apps, &napps);
         h->klfs = klfs_serves(h->run);
         char q[96];
         snprintf(p, sizeof(p), "%s/%016llx/main.npdm", HOSTS_DIR, (unsigned long long)h->run);
@@ -466,8 +471,12 @@ static bool kept_same(const Host *h, const uint8_t *npdm, size_t nn, const uint8
     return same;
 }
 
-static uint64_t g_refused[HOSTS_MAX];
-static int g_refused_count;
+static uint64_t *g_refused;
+static int g_refused_count, g_refused_cap;
+
+static void id_add(uint64_t **arr, int *n, int *cap, uint64_t id) {
+    if (grow(arr, cap, *n + 1, sizeof(**arr))) (*arr)[(*n)++] = id;
+}
 
 static bool learn(Host *h, const uint8_t *npdm, size_t nn, const uint8_t *info, const char *from) {
     char why[120] = "";
@@ -476,7 +485,7 @@ static bool learn(Host *h, const uint8_t *npdm, size_t nn, const uint8_t *info, 
         bool said = false;
         for (int i = 0; i < g_refused_count; i++) said |= g_refused[i] == h->id;
         if (!said) {
-            if (g_refused_count < HOSTS_MAX) g_refused[g_refused_count++] = h->id;
+            id_add(&g_refused, &g_refused_count, &g_refused_cap, h->id);
             app_log("host %s: the data from %s is not used: %s", h->hex, from, why);
         }
         return false;
@@ -499,10 +508,10 @@ bool hosts_request(const Host *h) {
     return ok;
 }
 
-static uint64_t g_asked[HOSTS_MAX];
-static int g_asked_count;
-static uint64_t g_stale[HOSTS_MAX];
-static int g_stale_count;
+static uint64_t *g_asked;
+static int g_asked_count, g_asked_cap;
+static uint64_t *g_stale;
+static int g_stale_count, g_stale_cap;
 
 static void id_remove(uint64_t *arr, int *n, uint64_t id) {
     for (int k = 0; k < *n; ) {
@@ -520,7 +529,7 @@ void hosts_mark_stale(uint64_t id) {
     hosts_forget_asked(id);
     for (int k = 0; k < g_stale_count; k++)
         if (g_stale[k] == id) return;
-    if (g_stale_count < HOSTS_MAX) g_stale[g_stale_count++] = id;
+    id_add(&g_stale, &g_stale_count, &g_stale_cap, id);
 }
 
 int hosts_import(HostSet *s) {
@@ -533,7 +542,7 @@ int hosts_import(HostSet *s) {
         for (int k = 0; k < g_stale_count; k++) stale |= g_stale[k] == h->id;
         if (stale) id_remove(g_stale, &g_stale_count, h->id);
         if ((!before && !h->npdm) || stale) {
-            if (!before && g_asked_count < HOSTS_MAX) g_asked[g_asked_count++] = h->id;
+            if (!before) id_add(&g_asked, &g_asked_count, &g_asked_cap, h->id);
             uint8_t *npdm = NULL, info[0x1a4];
             size_t nn = 0;
             if (plat_read_program_policy(h->run, &npdm, &nn, info) == 0)
@@ -600,6 +609,19 @@ bool exefs_read_npdm(const char *path, uint8_t **npdm, size_t *n) {
     *npdm = d;
     *n = (size_t)x.e[i].size;
     return true;
+}
+
+unsigned exefs_module_slots(const char *path) {
+    VfsFile *f = vfs_open(VFS_SD, path, false);
+    if (!f) return 0x3ff;
+    Pfs x;
+    unsigned used = pfs_open(f, &x) ? 0 : 0x3ff;
+    for (int i = 0; used != 0x3ff && i < x.count; i++) {
+        const char *nm = x.e[i].name;
+        if (!strncmp(nm, "subsdk", 6) && nm[6] >= '0' && nm[6] <= '9' && !nm[7]) used |= 1u << (nm[6] - '0');
+    }
+    vfs_close(f);
+    return used;
 }
 
 bool hosts_patch_check(const char *exefs_path, const char *game_dir, uint64_t host, int *changes, ProgressFn cb,

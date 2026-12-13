@@ -8,10 +8,6 @@
 
 typedef int (*PkgReadFn)(void *user, uint64_t off, void *buf, size_t n);
 
-#define PKG_MAX_ENTRIES 256
-#define PKG_MAX_TICKETS 32
-#define PKG_MAX_METAS 24
-#define PKG_MAX_CONTENTS 24
 
 enum { PKG_NSP, PKG_NSZ, PKG_XCI, PKG_XCZ };
 enum { META_APPLICATION = 0x80, META_PATCH = 0x81, META_AOC = 0x82 };
@@ -43,7 +39,7 @@ typedef struct {
     uint8_t type;
     uint64_t other_id;
     uint32_t required;
-    PkgContent contents[PKG_MAX_CONTENTS];
+    PkgContent *contents;
     int count;
 } PkgMeta;
 
@@ -58,12 +54,12 @@ typedef struct Pkg {
     void *user;
     uint64_t size;
     int kind;
-    PkgEntry entries[PKG_MAX_ENTRIES];
-    int count;
-    PkgTicket tickets[PKG_MAX_TICKETS];
-    int ticket_count;
-    PkgMeta metas[PKG_MAX_METAS];
-    int meta_count;
+    PkgEntry *entries;
+    int count, entry_cap;
+    PkgTicket *tickets;
+    int ticket_count, ticket_cap;
+    PkgMeta *metas;
+    int meta_count, meta_cap;
     char *keys;
     uint8_t header_key[32];
     bool have_header_key;
@@ -119,6 +115,7 @@ typedef struct { char name[0x200], publisher[0x100]; } PkgNacpTitle;
 typedef struct { const char *icon, *tag, *alias; } PkgNacpLanguage;
 extern const PkgNacpLanguage pkg_nacp_languages[NACP_LANGUAGE_COUNT];
 void pkg_copy_text(char *out, size_t outn, const char *in, size_t len);
+bool pkg_text_ok(const char *in, size_t len);
 const PkgNacpTitle *pkg_nacp_titles(const uint8_t *nacp, size_t len, PkgNacpTitle **unpacked, int *count);
 int pkg_nacp_names(const uint8_t *nacp, size_t len, char *name, size_t namen, char *publisher, size_t pubn);
 bool pkg_name_made_up(const uint8_t *nacp);

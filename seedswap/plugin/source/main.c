@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <switch.h>
+#include <kaihen.h>
 #include <kaihen/patch.h>
 #include <kaihen/plugin.h>
 
+#include "guard.h"
 #include "sig.h"
 #include "sigcmd.h"
 
@@ -15,8 +18,10 @@ void __appExit(void) {}
 
 #define FS_PROGRAM 0x0400000000000000ULL
 #define MAX_SESSIONS 8
-#define MAX_PATCHES 48
+#define MAX_PATCHES 64
 #define MESSAGE_SIZE 0x100
+#define LAYEREDFS_STATUS "/kaihen/layeredfs/status.txt"
+#define CONTENTS "/kaihen/contents"
 
 static Service g_ro;
 static bool g_ro_open;
@@ -29,6 +34,7 @@ static Result g_result;
 static OuncehenCodePatch g_patches[MAX_PATCHES];
 static FsFileSystem g_sd;
 static bool g_sd_open;
+static Mutex g_lock;
 
 static int ro_read(void *ctx, uint64_t address, void *out, size_t size) {
     (void)ctx;
@@ -58,6 +64,24 @@ static int ro_remove(void *ctx, int id) {
 }
 
 static const SigOps OPS = {NULL, ro_read, ro_install, ro_remove};
+
+static Ag g_guard;
+static bool g_guard_want = true;
+static AgStatus g_guard_status = AG_OK;
+static bool g_guard_tried;
+static bool g_start_want = true;
+static const char *g_start_step = "off";
+static Result g_start_result;
+static Thread g_start_thread;
+static bool g_stamp_had, g_stamp_fresh;
+static u64 g_stamp_before;
+
+static int guard_read(uint64_t address, void *out, size_t size) { return ro_read(NULL, address, out, size); }
+static int guard_install(uint64_t address, const void *expected, const void *replacement, size_t size, bool staging,
+                         int *id) {
+    return ro_install(NULL, address, expected, replacement, size, staging, id);
+}
+static int guard_remove(int id) { return ro_remove(NULL, id); }
 
 static Result find_text(u64 *base, u64 *size) {
     u64 address = 0;
@@ -107,14 +131,47 @@ static void write_sd(const char *path, const char *text) {
 }
 
 static void write_status(void) {
-    char t[640];
+    char t[1024];
+    const bool note = g_sig.note[0] && strcmp(g_sig.note, g_sig.why);
     snprintf(t, sizeof(t),
-             "seedswap-sig %d\nfs process: %s\nchoice: %s\nfound: 0x%x\non: 0x%x\ntext: 0x%lx +0x%lx\ncaves: %d\n"
-             "ro:dmnt: 0x%x\nresult: 0x%x\n%s%s",
-             SIGCMD_VERSION, g_fs != INVALID_HANDLE ? "yes" : "not yet (open SeedSwap once after kaiHEN starts)",
-             g_want ? "on" : "off", g_sig.found, g_sig.on, (unsigned long)g_sig.base, (unsigned long)g_sig.size,
-             g_sig.ncaves, g_ro_result, g_result, g_sig.why[0] ? g_sig.why : "", g_sig.why[0] ? "\n" : "");
+             "seedswap-sig %d\nfs process: %s\nstart: %s (0x%x)\nchoice: %s\nfound: 0x%x\non: 0x%x\n"
+             "already patched: 0x%x\ntext: 0x%lx +0x%lx\ncaves: %d\nro:dmnt: 0x%x\nresult: 0x%x\n%s%s%s%s"
+             "applet guard: %s, %s, %d of 3 hooks (0x%x), %d system programs with mods left to LayeredFS\n",
+             SIGCMD_VERSION, g_fs != INVALID_HANDLE ? "yes" : "not yet", g_start_step, g_start_result,
+             g_want ? "on" : "off", g_sig.found, g_sig.on, g_sig.adopted, (unsigned long)g_sig.base,
+             (unsigned long)g_sig.size, g_sig.ncaves, g_ro_result, g_result, g_sig.why[0] ? g_sig.why : "",
+             g_sig.why[0] ? "\n" : "", note ? g_sig.note : "", note ? "\n" : "",
+             g_guard_want ? "on" : "off", g_guard_tried ? ag_name(g_guard_status) : "not tried", ag_installed(&g_guard),
+             g_guard.result, g_guard.nkeep);
     write_sd(SIGCMD_STATUS_FILE, t);
+}
+
+static int scan_kept(uint64_t *ids, int max) {
+    char p[FS_MAX_PATH] = CONTENTS;
+    FsDir d;
+    if (!g_sd_open || R_FAILED(fsFsOpenDirectory(&g_sd, p, FsDirOpenMode_ReadDirs, &d))) return 0;
+    int n = 0;
+    static FsDirectoryEntry e[16];
+    s64 got = 0;
+    while (n < max && R_SUCCEEDED(fsDirRead(&d, &got, 16, e)) && got > 0) {
+        for (s64 i = 0; i < got && n < max; i++) {
+            char *end = NULL;
+            const uint64_t id = strtoull(e[i].name, &end, 16);
+            if (strlen(e[i].name) != 16 || !end || *end || !ag_keepable(id)) continue;
+            static const char *const NAMES[] = {"romfs", "romfs.bin"};
+            for (int k = 0; k < 2; k++) {
+                char q[FS_MAX_PATH] = {0};
+                FsDirEntryType type;
+                snprintf(q, sizeof(q), CONTENTS "/%.16s/%s", e[i].name, NAMES[k]);
+                if (R_SUCCEEDED(fsFsGetEntryType(&g_sd, q, &type))) {
+                    ids[n++] = id;
+                    break;
+                }
+            }
+        }
+    }
+    fsDirClose(&d);
+    return n;
 }
 
 static Result apply(void) {
@@ -132,6 +189,13 @@ static Result apply(void) {
         g_located = true;
     }
     g_result = (Result)sig_set(&g_sig, &OPS, g_want ? SIG_ALL : 0);
+    if (g_guard_want && !g_guard.caves_in) {
+        uint64_t ids[AG_KEEP_MAX];
+        ag_keep(&g_guard, ids, scan_kept(ids, AG_KEEP_MAX));
+    }
+    const AgOps guard_ops = {guard_read, guard_install, guard_remove, g_sig.caves, g_sig.ncaves};
+    g_guard_status = g_guard_want ? ag_on(&g_guard, &guard_ops, g_sig.base, g_sig.size) : ag_off(&g_guard, &guard_ops);
+    g_guard_tried = true;
     if (!g_result && g_want && (g_sig.on & SIGCMD_NEEDED) != SIGCMD_NEEDED)
         g_result = (Result)(g_sig.result ? g_sig.result : SIG_ERR_NOT_FOUND);
     write_status();
@@ -147,6 +211,81 @@ static Result take_fs(Handle h, bool *kept) {
     g_fs = h;
     *kept = true;
     return apply();
+}
+
+static bool stamp(const char *path, u64 *out) {
+    char p[FS_MAX_PATH] = {0};
+    snprintf(p, sizeof(p), "%s", path);
+    FsTimeStampRaw ts = {0};
+    if (!g_sd_open || R_FAILED(fsFsGetFileTimeStampRaw(&g_sd, p, &ts)) || !ts.is_valid) return false;
+    *out = ts.modified;
+    return true;
+}
+
+static bool layeredfs_written(int waited) {
+    u64 now = 0;
+    if (stamp(LAYEREDFS_STATUS, &now)) return g_stamp_fresh || !g_stamp_had || now != g_stamp_before;
+    char p[FS_MAX_PATH] = LAYEREDFS_STATUS;
+    FsDirEntryType type;
+    return waited >= 90 && g_sd_open && R_SUCCEEDED(fsFsGetEntryType(&g_sd, p, &type));
+}
+
+static Result ask_fs(Handle *fs) {
+    Service ro = {0}, hen = {0};
+    g_start_step = "asking HEN";
+    Result rc = smGetService(&ro, "ldr:ro");
+    if (R_FAILED(rc)) return rc;
+    rc = kaihenAttachProcess(&ro);
+    if (R_SUCCEEDED(rc)) rc = kaihenOpenHomebrewSession(&ro, &hen);
+    serviceClose(&ro);
+    if (R_FAILED(rc)) return rc;
+    rc = henGetFilesystemProcess(&hen, fs);
+    serviceClose(&hen);
+    return rc;
+}
+
+static void set_start(const char *step, Result rc) {
+    mutexLock(&g_lock);
+    g_start_step = step;
+    g_start_result = rc;
+    write_status();
+    mutexUnlock(&g_lock);
+}
+
+static const char *start_wait(void) {
+    int waited = 0;
+    for (; waited < 1800; waited++) {
+        svcSleepThread(1000000000);
+        if (g_fs != INVALID_HANDLE) return "not needed";
+        if (layeredfs_written(waited)) return NULL;
+    }
+    return "LayeredFS never reported";
+}
+
+static void start_main(void *arg) {
+    (void)arg;
+    const char *stop = start_wait();
+    Result rc = 0;
+    for (int i = 0; !stop && i < 5; i++) {
+        svcSleepThread(2000000000);
+        if (g_fs != INVALID_HANDLE) {
+            stop = "not needed";
+            break;
+        }
+        Handle fs = INVALID_HANDLE;
+        rc = ask_fs(&fs);
+        if (R_FAILED(rc)) continue;
+        bool kept = false;
+        mutexLock(&g_lock);
+        rc = take_fs(fs, &kept);
+        g_start_step = "done";
+        g_start_result = rc;
+        write_status();
+        mutexUnlock(&g_lock);
+        if (!kept) svcCloseHandle(fs);
+        return;
+    }
+    set_start(stop ? stop : "failed", rc);
 }
 
 static SigCmdStatus status_now(void) {
@@ -253,10 +392,12 @@ static void serve_session(int i) {
     }
     Result rc = MAKERESULT(Module_Libnx, LibnxError_BadInput);
     Handle keep = INVALID_HANDLE;
+    mutexLock(&g_lock);
     SigCmdStatus st = {0};
     size_t out = 0;
     bool request = r.valid && (r.hipc.meta.type == CmifCommandType_Request ||
                                r.hipc.meta.type == CmifCommandType_RequestWithContext);
+    if (request && g_located && g_sig.adopted && sig_refresh(&g_sig, &OPS)) apply();
     if (request && r.command == SIGCMD_GET_STATUS) {
         st = status_now();
         out = sizeof(st);
@@ -272,6 +413,7 @@ static void serve_session(int i) {
         rc = take_fs(r.hipc.data.copy_handles[0], &kept);
         if (kept) keep = r.hipc.data.copy_handles[0];
     }
+    mutexUnlock(&g_lock);
     close_handles(&r, keep);
     write_reply(msg, rc, out ? &st : NULL, out, NULL, 0);
     if (send_reply(g_sessions[i]) == KERNELRESULT(ConnectionClosed)) close_session(i);
@@ -313,6 +455,7 @@ static void serve(void) {
 }
 
 int main(void) {
+    ag_init(&g_guard);
     for (int i = 0; i < MAX_SESSIONS; i++) g_sessions[i] = INVALID_HANDLE;
     Handle ready = INVALID_HANDLE;
     Result rc = pluginRuntimeInitializeWithService(&ready, &g_control);
@@ -323,10 +466,24 @@ int main(void) {
         fsFsCreateDirectory(&g_sd, dir);
         char t[16];
         g_want = read_sd(SIGCMD_SETTING, t, sizeof(t)) && !strncmp(t, "on", 2);
+        g_guard_want = !(read_sd(SIGCMD_GUARD_SETTING, t, sizeof(t)) && !strncmp(t, "off", 3));
+        g_start_want = !(read_sd(SIGCMD_START_SETTING, t, sizeof(t)) && !strncmp(t, "off", 3));
     }
     g_ro_result = ouncehenOpenCodePatchService(&g_ro);
     g_ro_open = R_SUCCEEDED(g_ro_result);
     write_status();
+    u64 started = 0;
+    g_stamp_had = stamp(LAYEREDFS_STATUS, &g_stamp_before);
+    g_stamp_fresh = g_stamp_had && stamp(SIGCMD_STATUS_FILE, &started) && g_stamp_before + 20 >= started;
+    if (g_start_want && g_sd_open &&
+        R_SUCCEEDED(threadCreate(&g_start_thread, start_main, NULL, NULL, 0x10000, 0x2c, -2))) {
+        g_start_step = "waiting for LayeredFS";
+        write_status();
+        if (R_FAILED(threadStart(&g_start_thread))) {
+            g_start_step = "off";
+            write_status();
+        }
+    }
     svcSignalEvent(ready);
     serve();
     return 0;

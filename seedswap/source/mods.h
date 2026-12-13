@@ -6,8 +6,6 @@
 
 #include "util.h"
 
-#define MODS_MAX 32
-
 typedef struct {
     char name[64];
     char root[256];
@@ -22,8 +20,8 @@ typedef struct {
 } ModInfo;
 
 typedef struct {
-    ModInfo mods[MODS_MAX];
-    int count;
+    ModInfo *mods;
+    int count, cap;
     int applied;
     bool pending;
     bool partial;
@@ -38,6 +36,8 @@ typedef struct {
 } ModResult;
 
 int mods_scan(uint64_t title_id, const char *game_dir, ModSet *out);
+void mods_set_free(ModSet *set);
+bool mods_set_copy(ModSet *dst, const ModSet *src);
 bool mods_set_on(const char *game_dir, const char *name, bool on);
 void mods_update_pending(ModSet *set);
 bool mods_apply(const char *folder, const char *game_dir, uint64_t title_id, const ModSet *set, ProgressFn cb,
@@ -46,7 +46,7 @@ bool mods_remove(const char *folder, const char *game_dir, char *err, size_t err
 bool mods_built_in(const char *game_dir);
 bool mods_code_off(const char *folder, const char *game_dir, bool *was_on, char *err, size_t errn);
 bool mods_code_on(const char *folder, const char *game_dir, uint64_t title_id, char *err, size_t errn);
-bool mods_suspend(const char *folder, const char *game_dir, char *names, size_t n, char *err, size_t errn);
+bool mods_suspend(const char *folder, const char *game_dir, char **names, char *err, size_t errn);
 bool mods_resume(const char *folder, const char *game_dir, uint64_t title_id, const char *names, ProgressFn cb,
                  char *err, size_t errn);
 void mods_forget(const char *game_dir);

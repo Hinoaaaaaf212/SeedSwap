@@ -3,7 +3,7 @@ $(error "Please set DEVKITPRO in your environment")
 endif
 
 TARGET := seedswap
-VERSION := 1.7.0
+VERSION := 1.10.1
 ADD_TO_HOME := 1
 BUILD := build
 PREFIX := $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-
@@ -21,10 +21,10 @@ all: $(TARGET).nro
 $(BUILD):
 	mkdir -p $@
 
-SOURCES := main ui model util gfx nsp plat_switch font_data compat_game crypto dlcpkg dumpcheck users aoc dlc_game ncz pkg stage fixes compat_words convert mods hosts klfs home vfs_split wb nup nupkg titleinfo
+SOURCES := main ui model util gfx nsp plat_switch font_data compat_game crypto dlcpkg dumpcheck users aoc dlc_game ncz pkg stage fixes compat_words convert mods hosts klfs home vfs_split wb nup nupkg titleinfo stand
 COMPAT := a64 nsofile cmpt compat
 OBJS := $(addprefix $(BUILD)/,$(addsuffix .o,$(SOURCES))) $(addprefix $(BUILD)/compat_,$(addsuffix .o,$(COMPAT))) \
-    $(BUILD)/stb_impl.o $(BUILD)/zbic.o $(BUILD)/sigplugin.o
+    $(BUILD)/stb_impl.o $(BUILD)/zbic.o $(BUILD)/sigplugin.o $(BUILD)/standinmod.o
 HEADERS := $(wildcard source/*.h) $(wildcard source/compat/*.h)
 
 $(BUILD)/%.o: source/%.c $(HEADERS) | $(BUILD)
@@ -34,6 +34,9 @@ $(BUILD)/compat_%.o: source/compat/%.c $(HEADERS) | $(BUILD)
 	$(PREFIX)gcc $(CFLAGS) -O3 -c $< -o $@
 
 $(BUILD)/sigplugin.o: source/sigplugin.S plugin/seedswap-sig.nso | $(BUILD)
+	$(PREFIX)gcc $(ARCH) -c $< -o $@
+
+$(BUILD)/standinmod.o: source/standinmod.S standin/standin.nso | $(BUILD)
 	$(PREFIX)gcc $(ARCH) -c $< -o $@
 
 $(BUILD)/stb_impl.o: source/stb_impl.c source/stb_cfg.h | $(BUILD)

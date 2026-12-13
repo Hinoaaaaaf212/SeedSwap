@@ -481,6 +481,26 @@ int save_get_size(const Uid *uid, int64_t *data, int64_t *journal) {
     return 0;
 }
 
+int save_create_device(uint64_t title, int64_t size, int64_t journal) {
+    FsSaveDataAttribute attr = {0};
+    attr.application_id = title;
+    attr.save_data_type = FsSaveDataType_Device;
+    FsSaveDataCreationInfo create = {0};
+    create.save_data_size = size > 0 ? size : 4 * 1024 * 1024;
+    create.journal_size = journal > 0 ? journal : 4 * 1024 * 1024;
+    create.available_size = 0x4000;
+    create.owner_id = title;
+    create.save_data_space_id = FsSaveDataSpaceId_User;
+    FsSaveDataMetaInfo meta = {0};
+    Result rc = fsCreateSaveDataFileSystem(&attr, &create, &meta);
+    if (rc == MAKERESULT(2, 2)) return 0;
+    if (R_FAILED(rc)) {
+        set_err("create the device save", rc);
+        return -1;
+    }
+    return 1;
+}
+
 int save_extend(const Uid *uid, int64_t data, int64_t journal) {
     if (never_open(uid)) { snprintf(g_err, sizeof(g_err), "refused: not the play user's save"); return -1; }
     if (g_save_open) { snprintf(g_err, sizeof(g_err), "the save is open"); return -1; }
@@ -776,17 +796,19 @@ static void apps_ncm_probe(u64 app_id, char *name, size_t cap, bool *is_edition)
     ncmExit();
 }
 
-int apps_list(AppEntry *out, int max) {
+int apps_list(AppEntry **out) {
+    *out = NULL;
     if (R_FAILED(nsInitialize())) return -1;
     NsApplicationControlData *cd = malloc(APPS_CONTROL_SIZE);
     NsApplicationRecord recs[32];
-    int n = 0, named = 0;
+    int n = 0, cap = 0, named = 0;
+    bool full = false;
     Result last_rc = 0;
-    for (s32 offset = 0; cd && n < max;) {
+    for (s32 offset = 0; cd && !full;) {
         s32 got = 0;
         if (R_FAILED(nsListApplicationRecord(recs, 32, offset, &got)) || got <= 0) break;
-        for (s32 i = 0; i < got && n < max; i++) {
-            AppEntry *e = &out[n++];
+        for (s32 i = 0; i < got && !(full = !grow(out, &cap, n + 1, sizeof(AppEntry))); i++) {
+            AppEntry *e = &(*out)[n++];
             memset(e, 0, sizeof(*e));
             e->id = recs[i].application_id;
             e->platform = -1;
@@ -813,7 +835,7 @@ int apps_list(AppEntry *out, int max) {
     app_log("apps: %d of %d names from control data", named, n);
     if (named < n && last_rc)
         app_log("apps: control data failed for %d game(s), last 0x%x", n - named, (unsigned)last_rc);
-    apps_titles(out, n);
+    apps_titles(*out, n);
     nsExit();
     return n;
 }
@@ -1338,7 +1360,7 @@ int home_record_list(uint64_t app, uint8_t (*out)[24], int max, int *n) {
         .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_Out},
         .buffers = {{out, 24 * (size_t)max}});
     if (R_FAILED(rc)) return home_fail("list the game's HOME entry", rc);
-    if (got < 0 || got >= max) return home_fail("list the game's HOME entry (too many parts)", 0);
+    if (got < 0 || got > max) return home_fail("list the game's HOME entry", 0);
     *n = got;
     return 0;
 }

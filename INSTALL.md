@@ -72,7 +72,7 @@ the ban warning at the top first.
    start kaiHEN, open SeedSwap and do step 2 again.
 4. Start the game from HOME.
 
-- It starts only while kaiHEN runs. After every restart, start kaiHEN and open SeedSwap once, then start
+- It starts only while kaiHEN runs. If it doesn't start after a restart, open SeedSwap once, then start
   the game.
 - It has its own save, separate from the copy in SeedSwap's library.
 - To add DLC, put the DLC dumps in `SD:/switch/seedswap/nsp/`, pick the game in **HOME** and choose
@@ -117,7 +117,7 @@ Don't install system updates: kaiHEN needs firmware 23.0.1.
 | The Homebrew Menu doesn't open | kaiHEN isn't running. Start it first, then hold **R** while you start a game. |
 | "kaiHEN's LayeredFS isn't on" | Use kaiHEN 20261201.1. `SD:/kaihen/layeredfs/status.txt` says why it's off. |
 | A game finds no save | Start the host on the play user. |
-| A game on HOME doesn't start | After a restart, start kaiHEN and open SeedSwap once first. Added with SeedSwap 1.1.0 or older? Add it again. |
+| A game on HOME doesn't start | Open SeedSwap once, then start it again. Added with SeedSwap 1.1.0 or older? Add it again. |
 | Black screen and the console stops after you put a game on HOME with SeedSwap 1.3.0 | On a PC, delete `SD:/kaihen/plugins/seedswap-sig.nso` and copy SeedSwap 1.3.1 to the SD card. |
 | "Games on HOME need kaiHEN 20261201.1 or newer" | Update kaiHEN to 20261201.1, then restart. |
 | A dump doesn't convert | SeedSwap says why. The **Log** page has details. |

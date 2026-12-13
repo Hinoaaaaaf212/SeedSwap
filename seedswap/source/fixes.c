@@ -1667,8 +1667,8 @@ static const FixDef FIXES[] = {
      {{"e0f3ccfaf50065ae4ea01eb5aeb13b1a", "v131072: starts on a console with these two changes (nx2-flow issue 52)"}}},
 };
 
-int fixes_apply(uint64_t program_id, const uint64_t *other_saves, int nother, bool auto_logo, FixModule *modules,
-                int count, FixRecord *out, int max, unsigned *changed) {
+int fixes_apply(uint64_t program_id, const uint64_t *other_saves, int nother, bool auto_logo, bool keep_romfs_probe,
+                FixModule *modules, int count, FixRecord *out, int max, unsigned *changed) {
     *changed = 0;
     NsoImage *main = NULL, *sdk = NULL;
     int main_i = -1, sdk_i = -1;
@@ -1713,7 +1713,7 @@ int fixes_apply(uint64_t program_id, const uint64_t *other_saves, int nother, bo
                 wanted = has_mount || has_query;
             }
         } else if (is_s2e_conorig) {
-            wanted = (program_id >> 56) == 0x04 && main && !nso_is32(main) &&
+            wanted = !keep_romfs_probe && (program_id >> 56) == 0x04 && main && !nso_is32(main) &&
                      find_s2e_merged_conorig(main, NULL, NULL, NULL);
         }
         if (!wanted) continue;

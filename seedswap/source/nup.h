@@ -13,6 +13,7 @@ typedef struct {
     uint32_t version;
     bool update;
     bool addon;
+    bool merged_romfs;
     uint32_t root, exefs, romfs;
 } NupTitle;
 

@@ -157,42 +157,125 @@ static uint32_t store_language_mask(json_object *list) {
     return mask;
 }
 
-uint32_t titleinfo_parse_store_languages(const char *html, uint64_t id) {
+static json_object *store_apollo_state(const char *html, json_object **page_out) {
+    *page_out = NULL;
     const char *script = strstr(html, "<script id=\"__NEXT_DATA__\"");
     const char *start = script ? strchr(script, '>') : NULL;
-    if (!start) return 0;
+    if (!start) return NULL;
     start++;
     const char *end = strstr(start, "</script>");
-    if (!end || end - start > PAGE_MAX) return 0;
+    if (!end || end - start > PAGE_MAX) return NULL;
 
     json_tokener *tok = json_tokener_new();
-    if (!tok) return 0;
+    if (!tok) return NULL;
     json_object *page = json_tokener_parse_ex(tok, start, (int)(end - start));
     json_tokener_free(tok);
+
+    json_object *state = NULL;
+    if (!page || json_pointer_get(page, "/props/pageProps/initialApolloState", &state) != 0 ||
+        !json_object_is_type(state, json_type_object)) {
+        json_object_put(page);
+        return NULL;
+    }
+    *page_out = page;
+    return state;
+}
+
+static bool s2e_url_key_ok(const char *s, size_t len) {
+    if (!len || len > 256) return false;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (!isalnum(c) && c != '-' && c != '_') return false;
+    }
+    return true;
+}
+
+uint32_t titleinfo_parse_store_languages(const char *html, uint64_t id) {
+    json_object *page = NULL;
+    json_object *state = store_apollo_state(html, &page);
+    if (!state) return 0;
 
     char expected[17];
     snprintf(expected, sizeof(expected), "%016llx", (unsigned long long)id);
     uint32_t mask = 0;
-    json_object *state = NULL;
-    if (page && json_pointer_get(page, "/props/pageProps/initialApolloState", &state) == 0 &&
-        json_object_is_type(state, json_type_object)) {
-        json_object_object_foreach(state, key, product) {
-            if (strncmp(key, "Product:", 8) || !json_object_is_type(product, json_type_object)) continue;
-            json_object *app = json_object_object_get(product, "applicationId");
-            if (!json_object_is_type(app, json_type_string) || json_object_get_string_len(app) != 16 ||
-                strcasecmp(json_object_get_string(app), expected)) continue;
-            json_object *list = json_object_object_get(product, "supportedLanguages");
-            if (!list) continue;
-            uint32_t found = store_language_mask(list);
-            if (!found || (mask && mask != found)) {
-                mask = 0;
-                break;
-            }
-            mask = found;
+    json_object_object_foreach(state, key, product) {
+        if (strncmp(key, "Product:", 8) || !json_object_is_type(product, json_type_object)) continue;
+        json_object *app = json_object_object_get(product, "applicationId");
+        if (!json_object_is_type(app, json_type_string) || json_object_get_string_len(app) != 16 ||
+            strcasecmp(json_object_get_string(app), expected)) continue;
+        json_object *list = json_object_object_get(product, "supportedLanguages");
+        if (!list) continue;
+        uint32_t found = store_language_mask(list);
+        if (!found || (mask && mask != found)) {
+            mask = 0;
+            break;
         }
+        mask = found;
     }
     json_object_put(page);
     return mask;
+}
+
+bool titleinfo_parse_store_s2e(const char *html, uint64_t id, char *url_key, size_t url_key_n, char *name,
+                               size_t name_n) {
+    if (url_key && url_key_n) url_key[0] = 0;
+    if (name && name_n) name[0] = 0;
+    json_object *page = NULL;
+    json_object *state = store_apollo_state(html, &page);
+    if (!state) return false;
+
+    char expected[17];
+    snprintf(expected, sizeof(expected), "%016llx", (unsigned long long)(id & ~0xfffull));
+    bool ok = false;
+    json_object_object_foreach(state, key, product) {
+        if (strncmp(key, "Product:", 8) || !json_object_is_type(product, json_type_object)) continue;
+        json_object *app = json_object_object_get(product, "applicationId");
+        if (!json_object_is_type(app, json_type_string) || json_object_get_string_len(app) != 16 ||
+            strcasecmp(json_object_get_string(app), expected)) continue;
+        json_object *main_uk = json_object_object_get(product, "urlKey");
+        const char *main_uk_s = json_object_is_type(main_uk, json_type_string) ? json_object_get_string(main_uk) : NULL;
+        json_object *vars = json_object_object_get(product, "variations");
+        if (!json_object_is_type(vars, json_type_array)) continue;
+        for (size_t i = 0; i < json_object_array_length(vars); i++) {
+            json_object *var = json_object_array_get_idx(vars, i);
+            if (!json_object_is_type(var, json_type_object)) continue;
+            json_object *pobj = json_object_object_get(var, "product");
+            json_object *ref = json_object_is_type(pobj, json_type_object) ? json_object_object_get(pobj, "__ref") : NULL;
+            if (!json_object_is_type(ref, json_type_string)) continue;
+            json_object *cand = json_object_object_get(state, json_object_get_string(ref));
+            if (!json_object_is_type(cand, json_type_object)) continue;
+            json_object *plat = json_object_object_get(cand, "platform");
+            json_object *pref = json_object_is_type(plat, json_type_object) ? json_object_object_get(plat, "__ref") : NULL;
+            if (json_object_is_type(pref, json_type_string))
+                plat = json_object_object_get(state, json_object_get_string(pref));
+            json_object *code = json_object_is_type(plat, json_type_object) ? json_object_object_get(plat, "code") : NULL;
+            if (!json_object_is_type(code, json_type_string) ||
+                strcmp(json_object_get_string(code), "NINTENDO_SWITCH_2")) continue;
+            json_object *nsuid = json_object_object_get(cand, "nsuid");
+            if (!json_object_is_type(nsuid, json_type_string) ||
+                strncmp(json_object_get_string(nsuid), "7001", 4)) continue;
+            json_object *uk = json_object_object_get(cand, "urlKey");
+            if (!json_object_is_type(uk, json_type_string)) continue;
+            const char *uk_s = json_object_get_string(uk);
+            size_t uk_l = (size_t)json_object_get_string_len(uk);
+            if (!s2e_url_key_ok(uk_s, uk_l)) continue;
+            if (main_uk_s && !strcmp(uk_s, main_uk_s)) continue;
+            if (url_key && url_key_n) {
+                if (uk_l >= url_key_n) continue;
+                memcpy(url_key, uk_s, uk_l + 1);
+            }
+            if (name && name_n) {
+                json_object *nm = json_object_object_get(cand, "name");
+                if (json_object_is_type(nm, json_type_string))
+                    plain_text(json_object_get_string(nm), (size_t)json_object_get_string_len(nm), name, name_n);
+            }
+            ok = true;
+            break;
+        }
+        if (ok) break;
+    }
+    json_object_put(page);
+    return ok;
 }
 
 static bool nintendo_host(const char *host) {
@@ -413,6 +496,26 @@ bool titleinfo_baseline_jpeg(const uint8_t *d, size_t n, int size) {
     return false;
 }
 
+static uint64_t s1_counterpart(uint64_t id) {
+    return (id >> 56) == 0x04 ? (id & 0x00fffffffffff000ull) | 0x0100000000000000ull : 0;
+}
+
+static bool fetch_text(const char *url, char **out, HttpsProgressFn progress, void *user, char *err, size_t errn) {
+    *out = NULL;
+    uint8_t *page = NULL;
+    size_t n = 0;
+    if (!plat_https_get(url, &page, &n, PAGE_MAX, progress, user, err, errn)) return false;
+    char *text = realloc(page, n + 1);
+    if (!text) {
+        free(page);
+        snprintf(err, errn, "Not enough memory.");
+        return false;
+    }
+    text[n] = 0;
+    *out = text;
+    return true;
+}
+
 static void page_url(uint64_t id, char *out, size_t n) {
     snprintf(out, n, "https://switchbrew.org/w/index.php?title=%s&action=raw",
              (id >> 56) == 0x04 ? "Switch_2:_Title_list/Games" : "Title_list/Games");
@@ -422,49 +525,76 @@ bool titleinfo_fetch_name(uint64_t id, char *out, size_t outn, HttpsProgressFn p
                           size_t errn) {
     char url[160];
     page_url(id, url, sizeof(url));
-    uint8_t *page = NULL;
-    size_t n = 0;
-    if (!plat_https_get(url, &page, &n, PAGE_MAX, progress, user, err, errn)) return false;
-    char *text = realloc(page, n + 1);
-    if (!text) {
-        free(page);
-        snprintf(err, errn, "Not enough memory.");
-        return false;
-    }
-    text[n] = 0;
+    char *text = NULL;
+    if (!fetch_text(url, &text, progress, user, err, errn)) return false;
     bool ok = titleinfo_parse_switchbrew(text, id, out, outn);
+    if (!ok) {
+        uint64_t s1 = s1_counterpart(id);
+        if (s1) ok = titleinfo_parse_switchbrew(text, s1, out, outn);
+    }
     free(text);
     if (!ok) snprintf(err, errn, "switchbrew's title list has no name for %016llX.", (unsigned long long)id);
     return ok;
 }
 
-bool titleinfo_fetch_icon(uint64_t id, uint8_t **jpeg, size_t *jn, char *publisher, size_t publisher_n,
-                          uint32_t *languages, HttpsProgressFn progress, void *user, char *err, size_t errn) {
+bool titleinfo_fetch_icon(uint64_t id, uint8_t **jpeg, size_t *jn, char *name, size_t name_n, char *publisher,
+                          size_t publisher_n, uint32_t *languages, HttpsProgressFn progress, void *user, char *err,
+                          size_t errn) {
     *jpeg = NULL;
     *jn = 0;
+    if (name && name_n) name[0] = 0;
     if (publisher && publisher_n) publisher[0] = 0;
     if (languages) *languages = 0;
     char url[1100], image[1100];
-    snprintf(url, sizeof(url), "https://ec.nintendo.com/apps/%016llx/US", (unsigned long long)(id & ~0xfffull));
-    uint8_t *page = NULL;
-    size_t n = 0;
-    if (!plat_https_get(url, &page, &n, PAGE_MAX, progress, user, err, errn)) return false;
-    char *text = realloc(page, n + 1);
-    if (!text) {
-        free(page);
-        snprintf(err, errn, "Not enough memory.");
-        return false;
+    uint64_t base = id & ~0xfffull, s1 = s1_counterpart(id);
+    snprintf(url, sizeof(url), "https://ec.nintendo.com/apps/%016llx/US", (unsigned long long)base);
+    char *text = NULL;
+    bool used_s1 = false;
+    if (!fetch_text(url, &text, progress, user, err, errn)) {
+        if (!s1 || !strcmp(err, "Stopped.")) return false;
+        snprintf(url, sizeof(url), "https://ec.nintendo.com/apps/%016llx/US", (unsigned long long)s1);
+        if (!fetch_text(url, &text, progress, user, err, errn)) return false;
+        used_s1 = true;
     }
-    text[n] = 0;
     bool found = titleinfo_parse_store_icon(text, image, sizeof(image));
     if (publisher && publisher_n) titleinfo_parse_store_publisher(text, publisher, publisher_n);
-    if (languages) *languages = titleinfo_parse_store_languages(text, id & ~0xfffull);
+    if (languages) *languages = titleinfo_parse_store_languages(text, used_s1 ? s1 : base);
+    if (used_s1) {
+        char url_key[257] = "", s2_name[128] = "";
+        if (titleinfo_parse_store_s2e(text, s1, url_key, sizeof(url_key), s2_name, sizeof(s2_name))) {
+            if (name && name_n && s2_name[0]) snprintf(name, name_n, "%s", s2_name);
+            snprintf(url, sizeof(url), "https://www.nintendo.com/us/store/products/%s/", url_key);
+            char *s2_text = NULL, s2_err[200] = "";
+            if (fetch_text(url, &s2_text, progress, user, s2_err, sizeof(s2_err))) {
+                char s2_image[1100];
+                if (titleinfo_parse_store_icon(s2_text, s2_image, sizeof(s2_image))) {
+                    snprintf(image, sizeof(image), "%s", s2_image);
+                    found = true;
+                }
+                if (publisher && publisher_n) {
+                    char s2_pub[256];
+                    if (titleinfo_parse_store_publisher(s2_text, s2_pub, sizeof(s2_pub)))
+                        snprintf(publisher, publisher_n, "%s", s2_pub);
+                }
+                if (languages) {
+                    uint32_t s2_lang = titleinfo_parse_store_languages(s2_text, s1);
+                    if (s2_lang) *languages = s2_lang;
+                }
+                free(s2_text);
+            } else if (!strcmp(s2_err, "Stopped.")) {
+                free(text);
+                snprintf(err, errn, "%s", s2_err);
+                return false;
+            }
+        }
+    }
     free(text);
     if (!found) {
         snprintf(err, errn, "Nintendo's US store has no icon for %016llX.", (unsigned long long)id);
         return false;
     }
     uint8_t *img = NULL;
+    size_t n = 0;
     if (!plat_https_get(image, &img, &n, ICON_MAX, progress, user, err, errn)) return false;
     if (titleinfo_baseline_jpeg(img, n, TITLEINFO_ICON_SIZE)) {
         *jpeg = img;

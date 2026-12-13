@@ -8,7 +8,6 @@
 
 #define AOC_DIRECTORY "__aoc"
 #define AOC_MAX_INDEX 9999
-#define AOC_MAX_ADD_ONS 100
 #define AOC_NOT_FOUND 0x7D402u
 
 enum { AOC_COUNT, AOC_LIST, AOC_QUERY, AOC_MOUNT, AOC_TARGETS };
@@ -46,7 +45,7 @@ typedef struct {
     uint64_t streamed;
     uint8_t *tail;
     size_t tail_size;
-    uint64_t file_offset[AOC_MAX_ADD_ONS];
+    uint64_t *file_offset;
 } RomfsPlan;
 
 bool romfs_plan(RomfsReadFn read, void *user, const uint8_t header[0x50], uint64_t append_at, const char *directory,

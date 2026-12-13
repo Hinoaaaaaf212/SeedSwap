@@ -25,6 +25,9 @@ static const Pattern PATTERNS[SIG_SITES] = {
     {"NCA reader", {0x7f, 0x23, 0x03, 0xd5, 0xff, 0x03, 0x01, 0xd1, 0xfd, 0x7b, 0x02, 0xa9, 0xf4, 0x4f, 0x03, 0xa9,
                     0xfd, 0x83, 0x00, 0x91, 0x88, 0x1c, 0x00, 0x12, 0x1f, 0x05, 0x00, 0x71, 0xa0, 0x01, 0x00, 0x54},
      32, 0},
+    {"device save permission", {0x40, 0x63, 0x00, 0x91, 0x61, 0x02, 0x80, 0x52, 0xbb, 0xe1, 0xfe, 0x97, 0x68, 0x00,
+                                0x80, 0x52, 0x1f, 0x01, 0x20, 0x6a, 0x01, 0x02, 0x00, 0x54},
+     24, 20},
 };
 
 enum { FEATURE_CODEINFO = 3, FEATURE_READER = 4 };
@@ -176,14 +179,18 @@ static uint32_t get32(const uint8_t *p) {
     return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
 }
 
-int sig_program(const Sig *s, int f, uint8_t out[][16], int max) {
-    if (f < 0 || f >= SIG_SITES || !PROGRAMS[f].op || !s->site[f]) return -1;
-    const Program *p = &PROGRAMS[f];
+static uint64_t to26(uint32_t w, uint64_t from) {
+    return from + (uint64_t)((int64_t)((uint64_t)(w & 0x3ffffffu) << 38) >> 36);
+}
+
+static uint64_t to19(uint32_t w, uint64_t from) {
+    return from + (uint64_t)((int64_t)((uint64_t)((w >> 5) & 0x7ffffu) << 45) >> 43);
+}
+
+static int build(const Program *p, const uint64_t *caves, uint64_t site, uint8_t out[][16]) {
     int cave[MAX_PROGRAM], slot[MAX_PROGRAM];
     bool link[SIG_MAX_CAVES];
     int n = place(p, cave, slot, link);
-    if (n > max || n != s->cave_count[f]) return -1;
-    const uint64_t *caves = s->caves + s->first_cave[f];
     memset(out, 0, (size_t)n * 16);
     uint64_t at[MAX_PROGRAM];
     for (int i = 0; i < p->len; i++) at[i] = caves[cave[i]] + (uint64_t)slot[i] * 4;
@@ -194,7 +201,7 @@ int sig_program(const Sig *s, int f, uint8_t out[][16], int max) {
         case K_B:
         case K_BL: w = imm26(w, at[i], at[op->target]); break;
         case K_C19: w = imm19(w, at[i], at[op->target]); break;
-        case K_BACK: w = imm26(w, at[i], s->site[f] + 4); break;
+        case K_BACK: w = imm26(w, at[i], site + 4); break;
         default: break;
         }
         put32(out[cave[i]] + slot[i] * 4, w);
@@ -202,6 +209,13 @@ int sig_program(const Sig *s, int f, uint8_t out[][16], int max) {
     for (int c = 0; c + 1 < n; c++)
         if (link[c]) put32(out[c] + 12, imm26(0x14000000, caves[c] + 12, caves[c + 1]));
     return n;
+}
+
+int sig_program(const Sig *s, int f, uint8_t out[][16], int max) {
+    if (f < 0 || f >= SIG_SITES || !PROGRAMS[f].op || !s->site[f]) return -1;
+    int n = caves_needed(f);
+    if (n > max || n != s->cave_count[f]) return -1;
+    return build(&PROGRAMS[f], s->caves + s->first_cave[f], s->site[f], out);
 }
 
 uint32_t sig_replacement(const Sig *s, int f) {
@@ -267,6 +281,67 @@ static int find_caves(Sig *s, const SigOps *ops, uint8_t *buf, int f) {
     return 0;
 }
 
+static bool in_text(const Sig *s, uint64_t a) {
+    return !(a & 3) && a >= s->base && a + 16 <= s->base + s->size;
+}
+
+static bool read_program(const Sig *s, const SigOps *ops, int f, uint32_t word, uint64_t at[SIG_MAX_CAVES]) {
+    const Program *p = &PROGRAMS[f];
+    int cave[MAX_PROGRAM], slot[MAX_PROGRAM];
+    bool link[SIG_MAX_CAVES];
+    const int n = place(p, cave, slot, link);
+    if ((word & 0xfc000000u) != p->entry || n > SIG_MAX_CAVES) return false;
+    bool known[SIG_MAX_CAVES] = {false}, loaded[SIG_MAX_CAVES] = {false};
+    uint8_t now[SIG_MAX_CAVES][16], want[SIG_MAX_CAVES][16];
+    at[0] = to26(word, s->site[f]);
+    known[0] = true;
+    for (bool more = true; more;) {
+        more = false;
+        for (int c = 0; c < n; c++) {
+            if (!known[c] || loaded[c]) continue;
+            if (!in_text(s, at[c]) || ops->read(ops->ctx, at[c], now[c], 16)) return false;
+            loaded[c] = more = true;
+            for (int i = 0; i < p->len; i++) {
+                const Op *op = &p->op[i];
+                if (cave[i] != c || (op->kind != K_B && op->kind != K_BL && op->kind != K_C19)) continue;
+                const uint64_t from = at[c] + (uint64_t)slot[i] * 4;
+                const uint32_t w = get32(now[c] + slot[i] * 4);
+                const int t = op->target;
+                const uint64_t dest = (op->kind == K_C19 ? to19(w, from) : to26(w, from)) - (uint64_t)slot[t] * 4;
+                if (known[cave[t]] && at[cave[t]] != dest) return false;
+                at[cave[t]] = dest;
+                known[cave[t]] = true;
+            }
+            if (link[c] && c + 1 < n) {
+                const uint64_t dest = to26(get32(now[c] + 12), at[c] + 12);
+                if (known[c + 1] && at[c + 1] != dest) return false;
+                at[c + 1] = dest;
+                known[c + 1] = true;
+            }
+        }
+    }
+    for (int c = 0; c < n; c++)
+        if (!loaded[c]) return false;
+    build(p, at, s->site[f], want);
+    return !memcmp(now, want, (size_t)n * 16);
+}
+
+static bool adopt(Sig *s, const SigOps *ops, int f, uint32_t word) {
+    if (!PROGRAMS[f].op) return word == NOP;
+    uint64_t at[SIG_MAX_CAVES];
+    const int n = caves_needed(f);
+    if (s->ncaves + n > SIG_MAX_CAVES || !read_program(s, ops, f, word, at)) return false;
+    s->first_cave[f] = s->ncaves;
+    s->cave_count[f] = n;
+    for (int c = 0; c < n; c++) s->caves[s->ncaves++] = at[c];
+    s->staged |= 1u << f;
+    return true;
+}
+
+static bool like(const uint8_t *at, const Pattern *p) {
+    return !memcmp(at, p->bytes, p->at) && !memcmp(at + p->at + 4, p->bytes + p->at + 4, p->len - p->at - 4);
+}
+
 int sig_locate(Sig *s, const SigOps *ops, uint64_t base, uint64_t size) {
     memset(s, 0, sizeof(*s));
     for (int i = 0; i < SIG_SITES; i++) s->site_id[i] = -1;
@@ -284,6 +359,7 @@ int sig_locate(Sig *s, const SigOps *ops, uint64_t base, uint64_t size) {
     }
     int count[SIG_SITES] = {0};
     uint64_t hit[SIG_SITES] = {0};
+    uint32_t word[SIG_SITES] = {0};
     const uint64_t scan = size - 0x1000;
     for (uint64_t off = 0; off < scan; off += CHUNK) {
         uint64_t end = off + CHUNK < scan ? off + CHUNK : scan;
@@ -296,11 +372,12 @@ int sig_locate(Sig *s, const SigOps *ops, uint64_t base, uint64_t size) {
         }
         for (int f = 0; f < SIG_SITES; f++) {
             const Pattern *p = &PATTERNS[f];
+            const size_t key = p->at ? 0 : 4;
             for (uint64_t o = off; o < end && o + p->len <= we; o += 4)
-                if (buf[o - off] == p->bytes[0] && !memcmp(buf + (o - off), p->bytes, p->len)) {
+                if (buf[o - off + key] == p->bytes[key] && like(buf + (o - off), p)) {
                     if (!count[f]++) {
                         hit[f] = o;
-                        s->original[f] = get32(buf + (o - off) + p->at);
+                        word[f] = get32(buf + (o - off) + p->at);
                     }
                 }
         }
@@ -308,10 +385,19 @@ int sig_locate(Sig *s, const SigOps *ops, uint64_t base, uint64_t size) {
     for (int f = 0; f < SIG_SITES; f++) {
         if (count[f] != 1) continue;
         s->site[f] = base + hit[f] + PATTERNS[f].at;
-        s->found |= 1u << f;
+        s->original[f] = get32(PATTERNS[f].bytes + PATTERNS[f].at);
+        if (word[f] == s->original[f]) {
+            s->found |= 1u << f;
+        } else if (adopt(s, ops, f, word[f])) {
+            s->found |= 1u << f;
+            s->on |= 1u << f;
+            s->adopted |= 1u << f;
+        } else {
+            fail(s, SIG_ERR_NOT_FOUND, "FS's %s was already changed by something else", PATTERNS[f].name);
+        }
     }
     for (int f = 0; f < SIG_SITES; f++) {
-        if (!PROGRAMS[f].op || !(s->found & (1u << f))) continue;
+        if (!PROGRAMS[f].op || !(s->found & (1u << f)) || (s->adopted & (1u << f))) continue;
         int rc = find_caves(s, ops, buf, f);
         if (rc == SIG_ERR_NO_CAVES) {
             s->found &= ~(1u << f);
@@ -323,11 +409,9 @@ int sig_locate(Sig *s, const SigOps *ops, uint64_t base, uint64_t size) {
         }
     }
     free(buf);
-    if (!s->found) {
-        if (!s->result) fail(s, SIG_ERR_NOT_FOUND, "%s", "this FS has none of the code the patches change");
-        return s->result;
-    }
-    return 0;
+    if (!s->found && !s->result) fail(s, SIG_ERR_NOT_FOUND, "%s", "this FS has none of the code the patches change");
+    snprintf(s->note, sizeof(s->note), "%s", s->why);
+    return s->found ? 0 : s->result;
 }
 
 static int install_word(Sig *s, const SigOps *ops, int f) {
@@ -390,11 +474,35 @@ int sig_set(Sig *s, const SigOps *ops, uint32_t want) {
     want &= s->found;
     int rc = 0;
     for (int f = SIG_SITES - 1; f >= 0; f--)
-        if ((s->on & (1u << f)) && !(want & (1u << f)) && (rc = remove_word(s, ops, f))) return rc;
+        if ((s->on & (1u << f)) && !(want & (1u << f)) && !(s->adopted & (1u << f)) &&
+            (rc = remove_word(s, ops, f)))
+            return rc;
     for (int f = 0; f < SIG_SITES; f++) {
         if (!(want & (1u << f)) || (s->on & (1u << f))) continue;
         if (PROGRAMS[f].op && !(s->staged & (1u << f)) && (rc = stage_program(s, ops, f))) return rc;
         if ((rc = install_word(s, ops, f))) return rc;
     }
     return 0;
+}
+
+uint32_t sig_refresh(Sig *s, const SigOps *ops) {
+    uint32_t changed = 0;
+    for (int f = 0; f < SIG_SITES; f++) {
+        const uint32_t bit = 1u << f;
+        if (!(s->adopted & bit)) continue;
+        uint8_t w[4];
+        if (ops->read(ops->ctx, s->site[f], w, 4)) continue;
+        const uint32_t word = get32(w);
+        uint64_t at[SIG_MAX_CAVES];
+        if (word == sig_replacement(s, f) && (!PROGRAMS[f].op || read_program(s, ops, f, word, at))) continue;
+        s->adopted &= ~bit;
+        s->on &= ~bit;
+        s->staged &= ~bit;
+        if (word != s->original[f]) {
+            s->found &= ~bit;
+            snprintf(s->note, sizeof(s->note), "FS's %s was changed by something else", PATTERNS[f].name);
+        }
+        changed |= bit;
+    }
+    return changed;
 }

@@ -7,8 +7,6 @@
 #include "mods.h"
 #include "util.h"
 
-#define MAX_GAMES 48
-#define MAX_BACKUPS 40
 #define SEEDSOW_ID "seedsow"
 #define HOST_ID_PREFIX "host-"
 
@@ -24,7 +22,8 @@ typedef struct {
     bool slot;
     TreeStats slot_stats;
     CompatInfo compat;
-    char dlc[DLC_IDS_TEXT], dlc_names[DLC_NAMES_TEXT];
+    char *dlc;
+    char dlc_names[DLC_NAMES_TEXT];
     uint64_t compat_words[4];
     bool has_compat_words;
     bool dlc_removable;
@@ -34,10 +33,10 @@ typedef struct {
 typedef struct { char dir[128], when[32], game[24]; TreeStats st; } Backup;
 
 typedef struct {
-    Game games[MAX_GAMES];
-    int count;
-    Backup backups[MAX_BACKUPS];
-    int backup_count;
+    Game *games;
+    int count, cap;
+    Backup *backups;
+    int backup_count, backup_cap;
     HostSet hs;
     int host;
     bool host_chosen;
@@ -77,7 +76,7 @@ void lib_set_host(Library *L, int host);
 bool lib_host_served(const Library *L, const Host *h);
 const Host *lib_game_host(const Library *L, const Game *g);
 bool lib_game_files(const Library *L, int idx, char *exefs, size_t en, char *romfs, size_t rn);
-int lib_host_candidates(const Library *L, AppEntry *out, int max);
+int lib_host_candidates(const Library *L, AppEntry **out);
 bool lib_host_add(Library *L, uint64_t id, const char *name, char *err, size_t errn);
 bool lib_host_remove(Library *L, uint64_t id, char *err, size_t errn);
 const char *lib_move_blocker(const Library *L, int idx);
@@ -111,12 +110,11 @@ int lib_mods_scan(const Library *L, int idx, ModSet *out);
 const char *lib_mods_blocker(const Library *L, int idx);
 bool lib_mods_set_on(Library *L, int idx, const char *name, bool on);
 bool lib_mods_apply(Library *L, int idx, const ModSet *set, ProgressFn cb, ModResult *res, char *err, size_t errn);
-#define KAIHEN_TITLES_MAX 8
 typedef struct {
     uint64_t id;
     char name[64], dir[64], rec[64];
 } KaihenTitle;
-int lib_kaihen_titles(const Library *L, KaihenTitle *out, int max);
+int lib_kaihen_titles(const Library *L, KaihenTitle **out);
 const char *lib_console_name(uint64_t id);
 bool lib_is_edition(uint64_t id);
 void lib_log_error_reports(void);

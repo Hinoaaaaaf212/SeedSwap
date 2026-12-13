@@ -15,11 +15,9 @@
 #include "nupkg.h"
 #include "pkg.h"
 #include "stage.h"
+#include "stand.h"
 
-#define MAX_ITEMS 96
 #define MAX_METAS 2
-#define MAX_CODEINFO 8
-#define MAX_CONSOLE 512
 #define STORAGE_NAND 4
 #define STORAGE_SD 5
 #define CHUNK (4u << 20)
@@ -102,24 +100,38 @@ typedef struct {
     Pkg *pkg[2];
     Meta metas[MAX_METAS];
     int meta_count;
-    Item items[MAX_ITEMS];
-    int item_count;
-    uint64_t programs[MAX_CODEINFO];
-    int program_count;
-    CodeInfo infos[MAX_CODEINFO];
-    int info_count;
+    Item *items;
+    int item_count, item_cap;
+    uint64_t *programs;
+    int program_count, program_cap;
+    CodeInfo *infos;
+    int info_count, info_cap;
     HomeInstall info;
     Donor donor;
     uint8_t *fitted_npdm;
     size_t fitted_npdm_n;
+    bool device_save;
+    int64_t device_size, device_journal;
+    uint8_t *stand_game;
+    size_t stand_game_n;
+    unsigned stand_slots;
     const uint8_t *icon;
     size_t icon_n;
     bool icon_used, icon_kept;
     HomeTarget t;
-    uint8_t console[MAX_CONSOLE][24];
-    int console_n;
-    bool keep[MAX_CONSOLE];
+    uint8_t (*console)[24];
+    int console_n, console_cap;
+    bool *keep;
 } Job;
+
+static bool console_room(Job *j, int need) {
+    int cap = j->console_cap;
+    return grow(&j->keep, &cap, need, sizeof(bool)) && grow(&j->console, &j->console_cap, need, 24);
+}
+
+static CodeInfo *info_add(Job *j) {
+    return grow(&j->infos, &j->info_cap, j->info_count + 1, sizeof(CodeInfo)) ? &j->infos[j->info_count++] : NULL;
+}
 
 static bool exefs_npdm(Nca *n, uint8_t **out, size_t *size, uint64_t *room);
 static bool find_donor(const uint8_t *game, size_t gn, uint64_t room, bool s1, Donor *d, char *why, size_t whyn);
@@ -131,7 +143,14 @@ static bool patches_ready(char *err, size_t errn) {
         return false;
     }
     SigSource src = plat_signature_source();
-    if (src == SIGSRC_HEN || src == SIGSRC_PLUGIN) return true;
+    if (src == SIGSRC_HEN) return true;
+    if (src == SIGSRC_PLUGIN) {
+        int put = plat_signature_plugin_install();
+        if (put > 0) app_log("HOME: a new build of the signature patch plugin is on SD:" SIGCMD_PLUGIN_FILE
+                             " for the next start");
+        else if (put < 0) app_log("ERROR HOME: SD:" SIGCMD_PLUGIN_FILE " could not be written: %s", vfs_last_error());
+        return true;
+    }
     if (klfs_level() < 3) {
         snprintf(err, errn, "Games on HOME need kaiHEN 20261201.1 or newer.");
         return false;
@@ -171,7 +190,13 @@ static const char *base_name(const char *path) {
 static void job_close(Job *j) {
     free(j->donor.npdm);
     free(j->fitted_npdm);
+    free(j->stand_game);
     for (int i = 0; i < j->meta_count; i++) free(j->metas[i].cnmt);
+    free(j->items);
+    free(j->programs);
+    free(j->infos);
+    free(j->console);
+    free(j->keep);
     if (j->pkg[1] && j->pkg[1] != j->pkg[0]) pkg_close(j->pkg[1]);
     pkg_close(j->pkg[0]);
     for (int i = 0; i < 2; i++)
@@ -209,8 +234,8 @@ static uint8_t *cnmt_read(Pkg *p, int entry, size_t *size) {
 static int add_item(Job *j, Pkg *p, int entry, const uint8_t id[16], char *err, size_t errn) {
     for (int i = 0; i < j->item_count; i++)
         if (!memcmp(j->items[i].id, id, 16)) return i;
-    if (j->item_count >= MAX_ITEMS) {
-        snprintf(err, errn, "The game has more than %d files; that is more than SeedSwap handles.", MAX_ITEMS);
+    if (!grow(&j->items, &j->item_cap, j->item_count + 1, sizeof(Item))) {
+        snprintf(err, errn, "Not enough memory.");
         return -1;
     }
     Nca n;
@@ -343,6 +368,8 @@ static bool job_open(const char *base_path, const char *update_path, const char 
     if (pkg_control(base, patch ? upd : NULL, s2_edition ? 1 : 0, &ctl)) {
         snprintf(in->name, sizeof(in->name), "%s", ctl.name);
         snprintf(in->display_version, sizeof(in->display_version), "%s", ctl.display_version);
+        j->device_size = (int64_t)ctl.save_device;
+        j->device_journal = (int64_t)ctl.save_device_journal;
         pkg_control_free(&ctl);
     }
     if (!in->name[0]) nsp_name_from_file(base_path, in->name, sizeof(in->name));
@@ -394,12 +421,14 @@ static bool job_open(const char *base_path, const char *update_path, const char 
                             (unsigned long long)it->program_id, (unsigned long long)j->donor.id, j->donor.name);
                 }
             }
+            if (!j->device_save && read) j->device_save = npdm_wants_device_save(npdm, nn);
             free(npdm);
         }
         in->code_infos++;
         bool known = false;
         for (int k = 0; k < j->program_count; k++) known |= j->programs[k] == it->program_id;
-        if (!known && j->program_count < MAX_CODEINFO) j->programs[j->program_count++] = it->program_id;
+        if (!known && grow(&j->programs, &j->program_cap, j->program_count + 1, sizeof(uint64_t)))
+            j->programs[j->program_count++] = it->program_id;
     }
     return true;
 }
@@ -522,16 +551,17 @@ bool home_is_ours(uint64_t app) {
     return vfs_stat(VFS_SD, path, NULL, NULL) == 0;
 }
 
-int home_list(HomeInstall *out, int max) {
+int home_list(HomeInstall **out, int *cap) {
     VfsEntry *e = NULL;
     int count = 0, n = 0;
     if (vfs_list(VFS_SD, HOME_DIR, &e, &count)) return 0;
-    for (int i = 0; i < count && n < max; i++) {
+    for (int i = 0; i < count; i++) {
         if (e[i].is_dir || !ends_with(e[i].name, ".ini")) continue;
+        if (!grow(out, cap, n + 1, sizeof(HomeInstall))) break;
         char path[300];
         snprintf(path, sizeof(path), "%s/%s", HOME_DIR, e[i].name);
         char *t = read_text(VFS_SD, path, 64 * 1024);
-        if (t && parse_install(t, &out[n])) n++;
+        if (t && parse_install(t, &(*out)[n])) n++;
         free(t);
     }
     free(e);
@@ -974,8 +1004,13 @@ static bool undo(uint64_t app, const char *text, bool record, char *err, size_t 
                 FAIL("%s could not be deleted (%s).", path, vfs_last_error());
             old_codeinfo_path(program, path, sizeof(path));
             if (vfs_stat(VFS_SD, path, NULL, NULL) == 0) vfs_delete(VFS_SD, path);
+            klfs_dir(program, path, sizeof(path));
+            stand_clear(path, "home");
         }
     }
+    char sdir[64];
+    klfs_dir(app, sdir, sizeof(sdir));
+    stand_clear(sdir, "home");
     char dir[SS_PATH_MAX + 32];
     kept_dir(app, dir, sizeof(dir));
     if (vfs_stat(VFS_SD, dir, NULL, NULL) == 0 && vfs_rmtree(VFS_SD, dir))
@@ -1079,12 +1114,15 @@ static int fix_header(const Nca *n, uint8_t h[0xc00], char *err, size_t errn) {
 #define MADE_UP_SAVE (256ull << 20)
 #define MADE_UP_JOURNAL (128ull << 20)
 #define MADE_UP_TEMP (128ull << 20)
+#define MADE_UP_CACHE (64ull << 20)
+#define MADE_UP_CACHE_JOURNAL (16ull << 20)
 #define CONTROL_NO_BCAT 1
 #define CONTROL_SAVE 2
 #define CONTROL_NAME 4
 #define CONTROL_CLIPS 8
 #define CONTROL_LANGS 16
 #define CONTROL_ACD 32
+#define CONTROL_CACHE 64
 #define NACP_LANGS 0x302c
 
 typedef struct {
@@ -1206,7 +1244,10 @@ static int nacp_what(const uint8_t *nacp, char *name) {
     if (rd64(nacp + NACP_BCAT_SIZE) || memcmp(nacp + NACP_BCAT_PASS, zero, NACP_BCAT_PASS_LEN)) what |= CONTROL_NO_BCAT;
     if (!rd64(nacp + NACP_SAVE_USER) && !rd64(nacp + NACP_SAVE_USER + 8) && !rd64(nacp + NACP_SAVE_DEVICE) &&
         !rd64(nacp + NACP_SAVE_USER_MAX) && !rd64(nacp + NACP_CACHE_SIZE))
-        what |= CONTROL_SAVE;
+        what |= CONTROL_SAVE | CONTROL_CACHE;
+    else if (rd64(nacp + NACP_SAVE_USER) == MADE_UP_SAVE && rd64(nacp + NACP_SAVE_USER + 8) == MADE_UP_JOURNAL &&
+             !rd64(nacp + NACP_CACHE_SIZE))
+        what |= CONTROL_CACHE;
     bool named = nacp[0x3215] == 0 && pkg_name_made_up(nacp);
     if ((what & CONTROL_SAVE || named) && !nacp[NACP_VIDEO_CAPTURE]) what |= CONTROL_CLIPS;
     if (named) {
@@ -1232,6 +1273,13 @@ static void nacp_apply(uint8_t *c, int what) {
         wr64(c + NACP_SAVE_USER, MADE_UP_SAVE);
         wr64(c + NACP_SAVE_USER + 8, MADE_UP_JOURNAL);
         if (!rd64(c + NACP_TEMP_SIZE)) wr64(c + NACP_TEMP_SIZE, MADE_UP_TEMP);
+    }
+    if (what & CONTROL_CACHE) {
+        wr64(c + NACP_CACHE_SIZE, MADE_UP_CACHE);
+        wr64(c + NACP_CACHE_SIZE + 8, MADE_UP_CACHE_JOURNAL);
+        wr64(c + NACP_CACHE_SIZE + 16, MADE_UP_CACHE + MADE_UP_CACHE_JOURNAL);
+        c[NACP_CACHE_SIZE + 24] = 16;
+        c[NACP_CACHE_SIZE + 25] = 0;
     }
     if (what & CONTROL_CLIPS) c[NACP_VIDEO_CAPTURE] = 2;
     if (what & CONTROL_LANGS) wr32(c + NACP_LANGS, g_languages);
@@ -1306,14 +1354,16 @@ static int control_fix(Nca *n, uint8_t h[0xc00], Deltas *ds, char *name) {
     uint64_t lo = UINT64_MAX, hi = 0;
     if (w_root) {
         uint64_t at = (uint64_t)(root_nacp - img);
-        uint64_t rhi = at + (w_root & CONTROL_ACD ? 0x34f0u : w_root & CONTROL_SAVE ? NACP_TEMP_SIZE + 8
+        uint64_t rhi = at + (w_root & CONTROL_ACD ? 0x34f0u
+                             : w_root & (CONTROL_SAVE | CONTROL_CACHE) ? NACP_CACHE_SIZE + 0x1a
                              : NACP_BCAT_PASS + NACP_BCAT_PASS_LEN);
         if (at < lo) lo = at;
         if (rhi > hi) hi = rhi;
     }
     if (w_acd1) {
         uint64_t at = (uint64_t)(acd1_nacp - img);
-        uint64_t ahi = at + (w_acd1 & CONTROL_SAVE ? NACP_TEMP_SIZE + 8 : NACP_BCAT_PASS + NACP_BCAT_PASS_LEN);
+        uint64_t ahi = at + (w_acd1 & (CONTROL_SAVE | CONTROL_CACHE) ? NACP_CACHE_SIZE + 0x1a
+                             : NACP_BCAT_PASS + NACP_BCAT_PASS_LEN);
         if (at < lo) lo = at;
         if (ahi > hi) hi = ahi;
     }
@@ -1571,6 +1621,18 @@ static bool exefs_npdm(Nca *n, uint8_t **out, size_t *size, uint64_t *room) {
     *out = b;
     *size = (size_t)sz;
     return true;
+}
+
+static unsigned nca_module_slots(Nca *n) {
+    unsigned used = 0;
+    for (int k = 0; k < 10; k++) {
+        NcaSection s;
+        uint64_t at, sz;
+        char name[16];
+        snprintf(name, sizeof(name), "subsdk%d", k);
+        if (exefs_file(n, &s, name, &at, &sz, NULL, NULL)) used |= 1u << k;
+    }
+    return used;
 }
 
 static bool acid_range(const uint8_t *npdm, size_t n, uint32_t *off, uint32_t *size) {
@@ -2043,8 +2105,8 @@ static int ph_write(void *placeholder, uint64_t off, const void *buf, size_t n) 
 
 static bool header_finish(Job *j, const Item *it, const Nca *n, uint8_t h[0xc00], bool changed, bool signed_by_donor,
                           uint8_t enc[0xc00]) {
-    if (it->plain && h[0x205] == NCA_PROGRAM && j->info_count < MAX_CODEINFO) {
-        CodeInfo *ci = &j->infos[j->info_count++];
+    CodeInfo *ci = it->plain && h[0x205] == NCA_PROGRAM ? info_add(j) : NULL;
+    if (ci) {
         ci->program = rd64(h + 0x210);
         memset(ci->entry, 0, sizeof(ci->entry));
         fsha256(h + 0x200, 0x200, ci->entry);
@@ -2077,8 +2139,8 @@ static bool header_finish(Job *j, const Item *it, const Nca *n, uint8_t h[0xc00]
         aes128_xts_encrypt(it->pkg->header_key, 0, h, enc, 0xc00);
     } else if (changed) {
         aes128_xts_encrypt(it->pkg->header_key, 0, h, enc, 0xc00);
-        if (h[0x205] == NCA_PROGRAM && j->info_count < MAX_CODEINFO) {
-            CodeInfo *ci = &j->infos[j->info_count++];
+        CodeInfo *ci = h[0x205] == NCA_PROGRAM ? info_add(j) : NULL;
+        if (ci) {
             ci->program = rd64(h + 0x210);
             uint8_t *e = ci->entry;
             memset(e, 0, sizeof(ci->entry));
@@ -2383,6 +2445,10 @@ static bool install_item(Job *j, int index, ProgressFn cb, int64_t *done, bool *
     if (control & CONTROL_ACD) app_log("HOME: %s: control data cleared stale ACD/multi-program fields", n.e->name);
     bool signed_by_donor = false;
     if (it->plain && h[0x205] == NCA_PROGRAM && j->donor.npdm && it->donor_sig) {
+        if (!j->stand_game && exefs_npdm(&n, &j->stand_game, &j->stand_game_n, NULL)) {
+            j->stand_slots = nca_module_slots(&n);
+            if (j->t.files == HOME_FILES_LIBRARY) j->stand_slots |= exefs_module_slots(j->t.exefs);
+        }
         int r = donor_npdm(&n, h, &ds, &j->donor, &j->fitted_npdm, &j->fitted_npdm_n, err, errn);
         if (r < 0) {
             deltas_free(&ds);
@@ -2514,11 +2580,17 @@ static bool write_codeinfos(const Job *j, char *err, size_t errn) {
         bool before = false;
         for (int k = 0; k < p; k++) before |= (j->programs[k] & ~0xfffull) == folder;
         if (before) continue;
-        uint8_t data[MAX_CODEINFO * CODEINFO_ENTRY];
+        uint8_t data[KLFS_VERIFICATION_MAX * CODEINFO_ENTRY];
         int count = 0;
         for (int i = 0; i < j->info_count; i++)
-            if ((j->infos[i].program & ~0xfffull) == folder)
+            if ((j->infos[i].program & ~0xfffull) == folder) {
+                if (count == KLFS_VERIFICATION_MAX) {
+                    snprintf(err, errn, "The game has more than %d code files; kaiHEN checks at most %d.",
+                             KLFS_VERIFICATION_MAX, KLFS_VERIFICATION_MAX);
+                    return false;
+                }
                 memcpy(data + CODEINFO_ENTRY * count++, j->infos[i].entry, CODEINFO_ENTRY);
+            }
         if (!count) continue;
         char path[128], dir[64];
         klfs_dir(folder, dir, sizeof(dir));
@@ -2597,20 +2669,22 @@ static bool job_base_only(Job *j, const char *base_path, const char *keys_path, 
     HomeTarget t = j->t;
     const uint8_t *icon = j->icon;
     size_t icon_n = j->icon_n;
-    int n = j->console_n;
-    uint8_t (*c)[24] = malloc(24 * (size_t)(n + 1));
-    if (!c) {
-        snprintf(err, errn, "Not enough memory.");
-        return false;
-    }
-    memcpy(c, j->console, 24 * (size_t)n);
+    int n = j->console_n, cap = j->console_cap;
+    uint8_t (*c)[24] = j->console;
+    bool *keep = j->keep;
+    j->console = NULL;
+    j->keep = NULL;
+    j->console_n = j->console_cap = 0;
     job_close(j);
     bool ok = job_open(base_path, NULL, keys_path, j, err, errn) && job_target(j, &t, err, errn);
-    memcpy(j->console, c, 24 * (size_t)n);
+    free(j->console);
+    free(j->keep);
+    j->console = c;
+    j->keep = keep;
     j->console_n = n;
+    j->console_cap = cap;
     j->icon = icon;
     j->icon_n = icon_n;
-    free(c);
     return ok;
 }
 
@@ -2661,15 +2735,23 @@ static int check_free(Job *j, const char *base_path, const char *keys_path, char
         char *t = read_text(VFS_SD, path, 64 * 1024);
         int n = 0;
         uint8_t *c = t ? ini_records(t, "console=", &n) : NULL;
-        if (c && n) {
-            j->console_n = n < MAX_CONSOLE ? n : MAX_CONSOLE;
-            memcpy(j->console, c, 24 * (size_t)j->console_n);
+        if (c && n && console_room(j, n)) {
+            j->console_n = n;
+            memcpy(j->console, c, 24 * (size_t)n);
         }
         free(c);
         free(t);
     } else if (exists) {
-        int n = 0;
-        if (home_record_list(app, j->console, MAX_CONSOLE, &n)) {
+        int n = 0, r = 0;
+        for (int cap = 64; !r; cap *= 2) {
+            if (!console_room(j, cap)) {
+                snprintf(err, errn, "Not enough memory.");
+                return -1;
+            }
+            r = home_record_list(app, j->console, j->console_cap, &n);
+            if (!r && n < j->console_cap) break;
+        }
+        if (r) {
             snprintf(err, errn, "This game (%016llx) is already on the console, and its HOME entry can't be read (%s).",
                      (unsigned long long)app, home_last_error());
             return -1;
@@ -2825,6 +2907,12 @@ bool home_install(const char *base_path, const char *update_path, const char *ke
         if (!install_item(j, i, cb, &done, &stopped, err, errn)) goto close;
     if (cb && !cb(1.0f, "Adding the game to HOME")) { stopped = true; snprintf(err, errn, "Stopped."); goto close; }
     if (!write_codeinfos(j, err, errn)) goto close;
+    if (j->stand_game && j->fitted_npdm && npdm_program(j->stand_game, j->stand_game_n)) {
+        char sdir[64];
+        klfs_dir(npdm_program(j->stand_game, j->stand_game_n), sdir, sizeof(sdir));
+        if (mkdirs(VFS_SD, sdir))
+            stand_apply(sdir, j->stand_game, j->stand_game_n, j->fitted_npdm, j->fitted_npdm_n, j->stand_slots, "home");
+    }
     uint8_t keys[MAX_METAS][16];
     for (int i = 0; i < j->meta_count; i++) {
         size_t n = 0;
@@ -2852,6 +2940,13 @@ bool home_install(const char *base_path, const char *update_path, const char *ke
     if (!j->console_n && home_record_push(app, (const uint8_t (*)[16])keys, j->meta_count)) {
         snprintf(err, errn, "The HOME entry could not be added (%s).", home_last_error());
         goto close;
+    }
+    if (j->device_save) {
+        int made = save_create_device(app, j->device_size, j->device_journal);
+        if (made < 0)
+            app_log("HOME: %016llx: the device save could not be made (%s)", (unsigned long long)app, vfs_last_error());
+        else
+            app_log("HOME: %016llx: device save %s", (unsigned long long)app, made ? "made" : "already there");
     }
     if (home_launch_version(app, j->info.version)) app_log("HOME: launch version not set (%s)", home_last_error());
     if (home_control_invalidate(app)) app_log("HOME: name cache not cleared (%s)", home_last_error());
@@ -3040,9 +3135,9 @@ int home_set_icon(uint64_t app, const char *keys_path, const uint8_t *icon, size
         snprintf(err, errn, "The icon is over %u KB.", HOME_ICON_MAX / 1024);
         return -1;
     }
-    uint8_t keys[MAX_METAS][16], ids[MAX_ITEMS][16];
-    uint64_t sizes[MAX_ITEMS];
-    int kc = 0, ic = 0, changed = 0, r = -1;
+    uint8_t keys[MAX_METAS][16], (*ids)[16] = NULL;
+    uint64_t *sizes = NULL;
+    int kc = 0, ic = 0, id_cap = 0, size_cap = 0, changed = 0, r = -1;
     bool failed = false;
     for (const char *l = t; l && *l && kc < MAX_METAS; l = strchr(l, '\n') ? strchr(l, '\n') + 1 : NULL)
         if (!strncmp(l, "key=", 4) && unhex(l + 4, keys[kc], 16)) kc++;
@@ -3068,7 +3163,12 @@ int home_set_icon(uint64_t app, const char *keys_path, const uint8_t *icon, size
             const uint8_t *info = m + at + 0x18 * i;
             bool seen = false;
             for (int c = 0; c < ic; c++) seen |= !memcmp(ids[c], info, 16);
-            if (info[0x16] != CONTENT_CONTROL || seen || ic == MAX_ITEMS) continue;
+            if (info[0x16] != CONTENT_CONTROL || seen) continue;
+            if (!grow(&ids, &id_cap, ic + 1, 16) || !grow(&sizes, &size_cap, ic + 1, sizeof(*sizes))) {
+                snprintf(err, errn, "Not enough memory.");
+                failed = true;
+                break;
+            }
             memcpy(ids[ic], info, 16);
             sizes[ic] = 0;
             int got = control_set(app, ids[ic], kt, icon, icon_n, &sizes[ic], err, errn);
@@ -3110,6 +3210,8 @@ out:
     memset(kt, 0, strlen(kt));
     free(kt);
     free(m);
+    free(ids);
+    free(sizes);
     return r;
 }
 

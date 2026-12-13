@@ -3,12 +3,13 @@
 #include "model.h"
 #include "pkg.h"
 
-#define CONVERT_MAX_PROGRAMS 8
+#define CONVERT_MAX_PROGRAMS 256
 
 typedef struct {
     int index;
     uint64_t program_id;
     char name[128];
+    char publisher[96];
     char note[160];
     bool with_update;
     uint64_t romfs_size;

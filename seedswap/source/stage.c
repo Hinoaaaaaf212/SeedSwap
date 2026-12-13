@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "stage.h"
+#include "stand.h"
 
 #include "hosts.h"
 
@@ -551,6 +552,50 @@ static int cap_id(uint32_t v) {
     return k;
 }
 
+static bool sac_allows(const uint8_t *r, uint32_t n, const uint8_t *e) {
+    uint32_t want = (e[0] & 7) + 1;
+    for (uint32_t at = 0; at < n;) {
+        uint32_t len = (r[at] & 7) + 1;
+        if (at + 1 + len > n) break;
+        const uint8_t *name = r + at + 1;
+        if ((r[at] & 0x80) == (e[0] & 0x80)) {
+            if (name[len - 1] == '*' ? len - 1 <= want && !memcmp(name, e + 1, len - 1)
+                                     : len == want && !memcmp(name, e + 1, len))
+                return true;
+        }
+        at += 1 + len;
+    }
+    return false;
+}
+
+static int fit_services(uint8_t *aci, uint32_t aci_size, const uint8_t *allowed, uint32_t an, char *note, size_t noten) {
+    uint32_t off = rd32(aci + 0x28), size = rd32(aci + 0x2c);
+    if (!an || (uint64_t)off + size > aci_size) return 0;
+    uint8_t *s = aci + off;
+    uint32_t keep = 0, at = 0;
+    int dropped = 0;
+    while (at < size && s[at]) {
+        uint32_t len = (s[at] & 7) + 1;
+        if (at + 1 + len > size) break;
+        if (sac_allows(allowed, an, s + at)) {
+            memmove(s + keep, s + at, 1 + len);
+            keep += 1 + len;
+        } else {
+            size_t used = strlen(note);
+            snprintf(note + used, noten - used, "%s%s%.*s", used ? ", " : "", dropped ? "" : "services not signed removed: ",
+                     (int)len, (const char *)s + at + 1);
+            dropped++;
+        }
+        at += 1 + len;
+    }
+    if (!dropped) return 0;
+    memmove(s + keep, s + at, size - at);
+    keep += size - at;
+    memset(s + keep, 0, size - keep);
+    wr32(aci + 0x2c, keep);
+    return dropped;
+}
+
 int npdm_fit_acid(uint8_t *npdm, size_t n, char *note, size_t noten) {
     note[0] = 0;
     Npdm x;
@@ -592,6 +637,9 @@ int npdm_fit_acid(uint8_t *npdm, size_t n, char *note, size_t noten) {
         wr32(k + i, want);
         changed++;
     }
+    uint32_t sn;
+    const uint8_t *ds = region(x.acid, x.acid_size, x.acid_hdr + 0x28, &sn);
+    changed += fit_services(aci, x.aci_size, ds, sn, note, noten);
     return changed;
 }
 
@@ -614,6 +662,12 @@ static uint64_t fs_flags(const uint8_t *block, uint32_t block_size, uint32_t at)
     uint32_t n;
     const uint8_t *r = region(block, block_size, at, &n);
     return n >= 12 ? rd64(r + 4) : 0;
+}
+
+bool npdm_wants_device_save(const uint8_t *npdm, size_t n) {
+    Npdm x;
+    if (!npdm_open(npdm, n, &x)) return false;
+    return fs_flags(x.aci, x.aci_size, 0x20) >> 18 & 1;
 }
 
 typedef struct {
@@ -715,8 +769,11 @@ int stage_policy(const uint8_t *game, size_t game_size, const uint8_t *host, siz
     }
     if (missing[0]) {
         gaps = true;
-        snprintf(text, sizeof(text), "The game asks for system services that %s is not allowed to open: %s. Opening "
-                 "them fails; many games only use such services optionally and run anyway.", H, missing);
+        bool answered = game_size > 0x0c && (game[0x0c] & 1) && stand_missing(game, game_size, host, host_size, NULL, 0);
+        snprintf(text, sizeof(text), answered ? "The game asks for system services that %s is not allowed to open: %s. "
+                 "SeedSwap answers the ones a game can do without with an empty reply, so it can keep running without them."
+                 : "The game asks for system services that %s is not allowed to open: %s. Opening them fails; many games "
+                 "only use such services optionally and run anyway.", H, missing);
         n = add_line(out, n, max, POLICY_WARNING, text);
     }
     uint64_t host_fs = fs_flags(h.aci, h.aci_size, 0x20) & fs_flags(h.acid, h.acid_size, h.acid_hdr + 0x20);
