@@ -10,6 +10,7 @@
 typedef struct {
     uint64_t id;
     char hex[17];
+    uint64_t run;
     char name[64];
     char dir[64];
     bool npdm;
@@ -31,6 +32,7 @@ typedef struct {
 
 void hosts_load(HostSet *s);
 int hosts_find(const HostSet *s, uint64_t id);
+uint64_t hosts_kept_program(uint64_t id);
 void hosts_hex(uint64_t id, char out[17]);
 
 uint64_t npdm_program(const uint8_t *npdm, size_t n);

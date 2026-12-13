@@ -19,6 +19,7 @@
 
 static bool compat_paths(const Library *L, const Game *g, char *exefs, size_t en, char *gdir, size_t gn);
 static bool same_s2_app(uint64_t game_id, uint64_t host_id);
+static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 
 bool uid_protected(const Uid *u) { return users_protected(u); }
 
@@ -176,7 +177,7 @@ static void host_follow(const Host *h) {
 }
 
 static void host_dress(const Host *h, bool self) {
-    char exefs[128], err[200];
+    char exefs[128], err[200] = "";
     uint8_t *host = NULL, *game = NULL, *made = NULL;
     size_t hn = 0, gn = 0;
     if (!klfs_set_replace(h->dir, true)) app_log("ERROR host %s: romfs.replace could not be made", h->hex);
@@ -186,6 +187,16 @@ static void host_dress(const Host *h, bool self) {
     bool have = loaded && npdm_for_game(host, hn, game, gn, own, &made);
     if (!klfs_set_npdm(h->dir, have ? made : NULL, have ? hn : 0))
         app_log("ERROR host %s: exefs/main.npdm could not be %s", h->hex, have ? "written" : "removed");
+    if (have)
+        app_log("host %s: exefs/main.npdm made from %016llx's NPDM: system resource %u KB (host %u, game %u), stack %u KB "
+                "(%u, %u), memory for graphics %u MB (%u, %u), flags %02x (%02x, %02x)", h->hex,
+                (unsigned long long)h->run, (unsigned)rd32(made + 0x14) >> 10, (unsigned)rd32(host + 0x14) >> 10,
+                (unsigned)rd32(game + 0x14) >> 10, (unsigned)rd32(made + 0x1C) >> 10, (unsigned)rd32(host + 0x1C) >> 10,
+                (unsigned)rd32(game + 0x1C) >> 10, (unsigned)rd32(made + 0x10) >> 20, (unsigned)rd32(host + 0x10) >> 20,
+                (unsigned)rd32(game + 0x10) >> 20, made[0x0C], host[0x0C], game[0x0C]);
+    else
+        app_log("host %s: no exefs/main.npdm, the game starts with %016llx's own: %s", h->hex, (unsigned long long)h->run,
+                !h->npdm ? "its NPDM isn't known yet" : err[0] ? err : "the game's NPDM couldn't be read or merged");
     if (loaded) stand_apply(h->dir, game, gn, have ? made : host, hn, exefs_module_slots(exefs), "host");
     else stand_clear(h->dir, "host");
     free(host);
@@ -590,7 +601,7 @@ void lib_load(Library *L) {
         uint64_t program = 0;
         if (act && act->romfs_size >= 0 && act->romfs_size != h->overlay_romfs) {
             program = folder_program(h->dir);
-            if (program && (program == act->title_id || program == h->id)) {
+            if (program && (program == act->title_id || program == h->id || program == h->run)) {
                 host_note("host %s: %s's romfs.bin is %lld bytes, game.ini said %lld; exefs.nsp is program %016llx, "
                           "so it is that game", h->hex, act->id, (long long)h->overlay_romfs, (long long)act->romfs_size,
                           (unsigned long long)program);
@@ -1098,7 +1109,7 @@ const char *lib_kaihen_blocker(const Library *L, const KaihenTitle *t) {
     if (!L->hs.klfs_on) return lib_klfs_off(L);
     for (int i = 0; i < L->hs.count; i++) {
         const Host *h = &L->hs.list[i];
-        if ((h->id & ~0xfffull) != (t->id & ~0xfffull) || !h->overlay_present) continue;
+        if ((h->run & ~0xfffull) != (t->id & ~0xfffull) || !h->overlay_present) continue;
         snprintf(why, sizeof(why), "%s has a game in it. Switch it back to itself first.", h->name);
         return why;
     }
@@ -1128,17 +1139,28 @@ static const char *switch_blocker(const Library *L, int idx, bool moving) {
         return why;
     }
     if (!g->builtin) {
-        unsigned hns = (unsigned)(H->id >> 56), gns = (unsigned)(g->title_id >> 56);
+        unsigned hns = (unsigned)(H->run >> 56), gns = (unsigned)(g->title_id >> 56);
+        bool stuck = hns == 0x01 && lib_is_edition(H->id);
         if (!g->title_id && hns != 0x01)
             return "SeedSwap doesn't know this game's title ID, so it can't go in a Switch 2 host.";
-        if (g->title_id && gns != hns) {
-            snprintf(why, sizeof(why), "%s is a Switch %s title, so it only runs Switch %s games.", H->name,
-                     hns == 0x01 ? "1" : "2", hns == 0x01 ? "1" : "2");
+        if (g->title_id && gns != hns && !stuck) {
+            if (hns != H->id >> 56)
+                snprintf(why, sizeof(why), "%s starts its Switch 2 Edition, so it only runs Switch 2 games.", H->name);
+            else
+                snprintf(why, sizeof(why), "%s is a Switch %s title, so it only runs Switch %s games.", H->name,
+                         hns == 0x01 ? "1" : "2", hns == 0x01 ? "1" : "2");
             return why;
         }
-        if (hns == 0x01 && lib_is_edition(H->id)) {
-            snprintf(why, sizeof(why), "%s has its Switch 2 Edition installed, which starts instead, so it can't run "
-                     "another game. Choose another host (-).", H->name);
+        if (stuck) {
+            if (H->overlay_present)
+                snprintf(why, sizeof(why), "%s starts its Switch 2 Edition, so the game SeedSwap put in it never runs. "
+                         "Switch %s back to itself first; then it runs Switch 2 games.", H->name, H->name);
+            else if (hosts_find(&L->hs, (H->id & 0x00ffffffffffffffull) | 0x0400000000000000ull) >= 0)
+                snprintf(why, sizeof(why), "%s has its Switch 2 Edition installed, which starts instead, so it can't run "
+                         "another game. Its Switch 2 Edition is a host too: choose that one (-).", H->name);
+            else
+                snprintf(why, sizeof(why), "SeedSwap doesn't know which Switch 2 program %s starts yet. Hold R while you "
+                         "start %s, open SeedSwap from there once, and it can run Switch 2 games.", H->name, H->name);
             return why;
         }
     }
@@ -1370,7 +1392,7 @@ bool lib_host_adds_settings(const Game *g, const Host *H, char *desc, size_t n) 
     CompatWords host, own;
     char why[200];
     desc[0] = 0;
-    if (g->builtin || !g->title_id || cw_for_game(H->id, H->id, 0, &host, why, sizeof(why)) != CW_FOUND) return false;
+    if (g->builtin || !g->title_id || cw_for_game(H->run, H->run, 0, &host, why, sizeof(why)) != CW_FOUND) return false;
     uint64_t game[CW_FIELDS] = {0}, extra[CW_FIELDS];
     if (g->has_compat_words) memcpy(game, g->compat_words, sizeof(game));
     else if (cw_for_game(g->title_id, g->title_id, g->version_code > 0 ? (uint64_t)g->version_code : 0, &own, why,
@@ -1423,7 +1445,7 @@ bool lib_switch(Library *L, int idx, ProgressFn cb, char *err, size_t errn) {
         snprintf(exefs, sizeof(exefs), "%s/exefs.nsp", gdir);
         int changes = 0;
         char e2[300] = "";
-        if (H->id >> 56 == 0x04) {
+        if (H->run >> 56 == 0x04) {
         } else if (!hosts_patch_check(exefs, gdir, H->id, &changes, cb, e2, sizeof(e2))) {
             app_log("host patch check: %s", e2);
             snprintf(L->switch_note, sizeof(L->switch_note), "%s", e2);
@@ -1554,7 +1576,7 @@ bool lib_adopt_unknown(Library *L, int idx, char *err, size_t errn) {
     bool copy = false;
     for (int i = 0; i < L->count; i++)
         copy |= !L->games[i].unknown && !L->games[i].builtin && L->games[i].title_id == program;
-    if (program == h->id && !copy) program = 0;
+    if ((program == h->id || program == h->run) && !copy) program = 0;
     char id[24] = "", gdir[160] = "", when[32];
     for (int n = 1; n < 100 && !id[0]; n++) {
         if (!program) snprintf(id, sizeof(id), "kept-%d", n);
@@ -1676,6 +1698,12 @@ int lib_host_candidates(const Library *L, AppEntry **out) {
         uint64_t id = all[i].id;
         unsigned ns = (unsigned)(id >> 56);
         if (hosts_find(&L->hs, id) >= 0 || (ns != 0x01 && ns != 0x04) || (id & 0xfff)) continue;
+        if (ns == 0x01 && edition_in(all, n, id)) {
+            if (hosts_find(&L->hs, (id & 0x00ffffffffffffffull) | 0x0400000000000000ull) < 0 &&
+                grow(out, &cap, k + 1, sizeof(AppEntry)))
+                (*out)[k++] = all[i];
+            continue;
+        }
         if (L->hs.klfs_on && !klfs_serves(id)) continue;
         if (edition_in(all, n, id)) {
             editions++;

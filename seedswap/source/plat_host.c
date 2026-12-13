@@ -640,6 +640,11 @@ int plat_error_reports(ErrorReport *out, int max) {
     return n;
 }
 
+uint64_t plat_own_program(void) {
+    const char *p = getenv("SEEDSWAP_OWN_PROGRAM");
+    return p && strlen(p) == 16 ? strtoull(p, NULL, 16) : 0;
+}
+
 int apps_list(AppEntry **list) {
     const char *a = getenv("SEEDSWAP_APPS");
     *list = NULL;
