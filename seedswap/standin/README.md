@@ -2,9 +2,10 @@
 
 A small module SeedSwap adds to a game's code when the game asks for system services its host (or, on HOME,
 the donor whose signature it carries) is not allowed to open. Without it the console refuses the service and
-the game usually closes. With it, the game gets an empty reply instead: what it wanted the service for doesn't
-work, but the game keeps running. Services every game needs (graphics, input, files, audio and the like) are
-never answered this way.
+the game usually closes. With it, the module asks kaiHEN's service manager for the real service, which opens
+it with FS's rights, and hands that to the game. If kaiHEN can't give it, the game gets an empty reply instead:
+what it wanted the service for doesn't work, but the game keeps running. Services every game needs (graphics,
+input, files, audio and the like) are never answered with an empty reply.
 
 It goes in as `SD:/kaihen/contents/<title>/exefs/subsdkN` (kaiHEN gives it the next free module slot), only
 for 64-bit games that need it, with the host's list of allowed services written into it. SeedSwap takes it out

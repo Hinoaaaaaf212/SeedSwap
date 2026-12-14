@@ -771,7 +771,7 @@ int stage_policy(const uint8_t *game, size_t game_size, const uint8_t *host, siz
         gaps = true;
         bool answered = game_size > 0x0c && (game[0x0c] & 1) && stand_missing(game, game_size, host, host_size, NULL, 0);
         snprintf(text, sizeof(text), answered ? "The game asks for system services that %s is not allowed to open: %s. "
-                 "SeedSwap answers the ones a game can do without with an empty reply, so it can keep running without them."
+                 "SeedSwap's stand-in gets them through kaiHEN, or answers with an empty reply if that fails."
                  : "The game asks for system services that %s is not allowed to open: %s. Opening them fails; many games "
                  "only use such services optionally and run anyway.", H, missing);
         n = add_line(out, n, max, POLICY_WARNING, text);
