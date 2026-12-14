@@ -1138,6 +1138,14 @@ static bool extent_read(Romfs *r, const Extent *e, uint64_t skip, uint8_t *buf, 
     return nca_read_ctr(r->patch, r->ps.start + e->phys + skip, buf, n, e->upper);
 }
 
+static bool g_zero_tail_ok;
+
+static bool is_zero(const uint8_t *p, size_t n) {
+    for (size_t i = 0; i < n; i++)
+        if (p[i]) return false;
+    return true;
+}
+
 static bool blocks_ok(const uint8_t *table, uint64_t table_size, uint64_t first, const uint8_t *data, size_t size,
                       size_t block) {
     uint8_t digest[32];
@@ -1146,6 +1154,7 @@ static bool blocks_ok(const uint8_t *table, uint64_t table_size, uint64_t first,
         size_t n = size - at < block ? size - at : block;
         fsha256(data + at, n, digest);
         if (!memcmp(digest, table + 32 * i, 32)) continue;
+        if (g_zero_tail_ok && is_zero(data + at, n) && is_zero(table + 32 * i, 32)) continue;
         if (n == block) return false;
         FastSha256 ctx;
         fsha256_init(&ctx);
@@ -1543,6 +1552,7 @@ bool stage_romfs(Nca *base, Nca *patch, const char *path, ProgressFn cb, RomfsRe
             }
         }
     }
+    g_zero_tail_ok = r.packed;
     const uint8_t *master = r.fs + 0xc8;
     uint32_t master_size = rd32(r.fs + 0x10);
     uint8_t digest[32];
@@ -1551,6 +1561,7 @@ bool stage_romfs(Nca *base, Nca *patch, const char *path, ProgressFn cb, RomfsRe
                  blocks_ok(master, master_size, 0, hashes + r.off[0], (size_t)r.size[0], (size_t)1 << r.log2[0]);
     for (int l = 1; chain && l < d; l++)
         chain = blocks_ok(hashes + r.off[l - 1], r.size[l - 1], 0, hashes + r.off[l], (size_t)r.size[l], (size_t)1 << r.log2[l]);
+    g_zero_tail_ok = false;
     if (!chain) {
         fail(err, errn, patch ? "The update does not fit this base game: after combining the two, the game data's hash "
                                 "tree is wrong. The update was made for another base dump (another region or revision), "

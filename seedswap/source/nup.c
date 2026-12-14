@@ -348,7 +348,7 @@ Nup *nup_open(NupReadFn read, void *user, uint64_t size, char *err, size_t errn)
         }
         if (!ex || !ro || (!no_code && !name_is(n, dir_at(n, x->exefs), "exefs")) ||
             (!no_data && !name_is(n, dir_at(n, x->romfs), "romfs")) ||
-            (no_data && (rd32(root + 12) != 1 || rd32(dir_at(n, x->exefs) + 12)))) {
+            (no_data && rd32(root + 12) != 1)) {
             tree = false;
             break;
         }
@@ -396,7 +396,7 @@ Nup *nup_open(NupReadFn read, void *user, uint64_t size, char *err, size_t errn)
         goto bad;
     }
     n->newest = n->base;
-    bool empty_base = n->base >= 0 && n->titles[n->base].romfs == NUP_NONE;
+    bool empty_base = n->base >= 0 && n->titles[n->base].romfs == NUP_NONE && !rd32(dir_at(n, n->titles[n->base].exefs) + 12);
     for (int i = 0; n->base >= 0 && !empty_base && i < n->count; i++) {
         const NupTitle *x = &n->titles[i];
         const uint64_t base_id = n->titles[n->base].title_id;

@@ -19,7 +19,7 @@ typedef struct {
 } ConvertProgram;
 
 typedef struct {
-    char base_path[320], update_path[320];
+    char base_path[1024], update_path[1024];
     char base_file[128];
     uint64_t app_id;
     uint32_t base_version, update_version;

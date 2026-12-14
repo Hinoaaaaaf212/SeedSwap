@@ -36,6 +36,10 @@ struct PVfsFile { int fd; VfsRoot r; };
 const char *pvfs_last_error(void) { return g_err; }
 
 static void host_path(VfsRoot r, const char *path, char *out, size_t n) {
+    if (r == VFS_SD && !strncmp(path, "/@/", 3)) {
+        snprintf(out, n, "%s", path + 3);
+        return;
+    }
     snprintf(out, n, "%s%s", r == VFS_SAVE ? g_save_dir : g_sd, path);
 }
 

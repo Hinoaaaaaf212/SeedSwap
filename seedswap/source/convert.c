@@ -48,6 +48,12 @@ static void dumps_close(Dumps *d) {
     memset(d, 0, sizeof(*d));
 }
 
+#ifdef SEEDSWAP_PC
+#define SEEDSWAP_WHERE "on a PC"
+#else
+#define SEEDSWAP_WHERE "on the console"
+#endif
+
 static const char *base_name(const char *path) {
     const char *s = strrchr(path, '/');
     return s ? s + 1 : path;
@@ -828,7 +834,7 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
             snprintf(words_record, sizeof(words_record), "%016llx", (unsigned long long)words.record_id);
         }
     snprintf(notes, sizeof(notes), "%s%s%s", c->note, c->note[0] && res->warnings[0] ? " " : "", res->warnings);
-    snprintf(source, sizeof(source), "SeedSwap %s on the console: %s%s", SEEDSWAP_VERSION, plan->base_file,
+    snprintf(source, sizeof(source), "SeedSwap %s %s: %s%s", SEEDSWAP_VERSION, SEEDSWAP_WHERE, plan->base_file,
              have_patch ? " + update" : "");
     if (have_patch) snprintf(source + strlen(source), sizeof(source) - strlen(source), " v%u", plan->update_version);
     IniField f[32];

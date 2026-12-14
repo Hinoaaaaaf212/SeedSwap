@@ -14,6 +14,7 @@
 #include "nup.h"
 #include "nupkg.h"
 #include "pkg.h"
+#include "slim.h"
 #include "stage.h"
 #include "stand.h"
 
@@ -122,6 +123,7 @@ typedef struct {
     uint8_t (*console)[24];
     int console_n, console_cap;
     bool *keep;
+    Slim *slim[2];
 } Job;
 
 static bool console_room(Job *j, int need) {
@@ -199,8 +201,10 @@ static void job_close(Job *j) {
     free(j->keep);
     if (j->pkg[1] && j->pkg[1] != j->pkg[0]) pkg_close(j->pkg[1]);
     pkg_close(j->pkg[0]);
-    for (int i = 0; i < 2; i++)
+    for (int i = 0; i < 2; i++) {
+        slim_close(j->slim[i]);
         if (j->f[i]) vfs_close(j->f[i]);
+    }
     memset(j, 0, sizeof(*j));
 }
 
@@ -328,7 +332,11 @@ static bool job_open(const char *base_path, const char *update_path, const char 
         if (!j->f[i]) {
             snprintf(err, errn, "%s cannot be opened (%s).", base_name(paths[i]), vfs_last_error());
             ok = false;
-        } else if (!(j->pkg[i] = pkg_open(vfs_cb, j->f[i], (uint64_t)vfs_size(j->f[i]), keys, e2, sizeof(e2)))) {
+        } else if (slim_is_name(paths[i]) && !(j->slim[i] = slim_open(j->f[i], e2, sizeof(e2)))) {
+            snprintf(err, errn, "%s: %s", base_name(paths[i]), e2);
+            ok = false;
+        } else if (!(j->pkg[i] = j->slim[i] ? pkg_open(slim_read, j->slim[i], j->slim[i]->size, keys, e2, sizeof(e2))
+                                            : pkg_open(vfs_cb, j->f[i], (uint64_t)vfs_size(j->f[i]), keys, e2, sizeof(e2)))) {
             snprintf(err, errn, "%s: %s", base_name(paths[i]), e2);
             ok = false;
         }
@@ -2780,6 +2788,10 @@ static bool job_target(Job *j, const HomeTarget *t, char *err, size_t errn) {
     j->t = *t;
     j->info.where = t->where;
     j->info.files_sd = t->files == HOME_FILES_STUB || (t->files == HOME_FILES_DUMP && t->stub_package);
+    if (t->files == HOME_FILES_DUMP && !t->stub_package && (j->slim[0] || j->slim[1])) {
+        snprintf(err, errn, "A slim package goes on HOME only with the game's files kept in the library.");
+        return false;
+    }
     if (t->files == HOME_FILES_DUMP) return true;
     uint64_t files = 0x10000, extra = 0;
     if (t->files == HOME_FILES_LIBRARY) {

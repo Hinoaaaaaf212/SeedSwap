@@ -24,7 +24,8 @@ Needs firmware 23.0.1 and kaiHEN 20261201.1.
 
 ## Get started
 
-All you need is **`seedswap.nro`** from the [latest release](../../releases/latest).
+All you need is **`seedswap.nro`** from the [latest release](../../releases/latest). The release also has
+`seedswap-prepare.exe`, to prepare games on a PC (see below).
 
 1. Start kaiHEN 20261201.1 the way you already do: with rushinz's
    [seedsow-semi-untethered](https://gitlab.com/rushinz/seedsow-semi-untethered) (Seedsow Lullaby),
@@ -43,6 +44,22 @@ All you need is **`seedswap.nro`** from the [latest release](../../releases/late
 - Runs your games in place of Seedsow or any game you have installed (the host).
 - Puts a game on the HOME menu with its own icon, on the SD card or in system memory, with its DLC.
 - Builds mods into a game (romfs, exefs and patch folders, as for Atmosphère).
+- Prepares games on a Windows PC first (`seedswap-prepare.exe`), so the card never holds a dump and its converted copy together.
+
+## Prepare games on a PC
+
+Converting on the console needs room for the dump and the converted copy at the same time. A 100 GB game
+doesn't fit that way on a 200 GB card. **`seedswap-prepare.exe`** does the conversion on a Windows PC instead:
+one program, nothing to install.
+
+1. Open it and choose the game (`.nsp`, `.nsz`, `.xci`, `.xcz` or `.nup`; drag and drop works). The update next to
+   it, and your `prod.keys`, are found for you.
+2. Choose the output folder: your SD card, or any folder to copy over later.
+3. Press **Prepare game**. Only the converted game and a few MB go onto the card.
+4. Start SeedSwap on the console. It finds the prepared game and asks **Add ... to HOME?**: press A.
+
+Your keys are copied to a temporary folder while it works and deleted afterwards. They never leave the PC.
+`seedswap/pc/README.md` has the command line, and how to build the exe.
 
 ## Build it yourself
 
