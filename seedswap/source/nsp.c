@@ -119,10 +119,62 @@ static int cmp_nsp(const void *a, const void *b) {
 
 void nsp_sort(NspInfo *out, int count) { qsort(out, (size_t)count, sizeof(NspInfo), cmp_nsp); }
 
+static bool normalize_dir(const char *raw, char *out, size_t outn) {
+    if (!raw || outn < 2) return false;
+    while (*raw == ' ' || *raw == '\t') raw++;
+    size_t len = strlen(raw);
+    while (len && (raw[len - 1] == ' ' || raw[len - 1] == '\t' || raw[len - 1] == '\r' || raw[len - 1] == '\n')) len--;
+    if (len >= 5 && !strncasecmp(raw, "sdmc:", 5)) { raw += 5; len -= 5; }
+    else if (len >= 3 && !strncasecmp(raw, "sd:", 3)) { raw += 3; len -= 3; }
+    if (!len) return false;
+
+    size_t j = 0;
+    if (raw[0] != '/' && raw[0] != '\\') out[j++] = '/';
+    for (size_t i = 0; i < len; i++) {
+        char c = raw[i] == '\\' ? '/' : raw[i];
+        if (c == '/' && j > 0 && out[j - 1] == '/') continue;
+        if (j + 1 >= outn) return false;
+        out[j++] = c;
+    }
+    while (j > 1 && out[j - 1] == '/') j--;
+    out[j] = 0;
+    return j > 0;
+}
+
+static bool dir_seen(char seen[][256], int nseen, const char *dir) {
+    for (int i = 0; i < nseen; i++)
+        if (!strcasecmp(seen[i], dir)) return true;
+    return false;
+}
+
 int nsp_scan(NspInfo **out, int *cap) {
-    int count = 0;
-    scan_dir(NSP_DIR, out, cap, &count);
-    scan_dir("/", out, cap, &count);
+    int count = 0, nseen = 0;
+    char seen[34][256];
+    const char *defaults[] = {NSP_DIR, "/"};
+    for (size_t i = 0; i < sizeof(defaults) / sizeof(*defaults); i++) {
+        char dir[256];
+        if (normalize_dir(defaults[i], dir, sizeof(dir)) && !dir_seen(seen, nseen, dir)) {
+            snprintf(seen[nseen++], sizeof(seen[0]), "%s", dir);
+            scan_dir(dir, out, cap, &count);
+        }
+    }
+    char *cfg = read_text(VFS_SD, CONFIG_INI, 4096);
+    if (cfg) {
+        char raw[1024] = "";
+        if (ini_get(cfg, "dump_dirs", raw, sizeof(raw))) {
+            for (char *p = raw; p && *p && nseen < 34;) {
+                char *comma = strchr(p, ',');
+                if (comma) *comma = 0;
+                char dir[256];
+                if (normalize_dir(p, dir, sizeof(dir)) && !dir_seen(seen, nseen, dir)) {
+                    snprintf(seen[nseen++], sizeof(seen[0]), "%s", dir);
+                    scan_dir(dir, out, cap, &count);
+                }
+                p = comma ? comma + 1 : NULL;
+            }
+        }
+        free(cfg);
+    }
     if (count) nsp_sort(*out, count);
     return count;
 }
