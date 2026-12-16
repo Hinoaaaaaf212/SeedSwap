@@ -132,7 +132,7 @@ static int romfs_nros_mount(VfsFile *rf, const uint8_t header[0x50]) {
         if (nl < 4 || strncasecmp(name + nl - 4, ".nro", 4) || size < 0x80) continue;
         nros++;
         uint64_t base = h[9] + off;
-        uint8_t hdr[0x80], mod0[8], dyn[0x400];
+        uint8_t hdr[0x80], mod0[8], dyn[0x1000];
         int32_t rel;
         uint32_t m0;
         if (!read_at(rf, (int64_t)base, hdr, sizeof(hdr)) || memcmp(hdr + 0x10, "NRO0", 4)) continue;
@@ -140,9 +140,11 @@ static int romfs_nros_mount(VfsFile *rf, const uint8_t header[0x50]) {
         if (m0 + 8 > size || !read_at(rf, (int64_t)(base + m0), mod0, 8)) continue;
         memcpy(&rel, mod0 + 4, 4);
         int64_t d = (int64_t)m0 + rel;
-        if (d < 0 || (uint64_t)d + sizeof(dyn) > size || !read_at(rf, (int64_t)base + d, dyn, sizeof(dyn))) continue;
+        if (d < 0 || (uint64_t)d + 16 > size) continue;
+        size_t dn = (uint64_t)d + sizeof(dyn) > size ? (size_t)(size - (uint64_t)d) & ~(size_t)15 : sizeof(dyn);
+        if (!read_at(rf, (int64_t)base + d, dyn, dn)) continue;
         uint64_t str_at = 0, str_size = 0;
-        for (size_t i = 0; i + 16 <= sizeof(dyn); i += 16) {
+        for (size_t i = 0; i + 16 <= dn; i += 16) {
             uint64_t tag, val;
             memcpy(&tag, dyn + i, 8);
             memcpy(&val, dyn + i + 8, 8);

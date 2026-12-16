@@ -62,7 +62,7 @@ static bool syms_open(const NsoImage *nso, Syms *s) {
     uint64_t dyn = (uint64_t)mod0 + (uint64_t)(int64_t)(int32_t)rd32(nso->image + mod0 + 4);
     uint64_t hash = 0;
     bool has_hash = false;
-    for (int i = 0; i < 128 && dyn + 16 * (uint64_t)(i + 1) <= s->size; i++) {
+    for (int i = 0; i < DYN_MAX && dyn + 16 * (uint64_t)(i + 1) <= s->size; i++) {
         uint64_t tag = rd64(nso->image + dyn + 16 * i), val = rd64(nso->image + dyn + 16 * i + 8);
         if (!tag) break;
         switch (tag) {
@@ -300,6 +300,23 @@ static void scan_mount_rom_calls(const NsoImage *main, long stub, MountScan *ms)
     }
 }
 
+/* A mount name the game builds paths with ("Contents:/..."). Picks the RomFS mount the game
+ * keeps when it also mounts the RomFS briefly under a second name (Super Mario Party
+ * Jamboree: "Contents" and "BezelTemp", unmounted right after use). */
+static bool used_in_paths(const NsoImage *main, const char *name) {
+    char key[40];
+    int k = snprintf(key, sizeof(key), "%s:/", name);
+    if (k <= 3 || k >= (int)sizeof(key)) return false;
+    const uint8_t *img = main->image, *end = img + main->image_size;
+    for (const uint8_t *p = img; end - p >= k;) {
+        const uint8_t *hit = memchr(p, key[0], (size_t)(end - p - k + 1));
+        if (!hit) break;
+        if (!memcmp(hit, key, (size_t)k) && (hit == img || !word_char(hit[-1]))) return true;
+        p = hit + 1;
+    }
+    return false;
+}
+
 static bool resolve_mount_scan(const NsoImage *main, const MountScan *ms, bool allow_secondary, char *out,
                                size_t out_sz, char *err, size_t errn) {
     int found = 0;
@@ -323,6 +340,15 @@ static bool resolve_mount_scan(const NsoImage *main, const MountScan *ms, bool a
                     }
                 if (non_conorig == 1) picked = last;
             }
+        }
+        if (picked < 0) {
+            int in_paths = 0, last = -1;
+            for (int i = 0; i < ms->distinct; i++)
+                if (used_in_paths(main, ms->names[i])) {
+                    in_paths++;
+                    last = i;
+                }
+            if (in_paths == 1) picked = last;
         }
         if (picked < 0) {
             snprintf(err, errn, "The game mounts its RomFS under two names (%s, %s).", ms->names[0], ms->names[1]);

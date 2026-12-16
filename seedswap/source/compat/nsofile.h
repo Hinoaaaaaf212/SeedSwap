@@ -7,6 +7,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Most entries read from a module's dynamic section. Switch 2 mains can list over a
+ * hundred DT_NEEDED entries before DT_SYMTAB (Super Mario Party Jamboree: 141 in all). */
+#define DYN_MAX 4096
+
 typedef struct Sha256 {
     uint32_t state[8];
     uint8_t block[64];
