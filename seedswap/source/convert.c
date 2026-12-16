@@ -282,10 +282,6 @@ bool convert_plan_stream(const Library *L, NupStream *stream, ConvertPlan *plan,
     c->with_update = t->update;
     nsp_name_from_file(stream->name, c->name, sizeof(c->name));
     name_fallback(c->name, sizeof(c->name), c->program_id, stream->name);
-    char meta_name[128] = "";
-    nup_name(n, meta_name, sizeof(meta_name));
-    if (meta_name[0]) snprintf(c->name, sizeof(c->name), "%s", meta_name);
-    nup_publisher(n, c->publisher, sizeof(c->publisher));
     if (!nup_romfs_size(n, t, &c->romfs_size, err, errn) || !nup_exefs_image_capacity(n, t, &c->code_image_size, err, errn)) {
         nup_close(n);
         return false;
@@ -1253,7 +1249,7 @@ static bool convert_run_impl(Library *L, const ConvertPlan *plan, int program, b
     const char *display = have_ctl ? ctl.display_version : "";
     if (display[0]) snprintf(version, sizeof(version), "%s%s", display[0] == 'v' ? "" : "v", display);
     else snprintf(version, sizeof(version), "v%lld", (long long)version_code);
-    snprintf(name, sizeof(name), "%s", c->name);
+    snprintf(name, sizeof(name), "%s", have_ctl && ctl.name[0] ? ctl.name : c->name);
     plat_now(when, sizeof(when), false);
     uint8_t ed[32];
     fsha256(image, stage_image_size(unpadded), ed);
