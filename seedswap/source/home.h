@@ -31,12 +31,15 @@ typedef enum {
     HOME_FILES_LIBRARY,
 } HomeFiles;
 
+struct HomePrebuild;
+
 typedef struct {
     HomeWhere where;
     HomeFiles files;
     bool stub_package;
     const char *exefs, *romfs;
     uint32_t store_languages;
+    struct HomePrebuild *prebuild;
 } HomeTarget;
 
 #define HOME_SPARE (64 << 20)
@@ -57,6 +60,7 @@ int home_dlc_add(uint64_t app, const char *const *paths, int npaths, const char 
                  ProgressFn cb, HomeDlcInfo *info, char *err, size_t errn);
 bool home_dlc_has(uint64_t app, uint64_t dlc);
 int home_list(HomeInstall **out, int *cap);
+int home_auto_repair(void);
 void home_adopt(void);
 bool home_old_codeinfo_needed(void);
 bool home_is_ours(uint64_t app);

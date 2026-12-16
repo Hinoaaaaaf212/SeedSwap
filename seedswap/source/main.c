@@ -2,6 +2,7 @@
 #include "compat_game.h"
 #include "gfx.h"
 #include "model.h"
+#include "home.h"
 #include "platform.h"
 #include "ui.h"
 #include "util.h"
@@ -15,6 +16,8 @@ int main(void) {
     char err[200];
     compat_ensure_patcher(true, err, sizeof(err));
     ui_init();
+    (void)plat_signature_source();
+    home_auto_repair();
     while (plat_loop()) {
         if (!ui_input(plat_buttons_down())) break;
         Canvas *c = plat_frame_begin();

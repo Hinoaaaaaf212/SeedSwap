@@ -13,6 +13,9 @@ ARCH := $(SWITCH2_CPU) -mtp=soft -fPIE
 CFLAGS := $(ARCH) -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-format-truncation -ffunction-sections -fdata-sections \
     -D__SWITCH__ -D__SWITCH2__ -DADD_TO_HOME=$(ADD_TO_HOME) -DSEEDSWAP_VERSION=\"$(VERSION)\" \
     -I$(DEVKITPRO)/portlibs/switch2/include -I$(DEVKITPRO)/libounce/include -I$(DEVKITPRO)/portlibs/switch/include
+CXXFLAGS := $(ARCH) -std=gnu++23 -O2 -Wall -Wextra -Wno-format-truncation -Wno-tautological-compare -ffunction-sections -fdata-sections \
+    -D__SWITCH__ -D__SWITCH2__ -DADD_TO_HOME=$(ADD_TO_HOME) -DSEEDSWAP_VERSION=\"$(VERSION)\" \
+    -I$(DEVKITPRO)/portlibs/switch2/include -I$(DEVKITPRO)/libounce/include -I$(DEVKITPRO)/portlibs/switch/include -Isource/vendor/libhaze/include
 LDFLAGS := $(ARCH) -specs=$(DEVKITPRO)/libounce/switch.specs -Wl,--gc-sections
 LIBS := -L$(DEVKITPRO)/portlibs/switch2/lib -L$(DEVKITPRO)/libounce/lib -L$(DEVKITPRO)/portlibs/switch/lib -lzstd -lz -ljson-c -lnx -lm
 
@@ -21,14 +24,23 @@ all: $(TARGET).nro
 $(BUILD):
 	mkdir -p $@
 
-SOURCES := main ui model util gfx nsp plat_switch font_data compat_game crypto dlcpkg dumpcheck users aoc dlc_game ncz pkg stage fixes compat_words convert mods hosts klfs home vfs_split wb nup nupkg titleinfo stand
+SOURCES := main ui model util gfx nsp plat_switch font_data compat_game crypto dlcpkg dumpcheck users aoc dlc_game ncz pkg stage fixes compat_words convert mods hosts klfs home home_prebuild vfs_split wb nup nupkg titleinfo stand nup_stream
 COMPAT := a64 nsofile cmpt compat
+HAZE_SOURCES := async_usb_server device_properties event_reactor haze ptp_object_database ptp_object_heap \
+    ptp_responder_mtp_operations ptp_responder_ptp_operations ptp_responder usb_session threaded_file_transfer log
 OBJS := $(addprefix $(BUILD)/,$(addsuffix .o,$(SOURCES))) $(addprefix $(BUILD)/compat_,$(addsuffix .o,$(COMPAT))) \
-    $(BUILD)/stb_impl.o $(BUILD)/zbic.o $(BUILD)/sigplugin.o $(BUILD)/standinmod.o
+    $(BUILD)/stb_impl.o $(BUILD)/zbic.o $(BUILD)/sigplugin.o $(BUILD)/standinmod.o $(BUILD)/mtp_install.o \
+    $(addprefix $(BUILD)/haze_,$(addsuffix .o,$(HAZE_SOURCES)))
 HEADERS := $(wildcard source/*.h) $(wildcard source/compat/*.h)
 
 $(BUILD)/%.o: source/%.c $(HEADERS) | $(BUILD)
 	$(PREFIX)gcc $(CFLAGS) -c $< -o $@
+
+$(BUILD)/mtp_install.o: source/mtp_install.cpp $(HEADERS) | $(BUILD)
+	$(PREFIX)g++ $(CXXFLAGS) -c $< -o $@
+
+$(BUILD)/haze_%.o: source/vendor/libhaze/source/%.cpp $(HEADERS) | $(BUILD)
+	$(PREFIX)g++ $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/compat_%.o: source/compat/%.c $(HEADERS) | $(BUILD)
 	$(PREFIX)gcc $(CFLAGS) -O3 -c $< -o $@
@@ -47,7 +59,7 @@ $(BUILD)/zbic.o: source/zbic.c source/vendor/zstd-zbic/zstd.inc | $(BUILD)
 	$(PREFIX)objcopy --keep-global-symbol=zbic_decompress $@.full $@
 
 $(BUILD)/$(TARGET).elf: $(OBJS)
-	$(PREFIX)gcc $(LDFLAGS) $^ $(LIBS) -o $@
+	$(PREFIX)g++ $(LDFLAGS) $^ $(LIBS) -o $@
 
 $(BUILD)/$(TARGET).nacp: | $(BUILD)
 	$(DEVKITPRO)/tools/bin/nacptool --create "SeedSwap" "local" "$(VERSION)" $@

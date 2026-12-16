@@ -42,6 +42,7 @@ All you need is **`seedswap.nro`** from the [latest release](../../releases/late
 - Switches between games. Each game keeps its own save.
 - Runs your games in place of Seedsow or any game you have installed (the host).
 - Puts a game on the HOME menu with its own icon, on the SD card or in system memory, with its DLC.
+- Installs `.nup` dumps over USB MTP, streaming a plain game straight into its HOME data.
 - Builds mods into a game (romfs, exefs and patch folders, as for Atmosphère).
 
 ## Build it yourself
@@ -60,7 +61,8 @@ yourself, see `seedswap/README.md`.
 
 - **GPL-2.0 (`LICENSE`)** for everything here except the parts below.
 - **MIT or public domain:** `seedswap/source/vendor/stb_image.h`, `seedswap/source/vendor/stb_image_write.h`.
-- **GPL-2.0:** `seedswap/source/vendor/zstd-zbic/`, Zstandard with Atmosphère's changes (its `NOTICE`).
+- **GPL-2.0:** `seedswap/source/vendor/zstd-zbic/`, Zstandard with Atmosphère's changes (its `NOTICE`), and
+  `seedswap/source/vendor/libhaze/`, the MTP responder library derived from Atmosphère's haze.
 - **Ubuntu font licence:** `seedswap/source/font_data.c` and `seedswap/assets/fonts/`
   (`licenses/UBUNTU-FONT-LICENCE.txt`).
 - **Built into the NRO from the toolchain:** json-c, MIT (`licenses/JSON-C-LICENCE.txt`), and zlib
@@ -71,5 +73,5 @@ yourself, see `seedswap/README.md`.
 | Who | Project |
 |---|---|
 | ouncebrew | kaiHEN, libounce, ounce-devkit |
-| Atmosphère-NX | Zstandard with ZBIC |
+| Atmosphère-NX | Zstandard with ZBIC, haze/libhaze |
 | Olmectron | nx2-flow's service stand-in (`seedswap/standin/`) |

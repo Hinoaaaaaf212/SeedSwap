@@ -732,6 +732,11 @@ int64_t home_free_space(void) {
     const char *f = getenv("SEEDSWAP_NAND_FREE");
     return f ? strtoll(f, NULL, 10) : -1;
 }
+int home_record_state(uint64_t app, uint8_t *last_event, uint8_t *attributes) {
+    (void)app; (void)last_event; (void)attributes;
+    return -1;
+}
+
 int home_record_exists(uint64_t app) {
     if (!g_home_is_open || home_failed("home_record_exists")) return -1;
     char id[17], path[600];
@@ -775,6 +780,13 @@ int home_placeholder_write(const uint8_t placeholder[16], int64_t off, const voi
     fclose(f);
     return 0;
 }
+int home_placeholder_has(const uint8_t placeholder[16]) {
+    char name[33], path[600];
+    hexs(placeholder, 16, name);
+    if (home_path(path, sizeof(path), "placeholders", name, ".nca")) return -1;
+    return access(path, F_OK) == 0;
+}
+
 int home_placeholder_delete(const uint8_t placeholder[16]) {
     char name[33], path[600];
     hexs(placeholder, 16, name);

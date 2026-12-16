@@ -65,6 +65,16 @@ the ban warning at the top first.
    .nup you can also type a name, used in every language, or download one, used where the dump has none. The
    game keeps the dump's languages; if the dump has no list, the download gets it from the store. Then press
    **X** for the SD card or **A** for system memory:
+
+   A plain `.nup` can be sent over USB instead of copying it first. Connect the console to the computer,
+   open SeedSwap's **MTP** tab and press **A**. The computer shows **Add Home (SD)** and
+   **Add Home (Internal)**; copy the `.nup` into the one you want. SeedSwap converts it while it is received
+   and, for a plain game without bundled add-ons, writes the game data straight into the HOME data instead of
+   keeping another large copy in `SD:/switch/seedswap/games/`. This is a full install, so **Add Home (SD)**
+   needs a microSD Express card. Keep the console awake and wait for the MTP page to say **Done**. `.nsp`,
+   `.nsz`, `.xci` and `.xcz` are not accepted by this USB page yet; copy those
+   to the SD card as above. To keep the library copy for a `.nup` anyway, create
+   `SD:/config/seedswap/keep-nup-library` first.
    - **SD card**: with a microSD Express card the whole game goes on the card. With any other card the
      game runs from its copy in the library on the card, and only a small part goes in system memory.
    - **System memory**: the whole game goes there.
@@ -72,8 +82,8 @@ the ban warning at the top first.
    start kaiHEN, open SeedSwap and do step 2 again.
 4. Start the game from HOME.
 
-- It starts only while kaiHEN runs. If it doesn't start after a restart, open SeedSwap once, then start
-  the game.
+- It starts only while kaiHEN runs. If it doesn't start after a restart, open SeedSwap once; its startup
+  scan repairs SeedSwap HOME entries the system has marked as damaged, then start the game.
 - It has its own save, separate from the copy in SeedSwap's library.
 - To add DLC, put the DLC dumps in `SD:/switch/seedswap/nsp/`, pick the game in **HOME** and choose
   **Add DLC**.

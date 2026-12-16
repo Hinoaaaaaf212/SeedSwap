@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "home.h"
+#include "home_prebuild.h"
 #include "wb.h"
 #include "sigcmd.h"
 
@@ -2280,16 +2281,20 @@ static bool program_rebuild(Job *j, int index, Nca *n, uint8_t h[0xc00], const D
         goto out;
     free(dump);
     dump = NULL;
-    if (!nupkg_pfs_head(code, code_n, fs, &head, &head_n, &code_sec)) {
-        snprintf(err, errn, "Not enough memory.");
-        goto out;
-    }
+    HomePrebuild *pb = j->t.files == HOME_FILES_LIBRARY ? j->t.prebuild : NULL;
+    bool pb_candidate = pb && home_prebuild_ready(pb) && home_prebuild_content_id(pb) &&
+                        !memcmp(home_prebuild_content_id(pb), it->id, 16);
     if (j->t.files == HOME_FILES_LIBRARY) {
-        if (!(src.f = vfs_open(VFS_SD, j->t.romfs, false))) {
-            snprintf(err, errn, "The game's files in the library (%s) can't be opened (%s).", j->t.romfs, vfs_last_error());
-            goto out;
+        if (pb_candidate) {
+            romfs = home_prebuild_romfs_size(pb);
+        } else {
+            if (!(src.f = vfs_open(VFS_SD, j->t.romfs, false))) {
+                snprintf(err, errn, "The game's files in the library (%s) can't be opened (%s).", j->t.romfs,
+                         vfs_last_error());
+                goto out;
+            }
+            romfs = (uint64_t)vfs_size(src.f);
         }
-        romfs = (uint64_t)vfs_size(src.f);
     } else {
         if (!(tiny = nupkg_small_romfs(&note, 1, &tiny_n))) {
             snprintf(err, errn, "Not enough memory.");
@@ -2298,31 +2303,90 @@ static bool program_rebuild(Job *j, int index, Nca *n, uint8_t h[0xc00], const D
         src.mem = tiny;
         romfs = tiny_n;
     }
+    bool use_pb = pb_candidate && home_prebuild_romfs_size(pb) == romfs;
+    if (pb && !use_pb)
+        app_log("HOME: %s: the prewritten data is not usable (ready=%d size=%llu/%llu)",
+                n->e->name, home_prebuild_ready(pb), (unsigned long long)home_prebuild_romfs_size(pb),
+                (unsigned long long)romfs);
+    if (use_pb) {
+        uint64_t capacity = home_prebuild_code_image_size(pb);
+        if (!capacity || code_n > capacity) {
+            app_log("HOME: %s: the prewritten data is not usable (code %zu/%llu bytes)",
+                    n->e->name, code_n, (unsigned long long)capacity);
+            use_pb = false;
+        } else if (code_n < capacity) {
+            uint8_t *grown = realloc(code, (size_t)capacity);
+            if (!grown) {
+                app_log("HOME: %s: the prewritten data is not usable (not enough memory to pad the code image)",
+                        n->e->name);
+                use_pb = false;
+            } else {
+                memset(grown + code_n, 0, (size_t)capacity - code_n);
+                code = grown;
+                code_n = (size_t)capacity;
+            }
+        }
+    }
+    if (!nupkg_pfs_head(code, code_n, fs, &head, &head_n, &code_sec)) {
+        snprintf(err, errn, "Not enough memory.");
+        goto out;
+    }
     NupkgTree tr;
     nupkg_tree(romfs, &tr);
-    const uint64_t code_at = 0xc00, romfs_at = code_at + code_sec, total = romfs_at + tr.total;
+    uint64_t romfs_at = 0xc00 + code_sec;
+    uint64_t code_at = 0xc00;
+    const uint64_t total = 0xc00 + tr.total + code_sec;
+    if (use_pb && (home_prebuild_romfs_at(pb) != romfs_at || home_prebuild_allocated_size(pb) != total)) {
+        app_log("HOME: %s: the prewritten data is not usable (layout %llu/%llu, size %llu/%llu)",
+                n->e->name, (unsigned long long)home_prebuild_romfs_at(pb), (unsigned long long)romfs_at,
+                (unsigned long long)home_prebuild_allocated_size(pb), (unsigned long long)total);
+        use_pb = false;
+    }
+    if (pb && !use_pb) {
+        snprintf(err, errn, "The prewritten HOME data is not usable; the install was stopped rather than using more storage.");
+        goto out;
+    }
+    if (!use_pb && j->t.files == HOME_FILES_LIBRARY && !src.f) {
+        if (!(src.f = vfs_open(VFS_SD, j->t.romfs, false))) {
+            snprintf(err, errn, "The prewritten HOME data is not usable, and the game's files in the library (%s) can't "
+                     "be opened (%s).", j->t.romfs, vfs_last_error());
+            goto out;
+        }
+        if ((uint64_t)vfs_size(src.f) != romfs) {
+            snprintf(err, errn, "The prewritten HOME data is not usable, and the game's library copy has a different size.");
+            goto out;
+        }
+    }
     memcpy(h + 0x200, "NCA3", 4);
     memset(h + 0x230, 0, 16);
     memset(h + 0x240, 0, 0xc0);
     memset(h + 0x400, 0, 0x800);
     wr64(h + 0x208, total);
     wr32(h + 0x240, (uint32_t)(code_at / 0x200));
-    wr32(h + 0x244, (uint32_t)(romfs_at / 0x200));
+    wr32(h + 0x244, (uint32_t)((code_at + code_sec) / 0x200));
     wr32(h + 0x250, (uint32_t)(romfs_at / 0x200));
-    wr32(h + 0x254, (uint32_t)(total / 0x200));
+    wr32(h + 0x254, (uint32_t)((romfs_at + tr.total) / 0x200));
     memcpy(h + 0x400, fs, 0x200);
-    for (int i = 0; i < NUPKG_IVFC_LEVELS - 1; i++) {
-        size_t padded = (size_t)((tr.size[i] + NUPKG_IVFC_BLOCK - 1) / NUPKG_IVFC_BLOCK * NUPKG_IVFC_BLOCK);
-        if (!(lv[i] = calloc(1, padded))) {
-            snprintf(err, errn, "Not enough memory for the game's hash table.");
-            goto out;
+    if (!use_pb) {
+        for (int i = 0; i < NUPKG_IVFC_LEVELS - 1; i++) {
+            size_t padded = (size_t)((tr.size[i] + NUPKG_IVFC_BLOCK - 1) / NUPKG_IVFC_BLOCK * NUPKG_IVFC_BLOCK);
+            if (!(lv[i] = calloc(1, padded))) {
+                snprintf(err, errn, "Not enough memory for the game's hash table.");
+                goto out;
+            }
         }
     }
-    if (home_placeholder_create(it->id, ph, (int64_t)total)) {
-        snprintf(err, errn, "No room for the game data could be made (%s).", home_last_error());
-        goto out;
+    if (use_pb) {
+        memcpy(ph, home_prebuild_placeholder(pb), 16);
+        placed = true;
     }
-    placed = true;
+    if (!use_pb) {
+        if (home_placeholder_create(it->id, ph, (int64_t)total)) {
+            snprintf(err, errn, "No room for the game data could be made (%s).", home_last_error());
+            goto out;
+        }
+        placed = true;
+    }
     if (!(w = wb_start(ph_write, ph, home_last_error, CHUNK))) {
         snprintf(err, errn, "Not enough memory.");
         goto out;
@@ -2338,40 +2402,47 @@ static bool program_rebuild(Job *j, int index, Nca *n, uint8_t h[0xc00], const D
     code = NULL;
     free(head);
     head = NULL;
-    for (uint64_t pos = 0; ok && pos < romfs;) {
-        size_t k = romfs - pos < CHUNK ? (size_t)(romfs - pos) : CHUNK, got = 0;
-        size_t kp = (k + NUPKG_IVFC_BLOCK - 1) / NUPKG_IVFC_BLOCK * NUPKG_IVFC_BLOCK;
-        uint8_t *buf = wb_buf(w);
-        if (src.mem) memcpy(buf, src.mem + pos, k);
-        else if (vfs_read(src.f, (int64_t)pos, buf, k, &got) || got != k) {
-            snprintf(err, errn, "The game's files in the library could not be read (%s).", vfs_last_error());
-            ok = false;
-            break;
+    if (use_pb) {
+        *done += (int64_t)romfs;
+        memcpy(master, home_prebuild_master(pb), 32);
+        if (cb) cb(j->info.bytes ? (float)((double)*done / (double)j->info.bytes) : -1.0f,
+                   "Finishing the prewritten HOME data");
+    } else {
+        for (uint64_t pos = 0; ok && pos < romfs;) {
+            size_t k = romfs - pos < CHUNK ? (size_t)(romfs - pos) : CHUNK, got = 0;
+            size_t kp = (k + NUPKG_IVFC_BLOCK - 1) / NUPKG_IVFC_BLOCK * NUPKG_IVFC_BLOCK;
+            uint8_t *buf = wb_buf(w);
+            if (src.mem) memcpy(buf, src.mem + pos, k);
+            else if (vfs_read(src.f, (int64_t)pos, buf, k, &got) || got != k) {
+                snprintf(err, errn, "The game's files in the library could not be read (%s).", vfs_last_error());
+                ok = false;
+                break;
+            }
+            memset(buf + k, 0, kp - k);
+            for (size_t b = 0; b < kp; b += NUPKG_IVFC_BLOCK)
+                fsha256(buf + b, NUPKG_IVFC_BLOCK, lv[NUPKG_IVFC_LEVELS - 2] + (pos + b) / NUPKG_IVFC_BLOCK * 32);
+            if (!wb_put(w, romfs_at + tr.off[NUPKG_IVFC_LEVELS - 1] + pos, kp)) {
+                snprintf(err, errn, "Writing the game data failed (%s).", wb_error(w));
+                ok = false;
+                break;
+            }
+            pos += k;
+            *done += (int64_t)k;
+            if (cb && !cb(j->info.bytes ? (float)((double)*done / (double)j->info.bytes) : -1.0f, text)) {
+                *stopped = true;
+                snprintf(err, errn, "Stopped.");
+                ok = false;
+            }
         }
-        memset(buf + k, 0, kp - k);
-        for (size_t b = 0; b < kp; b += NUPKG_IVFC_BLOCK)
-            fsha256(buf + b, NUPKG_IVFC_BLOCK, lv[NUPKG_IVFC_LEVELS - 2] + (pos + b) / NUPKG_IVFC_BLOCK * 32);
-        if (!wb_put(w, romfs_at + tr.off[NUPKG_IVFC_LEVELS - 1] + pos, kp)) {
-            snprintf(err, errn, "Writing the game data failed (%s).", wb_error(w));
-            ok = false;
-            break;
-        }
-        pos += k;
-        *done += (int64_t)k;
-        if (cb && !cb(j->info.bytes ? (float)((double)*done / (double)j->info.bytes) : -1.0f, text)) {
-            *stopped = true;
-            snprintf(err, errn, "Stopped.");
-            ok = false;
-        }
+        for (int i = NUPKG_IVFC_LEVELS - 2; ok && i > 0; i--)
+            for (uint64_t o = 0; o < tr.size[i]; o += NUPKG_IVFC_BLOCK)
+                fsha256(lv[i] + o, NUPKG_IVFC_BLOCK, lv[i - 1] + o / NUPKG_IVFC_BLOCK * 32);
+        for (int i = 0; ok && i < NUPKG_IVFC_LEVELS - 1; i++)
+            ok = wb_write(w, romfs_at + tr.off[i], lv[i], (size_t)((tr.size[i] + NUPKG_IVFC_BLOCK - 1) /
+                                                                   NUPKG_IVFC_BLOCK * NUPKG_IVFC_BLOCK));
+        if (ok) fsha256(lv[0], NUPKG_IVFC_BLOCK, master);
     }
-    for (int i = NUPKG_IVFC_LEVELS - 2; ok && i > 0; i--)
-        for (uint64_t o = 0; o < tr.size[i]; o += NUPKG_IVFC_BLOCK)
-            fsha256(lv[i] + o, NUPKG_IVFC_BLOCK, lv[i - 1] + o / NUPKG_IVFC_BLOCK * 32);
-    for (int i = 0; ok && i < NUPKG_IVFC_LEVELS - 1; i++)
-        ok = wb_write(w, romfs_at + tr.off[i], lv[i], (size_t)((tr.size[i] + NUPKG_IVFC_BLOCK - 1) / NUPKG_IVFC_BLOCK *
-                                                               NUPKG_IVFC_BLOCK));
     if (ok) {
-        fsha256(lv[0], NUPKG_IVFC_BLOCK, master);
         nupkg_tree_fs(&tr, master, h + 0x600);
         fsha256(h + 0x400, 0x200, h + 0x280);
         fsha256(h + 0x600, 0x200, h + 0x2a0);
@@ -2385,9 +2456,10 @@ static bool program_rebuild(Job *j, int index, Nca *n, uint8_t h[0xc00], const D
     }
     if (ok) {
         uint64_t ms = plat_ms() - t0;
-        app_log("HOME: %s made again %s: code %zu bytes, files %llu bytes, %llu bytes in %.1f s", n->e->name,
-                j->t.files == HOME_FILES_LIBRARY ? "from the library copy" : "with its code only", code_n,
-                (unsigned long long)romfs, (unsigned long long)total, (double)ms / 1000);
+        app_log("HOME: %s made again %s%s: code %zu bytes, files %llu bytes, %llu bytes in %.1f s", n->e->name,
+                j->t.files == HOME_FILES_LIBRARY ? "from the library copy" : "with its code only",
+                use_pb ? " with prewritten data" : "", code_n, (unsigned long long)romfs, (unsigned long long)total,
+                (double)ms / 1000);
         it->size = total;
     }
 out:
@@ -2784,8 +2856,10 @@ static bool job_target(Job *j, const HomeTarget *t, char *err, size_t errn) {
     uint64_t files = 0x10000, extra = 0;
     if (t->files == HOME_FILES_LIBRARY) {
         int64_t rs = -1, es = -1;
-        if (!t->exefs || !t->romfs || vfs_stat(VFS_SD, t->romfs, NULL, &rs) || vfs_stat(VFS_SD, t->exefs, NULL, &es) ||
-            rs <= 0) {
+        bool prebuilt = home_prebuild_ready(t->prebuild);
+        if (prebuilt) rs = (int64_t)home_prebuild_romfs_size(t->prebuild);
+        bool romfs_ok = prebuilt || (t->romfs && vfs_stat(VFS_SD, t->romfs, NULL, &rs) == 0);
+        if (!t->exefs || !t->romfs || !romfs_ok || vfs_stat(VFS_SD, t->exefs, NULL, &es) || rs <= 0) {
             snprintf(err, errn, "The game's library copy can't be read (%s).", t->romfs ? t->romfs : "no files given");
             return false;
         }
@@ -2828,6 +2902,7 @@ bool home_check(const char *base_path, const char *update_path, const char *keys
     } else if (ok) {
         ok = check_free(j, base_path, keys_path, err, errn) >= 0;
         room = home_free_space();
+        if (room >= 0 && home_prebuild_ready(t->prebuild)) room += (int64_t)home_prebuild_allocated_size(t->prebuild);
         home_close();
     }
     char path[96];
@@ -3628,6 +3703,83 @@ bool home_updates_hidden(void) {
     char p[SS_PATH_MAX + 64];
     vl_path(p, sizeof(p), "changes.ini");
     return vfs_stat(VFS_SD, p, NULL, NULL) == 0;
+}
+
+int home_auto_repair(void) {
+    home_prebuild_cleanup_orphans();
+    HomeInstall *list = NULL;
+    int cap = 0;
+    int n = home_list(&list, &cap);
+    int repaired = 0, failed = 0, interrupted_cleaned = 0;
+    for (int i = 0; i < n; i++) {
+        HomeInstall *in = &list[i];
+        if (!in->complete) {
+            char path[96], err[240] = "";
+            ini_path(in->app_id, path, sizeof(path));
+            char *t = read_text(VFS_SD, path, 64 * 1024);
+            bool ok = false;
+            if (!t) {
+                snprintf(err, sizeof(err), "its install list cannot be read");
+            } else if (open_where(in->where, err, sizeof(err))) {
+                if (undo(in->app_id, t, true, err, sizeof(err))) {
+                    if (!vfs_delete(VFS_SD, path)) {
+                        ok = true;
+                        interrupted_cleaned++;
+                        app_log("HOME: interrupted install %016llx cleaned", (unsigned long long)in->app_id);
+                    } else {
+                        snprintf(err, sizeof(err), "%s could not be deleted (%s)", path, vfs_last_error());
+                    }
+                }
+                home_close();
+            }
+            if (!ok) {
+                failed++;
+                app_log("HOME: interrupted install %016llx could not be cleaned: %s",
+                        (unsigned long long)in->app_id, err[0] ? err : "unknown error");
+            }
+            free(t);
+            continue;
+        }
+        char err[200] = {0};
+        if (!open_where(in->where, err, sizeof(err))) {
+            app_log("HOME: auto-repair skip %016llx: %s", (unsigned long long)in->app_id, err);
+            continue;
+        }
+        uint8_t ev = 0, attr = 0;
+        int st = -1;
+        for (int attempt = 0; attempt < 6; attempt++) {
+            st = home_record_state(in->app_id, &ev, &attr);
+            if (st >= 0) break;
+            plat_sleep_ms(500);
+        }
+        if (st < 0) {
+            failed++;
+            app_log("HOME: auto-repair state check of %016llx failed: %s",
+                    (unsigned long long)in->app_id, home_last_error());
+            home_close();
+            continue;
+        }
+        bool broken = st == 0 || (st == 1 && ((attr & 0x8) || ev == 12));
+        if (!broken) {
+            if (st == 1 && (ev != 3 || attr))
+                app_log("HOME: record state %016llx ev=%u attr=0x%x (not corruption-marked)",
+                        (unsigned long long)in->app_id, ev, attr);
+            home_close();
+            continue;
+        }
+        if (home_repair_record(in->app_id, err, sizeof(err))) {
+            repaired++;
+            app_log("HOME: auto-repaired %016llx (record %s, ev=%u attr=0x%x)",
+                    (unsigned long long)in->app_id, st == 0 ? "missing" : "marked", ev, attr);
+        } else {
+            failed++;
+            app_log("HOME: auto-repair of %016llx failed: %s", (unsigned long long)in->app_id, err);
+        }
+    }
+    app_log("HOME: startup scan: %d install(s), %d auto-repaired, %d interrupted cleaned, %d failed",
+            n, repaired, interrupted_cleaned, failed);
+    free(list);
+    return repaired;
 }
 
 bool home_repair_record(uint64_t app, char *err, size_t errn) {

@@ -9,6 +9,7 @@
 #include "home.h"
 #include "gfx.h"
 #include "model.h"
+#include "mtp_install.h"
 #include "nsp.h"
 #include "nup.h"
 #include "nupkg.h"
@@ -41,8 +42,8 @@ static const Color SEL_RING[] = {HEX(0x3ddc97), HEX(0x40d9c6), HEX(0x4cc3ff), HE
                                  HEX(0x40d9c6)};
 #define SEL_RING_N ((int)(sizeof(SEL_RING) / sizeof(*SEL_RING)))
 
-enum { TAB_LIBRARY, TAB_CONVERT, TAB_HOME, TAB_SAVES, TAB_MODS, TAB_LOG, TAB_COUNT };
-static const char *TAB_NAMES[TAB_COUNT] = {"Library", "Convert", "HOME", "Saves", "Mods", "Log"};
+enum { TAB_LIBRARY, TAB_CONVERT, TAB_HOME, TAB_SAVES, TAB_MODS, TAB_MTP, TAB_LOG, TAB_COUNT };
+static const char *TAB_NAMES[TAB_COUNT] = {"Library", "Convert", "HOME", "Saves", "Mods", "MTP", "Log"};
 typedef enum { DLG_NONE, DLG_CONFIRM, DLG_MESSAGE, DLG_PROGRESS, DLG_CHOOSE, DLG_USERS, DLG_HOSTS, DLG_HOMESTYLE,
                DLG_ICONS, DLG_HOME_PICK, DLG_HOME_ACTION, DLG_LINK } DlgKind;
 typedef enum {
@@ -457,6 +458,9 @@ static void load_log(void) {
 static void open_users(void);
 static void open_hosts(void);
 
+Library *ui_library(void) { return &U.lib; }
+const char *ui_keys_path(void) { return U.keys_path; }
+
 void ui_init(void) {
     memset(&U, 0, sizeof(U));
     reload();
@@ -468,6 +472,7 @@ void ui_init(void) {
 }
 
 void ui_exit(void) {
+    mtp_install_stop();
     lib_free(&U.lib);
     free(U.hs_icon);
     img_free(&U.hs_preview);
@@ -3661,6 +3666,12 @@ void ui_draw(void) {
         draw_footer(!mr ? h + 2 : a ? h : h + 1, !mr ? 3 : a ? 5 : 4);
         break;
     }
+    case TAB_MTP: {
+        mtp_install_draw();
+        Hint h[] = {{"A", mtp_install_running() ? "Stop" : "Start"}, {"LR", "Pages"}, {"+", "Exit"}};
+        draw_footer(h, 3);
+        break;
+    }
     case TAB_LOG: {
         draw_log();
         Hint h[] = {{"Y", "Reload"}, {"LR", "Pages"}, {"+", "Exit"}};
@@ -3861,7 +3872,16 @@ bool ui_input(uint64_t b) {
             return true;
         }
     }
+    if (U.tab == TAB_MTP && (b & BTN_A)) {
+        if (mtp_install_running()) mtp_install_stop();
+        else {
+            char err[300];
+            if (!mtp_install_start(err, sizeof(err))) message(C_BAD, "MTP could not start", "%s", err);
+        }
+        return true;
+    }
     if (b & BTN_PLUS) return false;
+    if ((b & (BTN_L | BTN_ZL | BTN_R | BTN_ZR)) && U.tab == TAB_MTP) mtp_install_stop();
     if (b & (BTN_L | BTN_ZL)) {
         U.tab = (U.tab + TAB_COUNT - 1) % TAB_COUNT;
         if (!ADD_TO_HOME && U.tab == TAB_HOME) U.tab--;
@@ -3880,6 +3900,7 @@ bool ui_input(uint64_t b) {
         if (b & BTN_Y) load_log();
         return true;
     }
+    if (U.tab == TAB_MTP) return true;
     int count = U.tab == TAB_LIBRARY ? U.lib.count : U.tab == TAB_CONVERT ? U.nsp_count
               : U.tab == TAB_HOME ? U.home_count + 1
               : U.tab == TAB_MODS ? U.mod_row_count : U.lib.backup_count;
