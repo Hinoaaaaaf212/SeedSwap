@@ -7,10 +7,6 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Most entries read from a module's dynamic section. Switch 2 mains can list over a
- * hundred DT_NEEDED entries before DT_SYMTAB (Super Mario Party Jamboree: 141 in all). */
-#define DYN_MAX 4096
-
 typedef struct Sha256 {
     uint32_t state[8];
     uint8_t block[64];
@@ -48,6 +44,12 @@ typedef struct NsoImage {
 /* Allocates out->image. Checks the segment hashes the file asks to be checked. */
 int nso_load(const uint8_t *file, size_t file_size, NsoImage *out, char *error, size_t error_size);
 void nso_free(NsoImage *nso);
+/* The number of entries of the dynamic section at image offset dyn, entries step (8 or 16) bytes
+ * long, counting its DT_NULL; 0 when no whole DT_NULL entry lies inside the segment that holds
+ * dyn. The segment bounds the table, however long (Switch 2 mains can list over a hundred
+ * DT_NEEDED entries: Super Mario Party Jamboree, 141 in all), and the zeroed bss after it never
+ * reads as the terminator. */
+uint64_t nso_dynamic_entries(const NsoImage *nso, uint64_t dyn, unsigned step);
 /* Whether the module is 32-bit code (from its dynamic section). */
 int nso_is32(const NsoImage *nso);
 /* Writes a new NSO file. A segment whose bit is clear in changed keeps its bytes from the original
