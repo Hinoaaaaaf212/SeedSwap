@@ -84,6 +84,19 @@ the ban warning at the top first.
   that.
 - Games you put on HOME with SeedSwap 1.1.0 or older: take them off HOME and add them again.
 
+### Over USB
+
+A `.nup` can go on HOME straight from a computer, without copying it to the SD card first.
+
+1. Connect the console to the computer with a USB cable, open SeedSwap's **USB** page and press **A**.
+2. On the computer, copy the `.nup` into **Add Home (SD)** or **Add Home (Internal)** (system memory).
+   **Add Home (SD)** needs a microSD Express card.
+3. Wait for the page to say the game is installed, then start it from HOME.
+
+A game without DLC in the `.nup` goes straight onto HOME, with no copy left in the library. To keep a
+library copy as well, make an empty file `SD:/config/seedswap/keep-nup-library` first. `.nsp`, `.nsz`,
+`.xci` and `.xcz` dumps can't be sent this way.
+
 ## 4. Mods
 
 1. Put each mod in `SD:/switch/seedswap/mods/<title id>/<mod name>/`, laid out as for Atmosphère:

@@ -9,6 +9,7 @@
 #include "home.h"
 #include "gfx.h"
 #include "model.h"
+#include "mtp_install.h"
 #include "nsp.h"
 #include "nup.h"
 #include "nupkg.h"
@@ -41,15 +42,15 @@ static const Color SEL_RING[] = {HEX(0x3ddc97), HEX(0x40d9c6), HEX(0x4cc3ff), HE
                                  HEX(0x40d9c6)};
 #define SEL_RING_N ((int)(sizeof(SEL_RING) / sizeof(*SEL_RING)))
 
-enum { TAB_LIBRARY, TAB_CONVERT, TAB_HOME, TAB_SAVES, TAB_MODS, TAB_LOG, TAB_COUNT };
-static const char *TAB_NAMES[TAB_COUNT] = {"Library", "Convert", "HOME", "Saves", "Mods", "Log"};
+enum { TAB_LIBRARY, TAB_CONVERT, TAB_HOME, TAB_SAVES, TAB_MODS, TAB_MTP, TAB_LOG, TAB_COUNT };
+static const char *TAB_NAMES[TAB_COUNT] = {"Library", "Convert", "HOME", "Saves", "Mods", "USB", "Log"};
 typedef enum { DLG_NONE, DLG_CONFIRM, DLG_MESSAGE, DLG_PROGRESS, DLG_CHOOSE, DLG_USERS, DLG_HOSTS, DLG_HOMESTYLE,
                DLG_ICONS, DLG_HOME_PICK, DLG_HOME_ACTION, DLG_LINK } DlgKind;
 typedef enum {
     ACT_NONE, ACT_SWITCH, ACT_BACKUP, ACT_RESTORE, ACT_COMPAT, ACT_COMPAT_REVERT, ACT_DLC_ADD, ACT_DLC_REMOVE, ACT_CONVERT,
     ACT_DELETE_DUMPS, ACT_SET_USER, ACT_ADD_HOST, ACT_MOVE, ACT_HOME_ADD, ACT_HOME_REMOVE, ACT_HOME_MOVE,
     ACT_HOME_CLEAN, ACT_HOME_DLC, ACT_HOME_UPDATE_PROMPT, ACT_HOME_RESTORE_LIST, ACT_HOME_REPAIR, ACT_MODS_APPLY,
-    ACT_DELETE_GAME, ACT_ADOPT, ACT_LINK
+    ACT_DELETE_GAME, ACT_ADOPT, ACT_LINK, ACT_MTP_STOP
 } Action;
 
 
@@ -457,6 +458,9 @@ static void load_log(void) {
 static void open_users(void);
 static void open_hosts(void);
 
+Library *ui_library(void) { return &U.lib; }
+const char *ui_keys_path(void) { return U.keys_path; }
+
 void ui_init(void) {
     memset(&U, 0, sizeof(U));
     reload();
@@ -468,6 +472,7 @@ void ui_init(void) {
 }
 
 void ui_exit(void) {
+    mtp_install_stop();
     lib_free(&U.lib);
     free(U.hs_icon);
     img_free(&U.hs_preview);
@@ -793,6 +798,7 @@ static void draw_dialog(void) {
                        : U.act == ACT_HOME_UPDATE_PROMPT ? "Hide"
                        : U.act == ACT_HOME_RESTORE_LIST ? "Undo"
                        : U.act == ACT_HOME_REPAIR ? "Repair"
+                       : U.act == ACT_MTP_STOP ? "Stop"
                        : U.act == ACT_DELETE_DUMPS || U.act == ACT_DELETE_GAME || U.act == ACT_HOME_CLEAN ? "Delete"
                        : U.act == ACT_SET_USER ? "Choose"
                        : U.act == ACT_ADD_HOST ? "Set up" : U.act == ACT_MOVE ? "Move"
@@ -1550,6 +1556,11 @@ static void run_action(void) {
         else message(C_BAD, "Not changed", "%s", err);
         break;
     }
+    case ACT_MTP_STOP:
+        mtp_install_stop();
+        reload();
+        U.dlg = DLG_NONE;
+        break;
     case ACT_HOME_REPAIR: {
         begin_progress("Repairing the HOME entry");
         bool ok = home_repair_record(U.home.app_id, err, sizeof(err));
@@ -3661,6 +3672,12 @@ void ui_draw(void) {
         draw_footer(!mr ? h + 2 : a ? h : h + 1, !mr ? 3 : a ? 5 : 4);
         break;
     }
+    case TAB_MTP: {
+        mtp_install_draw();
+        Hint h[] = {{"A", mtp_install_running() ? "Stop" : "Start"}, {"LR", "Pages"}, {"+", "Exit"}};
+        draw_footer(h, mtp_install_busy() ? 1 : 3);
+        break;
+    }
     case TAB_LOG: {
         draw_log();
         Hint h[] = {{"Y", "Reload"}, {"LR", "Pages"}, {"+", "Exit"}};
@@ -3673,6 +3690,7 @@ void ui_draw(void) {
 }
 
 bool ui_input(uint64_t b) {
+    if (U.tab == TAB_MTP && !mtp_install_busy() && mtp_install_take_changed()) reload();
     if (U.dlg == DLG_MESSAGE) {
         if (b & (BTN_A | BTN_B)) U.dlg = DLG_NONE;
         return true;
@@ -3861,7 +3879,29 @@ bool ui_input(uint64_t b) {
             return true;
         }
     }
+    if (U.tab == TAB_MTP && (b & BTN_A)) {
+        if (mtp_install_busy()) {
+            U.act = ACT_MTP_STOP;
+            U.dlg = DLG_CONFIRM;
+            U.dlg_color = C_BAD;
+            snprintf(U.dlg_title, sizeof(U.dlg_title), "Stop the install?");
+            snprintf(U.dlg_body, sizeof(U.dlg_body), "The game isn't on HOME yet. Whatever was copied so far is "
+                     "deleted.");
+        } else if (mtp_install_running()) {
+            mtp_install_stop();
+            reload();
+        } else {
+            char err[300];
+            if (!mtp_install_start(err, sizeof(err))) message(C_BAD, "USB install could not start", "%s", err);
+        }
+        return true;
+    }
+    if (U.tab == TAB_MTP && mtp_install_busy()) return true;
     if (b & BTN_PLUS) return false;
+    if ((b & (BTN_L | BTN_ZL | BTN_R | BTN_ZR)) && U.tab == TAB_MTP && mtp_install_running()) {
+        mtp_install_stop();
+        reload();
+    }
     if (b & (BTN_L | BTN_ZL)) {
         U.tab = (U.tab + TAB_COUNT - 1) % TAB_COUNT;
         if (!ADD_TO_HOME && U.tab == TAB_HOME) U.tab--;
@@ -3880,6 +3920,7 @@ bool ui_input(uint64_t b) {
         if (b & BTN_Y) load_log();
         return true;
     }
+    if (U.tab == TAB_MTP) return true;
     int count = U.tab == TAB_LIBRARY ? U.lib.count : U.tab == TAB_CONVERT ? U.nsp_count
               : U.tab == TAB_HOME ? U.home_count + 1
               : U.tab == TAB_MODS ? U.mod_row_count : U.lib.backup_count;

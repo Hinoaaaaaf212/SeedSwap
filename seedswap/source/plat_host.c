@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #define _GNU_SOURCE
 #include "platform.h"
+#include "mtp_install.h"
 #include "sigcmd.h"
 #include "titleinfo.h"
 #include "util.h"
@@ -775,6 +776,13 @@ int home_placeholder_write(const uint8_t placeholder[16], int64_t off, const voi
     fclose(f);
     return 0;
 }
+int home_placeholder_has(const uint8_t placeholder[16]) {
+    char name[33], path[600];
+    hexs(placeholder, 16, name);
+    if (home_path(path, sizeof(path), "placeholders", name, ".nca")) return -1;
+    return access(path, F_OK) == 0;
+}
+
 int home_placeholder_delete(const uint8_t placeholder[16]) {
     char name[33], path[600];
     hexs(placeholder, 16, name);
@@ -1166,3 +1174,13 @@ bool plat_keyboard(const char *guide, const char *initial, char *out, size_t out
     snprintf(out, outn, "%s", t);
     return true;
 }
+
+bool mtp_install_start(char *err, size_t errn) {
+    snprintf(err, errn, "USB isn't available on a PC.");
+    return false;
+}
+void mtp_install_stop(void) {}
+bool mtp_install_running(void) { return false; }
+bool mtp_install_busy(void) { return false; }
+bool mtp_install_take_changed(void) { return false; }
+void mtp_install_draw(void) {}
