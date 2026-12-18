@@ -20,7 +20,8 @@ bool mtp_install_busy(void);
 bool mtp_install_take_changed(void);
 int mtp_install_take(UsbItem *out, int max);
 void mtp_install_ui_busy(bool busy);
-void mtp_install_draw(void);
+bool mtp_install_slow_sd(void);
+void mtp_install_status(char *out, size_t n);
 
 #ifdef __cplusplus
 }

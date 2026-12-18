@@ -3614,6 +3614,8 @@ static void redraw(void) {
     plat_frame_end();
 }
 
+static void usb_page_draw(void);
+
 void ui_draw(void) {
     if (U.dlg == DLG_NONE && lib_cleanup_note()[0]) {
         message(C_ACCENT, "Old loader cleaned up", "%s%s", lib_cleanup_note(),
@@ -3673,7 +3675,7 @@ void ui_draw(void) {
         break;
     }
     case TAB_MTP: {
-        mtp_install_draw();
+        usb_page_draw();
         Hint h[] = {{"A", mtp_install_running() ? "Stop" : "Start"}, {"LR", "Pages"}, {"+", "Exit"}};
         draw_footer(h, mtp_install_busy() ? 1 : 3);
         break;
@@ -3687,6 +3689,36 @@ void ui_draw(void) {
     }
 
     draw_dialog();
+}
+
+static void usb_page_draw(void) {
+    Rect d = {280, 100, 970, 532};
+    gfx_round(d, 16, RGBA(255, 255, 255, 9));
+    int x = d.x + 28, y = d.y + 24, w = d.w - 56;
+    gfx_text(FONT_TITLE, x, y, HEX(0xffffff), "Install over USB");
+    y += 54;
+    if (!mtp_install_running()) {
+        gfx_text_wrap(FONT_BODY, x, y, w, 3, HEX(0xa4a4a6), "Connect the console to a computer with a USB cable and press A.");
+        return;
+    }
+    bool slow = mtp_install_slow_sd();
+    const char *sd = slow ? "Add Home (SD, slower)" : "Add Home (SD)";
+    char text[400];
+    snprintf(text, sizeof(text), "On the computer, copy a game into %s or Add Home (Internal): .nup, .nsp, .nsz, .xci or "
+             ".xcz. Send its update and DLC with it. A .nup goes on HOME as it arrives; the others are copied to the SD "
+             "card first.", sd);
+    y += gfx_text_wrap(FONT_BODY, x, y, w, 4, HEX(0xa4a4a6), text) + 12;
+    if (slow) {
+        snprintf(text, sizeof(text), "This SD card isn't a microSD Express card. Games sent to %s are copied to the card, "
+                 "go into the library and run from there. That takes longer.", sd);
+        y += gfx_text_wrap(FONT_BODY, x, y, w, 3, HEX(0xffcc66), text) + 12;
+    }
+    if (!U.keys_path[0])
+        y += gfx_text_wrap(FONT_BODY, x, y, w, 2, HEX(0xffcc66),
+                           ".nsp, .nsz, .xci and .xcz need prod.keys at SD:/switch/prod.keys.") + 12;
+    char status[1200];
+    mtp_install_status(status, sizeof(status));
+    gfx_text_wrap(FONT_BODY, x, y, w, 6, HEX(0xffffff), status);
 }
 
 static UsbItem g_usb[64];

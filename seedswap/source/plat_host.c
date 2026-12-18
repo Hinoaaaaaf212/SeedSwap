@@ -1180,8 +1180,8 @@ bool mtp_install_start(char *err, size_t errn) {
     return false;
 }
 void mtp_install_stop(void) {}
-bool mtp_install_running(void) { return false; }
-bool mtp_install_busy(void) { return false; }
+bool mtp_install_running(void) { return getenv("SEEDSWAP_USB_RUNNING") != NULL; }
+bool mtp_install_busy(void) { return getenv("SEEDSWAP_USB_BUSY") != NULL; }
 bool mtp_install_take_changed(void) { return false; }
 int mtp_install_take(UsbItem *out, int max) {
     static bool taken;
@@ -1204,4 +1204,8 @@ int mtp_install_take(UsbItem *out, int max) {
     return n;
 }
 void mtp_install_ui_busy(bool busy) { (void)busy; }
-void mtp_install_draw(void) {}
+bool mtp_install_slow_sd(void) { return getenv("SEEDSWAP_USB_SLOW") != NULL; }
+void mtp_install_status(char *out, size_t n) {
+    const char *s = getenv("SEEDSWAP_USB_STATUS");
+    snprintf(out, n, "%s", s ? s : "Waiting for a game.\n");
+}
