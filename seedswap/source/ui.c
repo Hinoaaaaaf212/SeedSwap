@@ -3689,8 +3689,207 @@ void ui_draw(void) {
     draw_dialog();
 }
 
+static UsbItem g_usb[64];
+static int g_usb_n;
+
+static int usb_nsp(const char *path) {
+    for (int i = 0; i < U.nsp_count; i++)
+        if (!strcmp(U.nsps[i].path, path)) return i;
+    return -1;
+}
+
+static bool usb_drop(const char *path) {
+    for (int i = 0; i < g_usb_n; i++)
+        if (!strcmp(g_usb[i].path, path)) {
+            memmove(&g_usb[i], &g_usb[i + 1], (size_t)(g_usb_n - i - 1) * sizeof(*g_usb));
+            g_usb_n--;
+            return true;
+        }
+    return false;
+}
+
+static void usb_kept(void) {
+    size_t n = strlen(U.dlg_body);
+    snprintf(U.dlg_body + n, sizeof(U.dlg_body) - n, "\n\nThe file you sent stays in SD:%s.", NSP_DIR);
+}
+
+static void usb_delete(const char *path) {
+    if (vfs_delete(VFS_SD, path) != 0) app_log("ERROR USB: %s couldn't be deleted: %s", path, vfs_last_error());
+    else app_log("USB: %s deleted, it is on HOME", path);
+}
+
+static void usb_game(int idx, const UsbItem *it) {
+    NspInfo *n = &U.nsps[idx];
+    if (!nup_is_name(n->path) && !U.keys_path[0]) {
+        message(C_WARN, "prod.keys is missing", "%s can't go on HOME without your console's prod.keys at "
+                "SD:/switch/prod.keys.", it->name);
+        usb_kept();
+        return;
+    }
+    hs_icon_clear();
+    img_free(&U.hs_dump_preview);
+    U.hs_has_dump_icon = false;
+    U.hs_nsp = idx;
+    U.hs_app = 0;
+    U.hs_sel = 0;
+    U.hs_icon_only = !nup_is_name(n->path);
+    U.hs_id = n->title_id & ~0xfffull;
+    U.hs_name[0] = U.hs_publisher[0] = U.hs_status[0] = 0;
+    U.hs_name_typed = false;
+    U.hs_store_languages = 0;
+    U.sel[TAB_CONVERT] = idx;
+    home_offer_go();
+    if (U.dlg != DLG_CONFIRM || U.act != ACT_HOME_ADD) {
+        if (U.dlg != DLG_MESSAGE) message(C_BAD, "Not added", "%s couldn't be put on HOME.", it->name);
+        usb_kept();
+        return;
+    }
+    HomeWhere w = it->where == HOME_NAND ? HOME_NAND : HOME_SD;
+    U.dlg = DLG_NONE;
+    if (!U.home_ok[w]) {
+        home_stub_drop();
+        U.home_nup[0] = 0;
+        message(C_BAD, "Not added", "%s can't go on HOME %s: %s", U.home_info[w].name[0] ? U.home_info[w].name : it->name,
+                w == HOME_NAND ? "in system memory" : "from the SD card", U.home_why[w]);
+        usb_kept();
+        return;
+    }
+    U.home_where = w;
+    U.home = U.home_info[w];
+    U.home_ours = home_is_ours(U.home.app_id);
+    uint64_t app = U.home.app_id;
+    char update[320];
+    snprintf(update, sizeof(update), "%s", home_update_path() ? home_update_path() : "");
+    U.act = ACT_HOME_ADD;
+    run_action();
+    reload();
+    if (U.dlg_color == C_BAD || !home_added_title(app)) {
+        usb_kept();
+        return;
+    }
+    usb_delete(it->path);
+    if (update[0] && usb_drop(update)) usb_delete(update);
+    reload();
+}
+
+static bool usb_dlc_for(const HomeInstall *h, uint64_t dlc) {
+    uint64_t base = nsp_base_id(dlc);
+    return home_code_only(h) ? dlc_for_game(base, h->app_id) : base == h->app_id;
+}
+
+static bool usb_dlc_in(const HomeInstall *h, uint64_t dlc) {
+    if (!home_code_only(h)) return home_dlc_has(h->app_id, dlc);
+    int gi = game_by_title(h->app_id);
+    return gi >= 0 && lib_dlc_built_in(&U.lib.games[gi], dlc);
+}
+
+static void usb_dlc(int idx, const UsbItem *first) {
+    uint64_t dlc = U.nsps[idx].title_id;
+    int hi = -1;
+    for (int i = 0; i < U.home_count && hi < 0; i++)
+        if (usb_dlc_for(&U.home_installs[i], dlc)) hi = i;
+    if (hi < 0) {
+        message(C_WARN, "DLC not added", "%s needs its game on HOME first. Send the game with it, or add the game to "
+                "HOME and send the DLC again.", first->name);
+        usb_kept();
+        return;
+    }
+    U.home = U.home_installs[hi];
+    char sent[64][320];
+    int ns = 0;
+    snprintf(sent[ns++], sizeof(sent[0]), "%s", first->path);
+    for (int i = 0; i < g_usb_n;) {
+        int k = usb_nsp(g_usb[i].path);
+        if (k >= 0 && !U.nsps[k].inspected) nsp_inspect(&U.nsps[k]);
+        if (ns < 64 && k >= 0 && U.nsps[k].ok && U.nsps[k].kind == NSP_DLC && usb_dlc_for(&U.home, U.nsps[k].title_id)) {
+            snprintf(sent[ns++], sizeof(sent[0]), "%s", g_usb[i].path);
+            usb_drop(g_usb[i].path);
+            continue;
+        }
+        i++;
+    }
+    U.home_dlc_n = 0;
+    for (int i = 0; i < ns; i++) {
+        int k = usb_nsp(sent[i]);
+        if (k >= 0 && !usb_dlc_in(&U.home, U.nsps[k].title_id)) U.home_dlc[U.home_dlc_n++] = k;
+    }
+    if (U.home_dlc_n) {
+        home_dlc_offer();
+        if (U.dlg == DLG_CONFIRM && U.act == ACT_HOME_DLC) {
+            U.dlg = DLG_NONE;
+            run_action();
+        }
+    } else {
+        message(C_INFO, "No DLC to add", "%s already has this DLC.", U.home.name);
+    }
+    reload();
+    int kept = 0;
+    for (int i = 0; i < ns; i++) {
+        int k = usb_nsp(sent[i]);
+        if (k < 0) continue;
+        if (usb_dlc_in(&U.home, U.nsps[k].title_id)) usb_delete(sent[i]);
+        else kept++;
+    }
+    if (kept) {
+        size_t n = strlen(U.dlg_body);
+        snprintf(U.dlg_body + n, sizeof(U.dlg_body) - n, "\n\nDLC that wasn't added stays in SD:%s.", NSP_DIR);
+    }
+    reload();
+}
+
+static int usb_rank(const UsbItem *it) {
+    int k = usb_nsp(it->path);
+    if (k < 0) return 0;
+    if (!U.nsps[k].inspected) nsp_inspect(&U.nsps[k]);
+    return U.nsps[k].kind == NSP_DLC ? 2 : U.nsps[k].kind == NSP_UPDATE ? 1 : 0;
+}
+
+static bool usb_next(void) {
+    if (!g_usb_n) {
+        g_usb_n = mtp_install_take(g_usb, (int)(sizeof(g_usb) / sizeof(*g_usb)));
+        if (!g_usb_n) return false;
+        mtp_install_ui_busy(true);
+        begin_progress("Reading what was sent");
+        reload();
+        int rank[64];
+        for (int i = 0; i < g_usb_n; i++) rank[i] = usb_rank(&g_usb[i]);
+        for (int i = 1; i < g_usb_n; i++)
+            for (int j = i; j > 0 && rank[j - 1] > rank[j]; j--) {
+                UsbItem t = g_usb[j];
+                g_usb[j] = g_usb[j - 1];
+                g_usb[j - 1] = t;
+                int r = rank[j];
+                rank[j] = rank[j - 1];
+                rank[j - 1] = r;
+            }
+        U.dlg = DLG_NONE;
+    }
+    UsbItem it = g_usb[0];
+    usb_drop(it.path);
+    mtp_install_ui_busy(true);
+    reload();
+    int k = usb_nsp(it.path);
+    if (k < 0) {
+        message(C_BAD, "Not added", "%s isn't on the SD card any more.", it.name);
+    } else {
+        NspInfo *n = &U.nsps[k];
+        if (!n->inspected) nsp_inspect(n);
+        if (!n->ok) {
+            message(C_BAD, "Not added", "%s can't be read: %s", it.name, n->err);
+            usb_kept();
+        } else if (n->kind == NSP_DLC) {
+            usb_dlc(k, &it);
+        } else {
+            usb_game(k, &it);
+        }
+    }
+    mtp_install_ui_busy(false);
+    return true;
+}
+
 bool ui_input(uint64_t b) {
     if (U.tab == TAB_MTP && !mtp_install_busy() && mtp_install_take_changed()) reload();
+    if (U.dlg == DLG_NONE && !mtp_install_busy() && usb_next()) return true;
     if (U.dlg == DLG_MESSAGE) {
         if (b & (BTN_A | BTN_B)) U.dlg = DLG_NONE;
         return true;

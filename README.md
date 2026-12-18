@@ -42,7 +42,7 @@ All you need is **`seedswap.nro`** from the [latest release](../../releases/late
 - Switches between games. Each game keeps its own save.
 - Runs your games in place of Seedsow or any game you have installed (the host).
 - Puts a game on the HOME menu with its own icon, on the SD card or in system memory, with its DLC.
-- Puts a `.nup` on HOME straight from a computer over USB.
+- Puts a game on HOME straight from a computer over USB (`.nup`, `.nsp`, `.nsz`, `.xci`, `.xcz`).
 - Builds mods into a game (romfs, exefs and patch folders, as for Atmosphère).
 
 ## Build it yourself

@@ -17,6 +17,7 @@ extern "C" {
 #include "home_prebuild.h"
 #include "hosts.h"
 #include "model.h"
+#include "nsp.h"
 #include "nupkg.h"
 #include "nup_stream.h"
 #include "stage.h"
@@ -41,6 +42,24 @@ struct MtpJob;
 MtpJob *g_active_job = nullptr;
 bool g_changed = false;
 int64_t g_nand_free = -1;
+bool g_sd_express = false;
+bool g_ui_busy = false;
+Mutex g_queue_mutex;
+std::vector<UsbItem> g_queue;
+uint64_t g_last_activity = 0;
+
+void touch_activity() {
+    mutexLock(&g_queue_mutex);
+    g_last_activity = plat_ms();
+    mutexUnlock(&g_queue_mutex);
+}
+
+bool ui_busy() {
+    mutexLock(&g_queue_mutex);
+    bool b = g_ui_busy;
+    mutexUnlock(&g_queue_mutex);
+    return b;
+}
 
 bool g_boost_active = false;
 bool g_boost_broken = false;
@@ -143,6 +162,15 @@ struct MtpJob {
     }
 
     bool busy_locked() const { return state == JobState::Receiving || state == JobState::Converting || state == JobState::Installing; }
+
+    bool busy_now(char *err, size_t errn) {
+        mutexLock(&mutex);
+        bool b = busy_locked();
+        if (b) snprintf(err, errn, "A .nup is still being received or installed.");
+        else if (thread_done) reset_locked();
+        mutexUnlock(&mutex);
+        return b;
+    }
 
     void join_locked() {
         if (thread_active) {
@@ -414,6 +442,11 @@ struct MtpJob {
             return false;
         }
         reset_locked();
+        if (ui_busy()) {
+            snprintf(err, errn, "SeedSwap is putting another game on HOME. Send this one when it's done.");
+            mutexUnlock(&mutex);
+            return false;
+        }
         int64_t free_bytes = -1;
         if (!home_where_ready(w, &free_bytes, err, errn)) {
             mutexUnlock(&mutex);
@@ -456,7 +489,7 @@ struct MtpJob {
         mutexLock(&mutex);
         char text[900];
         if (state == JobState::Idle) {
-            snprintf(text, sizeof(text), "Waiting for a .nup.\n");
+            snprintf(text, sizeof(text), "Waiting for a game.\n");
         } else if (state == JobState::Failed) {
             snprintf(text, sizeof(text), "%s\nNot installed: %s\n", stream.name, error);
         } else if (state == JobState::Done) {
@@ -477,8 +510,193 @@ MtpJob g_job;
 bool g_running = false;
 constexpr size_t STATUS_FILE_SIZE = 4096;
 
+struct FileRecv {
+    Mutex mutex;
+    bool active = false;
+    std::string name;
+    char temp[SS_PATH_MAX + 200] = "";
+    VfsFile *file = nullptr;
+    uint64_t size = 0, written = 0;
+    HomeWhere where = HOME_SD;
+    uint64_t speed_ms = 0, speed_written = 0;
+    double bps = 0.0;
+    char last[480] = "";
+
+    void init() { mutexInit(&mutex); }
+
+    bool begin(const std::string &n, uint64_t sz, HomeWhere w, char *err, size_t errn) {
+        mutexLock(&mutex);
+        if (active) {
+            snprintf(err, errn, "Another file is still being received.");
+            mutexUnlock(&mutex);
+            return false;
+        }
+        int64_t room = vfs_free_space(VFS_SD);
+        if (room >= 0 && (uint64_t)room < sz + (64ull << 20)) {
+            snprintf(err, errn, "The SD card has %.1f GB free; %s needs %.1f GB.", (double)room / 1e9, n.c_str(),
+                     (double)sz / 1e9);
+            snprintf(last, sizeof(last), "%s\nNot received: the SD card doesn't have room for it.\n", n.c_str());
+            mutexUnlock(&mutex);
+            return false;
+        }
+        char dir[SS_PATH_MAX + 16];
+        snprintf(dir, sizeof(dir), "%s/usb-in", SS_ROOT);
+        vfs_mkdir(VFS_SD, dir);
+        snprintf(temp, sizeof(temp), "%s/%s", dir, n.c_str());
+        if (vfs_stat(VFS_SD, temp, NULL, NULL) == 0) vfs_delete(VFS_SD, temp);
+        if (vfs_create(VFS_SD, temp, (int64_t)sz) != 0 || !(file = vfs_open(VFS_SD, temp, true))) {
+            snprintf(err, errn, "%s couldn't be made on the SD card: %s", temp, vfs_last_error());
+            if (vfs_stat(VFS_SD, temp, NULL, NULL) == 0) vfs_delete(VFS_SD, temp);
+            mutexUnlock(&mutex);
+            return false;
+        }
+        active = true;
+        name = n;
+        size = sz;
+        written = 0;
+        where = w;
+        speed_ms = speed_written = 0;
+        bps = 0.0;
+        last[0] = 0;
+        mutexUnlock(&mutex);
+        touch_activity();
+        return true;
+    }
+
+    int write(uint64_t off, const void *buf, size_t n) {
+        mutexLock(&mutex);
+        int rc = -1;
+        if (active && file && off + n <= size) {
+            rc = vfs_write(file, (int64_t)off, buf, n);
+            if (!rc && off + n > written) written = off + n;
+            uint64_t now = plat_ms();
+            if (!speed_ms) { speed_ms = now; speed_written = written; }
+            if (now > speed_ms && now - speed_ms >= 1000) {
+                bps = (double)(written - speed_written) * 1000.0 / (double)(now - speed_ms);
+                speed_ms = now;
+                speed_written = written;
+            }
+            if (rc) app_log("ERROR MTP: write to %s failed: %s", temp, vfs_last_error());
+        }
+        mutexUnlock(&mutex);
+        touch_activity();
+        return rc;
+    }
+
+    void finish() {
+        mutexLock(&mutex);
+        if (!active) { mutexUnlock(&mutex); return; }
+        bool whole = written >= size && vfs_flush(file) == 0;
+        vfs_close(file);
+        file = nullptr;
+        active = false;
+        UsbItem item = {};
+        if (whole) {
+            vfs_mkdir(VFS_SD, NSP_DIR);
+            snprintf(item.path, sizeof(item.path), "%s/%s", NSP_DIR, name.c_str());
+            if (vfs_stat(VFS_SD, item.path, NULL, NULL) == 0) vfs_delete(VFS_SD, item.path);
+            if (vfs_rename(VFS_SD, temp, item.path) != 0) {
+                app_log("ERROR MTP: %s couldn't be moved to %s: %s", temp, item.path, vfs_last_error());
+                snprintf(last, sizeof(last), "%s\nNot received: it couldn't be moved to %s.\n", name.c_str(), NSP_DIR);
+                vfs_delete(VFS_SD, temp);
+                whole = false;
+            }
+        } else {
+            app_log("MTP: %s stopped after %llu of %llu bytes", name.c_str(), (unsigned long long)written,
+                    (unsigned long long)size);
+            snprintf(last, sizeof(last), "%s\nNot received: the copy stopped before the end.\n", name.c_str());
+            vfs_delete(VFS_SD, temp);
+        }
+        if (whole) {
+            item.where = where;
+            snprintf(item.name, sizeof(item.name), "%s", name.c_str());
+            snprintf(last, sizeof(last), "%s\nReceived. It goes on HOME once nothing else is being sent.\n",
+                     name.c_str());
+            app_log("MTP: received %s (%llu bytes) for %s", item.path, (unsigned long long)size,
+                    where == HOME_SD ? "SD" : "NAND");
+            mutexLock(&g_queue_mutex);
+            g_queue.push_back(item);
+            mutexUnlock(&g_queue_mutex);
+        }
+        g_changed = true;
+        mutexUnlock(&mutex);
+        touch_activity();
+    }
+
+    void clear_last() {
+        mutexLock(&mutex);
+        last[0] = 0;
+        mutexUnlock(&mutex);
+    }
+
+    void cancel() {
+        mutexLock(&mutex);
+        if (active) {
+            vfs_close(file);
+            file = nullptr;
+            vfs_delete(VFS_SD, temp);
+            active = false;
+            app_log("MTP: %s not received: USB stopped", name.c_str());
+        }
+        mutexUnlock(&mutex);
+    }
+
+    bool matches(const std::string &p, uint64_t *sz) {
+        mutexLock(&mutex);
+        bool m = active && p == name;
+        if (m && sz) *sz = size;
+        mutexUnlock(&mutex);
+        return m;
+    }
+
+    bool busy() {
+        mutexLock(&mutex);
+        bool b = active;
+        mutexUnlock(&mutex);
+        return b;
+    }
+
+    std::string status() {
+        mutexLock(&mutex);
+        char text[600];
+        if (active)
+            snprintf(text, sizeof(text), "%s\nCopying to the SD card: %.2f of %.2f GB, %.1f MB/s\n", name.c_str(),
+                     (double)written / 1e9, (double)size / 1e9, bps / 1048576.0);
+        else
+            snprintf(text, sizeof(text), "%s", last);
+        std::string out = text;
+        mutexUnlock(&mutex);
+        return out;
+    }
+};
+
+FileRecv g_recv;
+
+static size_t queued_count() {
+    mutexLock(&g_queue_mutex);
+    size_t n = g_queue.size();
+    mutexUnlock(&g_queue_mutex);
+    return n;
+}
+
+static std::string all_status() {
+    if (g_recv.busy()) return g_recv.status();
+    mutexLock(&g_job.mutex);
+    bool idle = g_job.state == JobState::Idle;
+    mutexUnlock(&g_job.mutex);
+    std::string recv = g_recv.status();
+    std::string text = idle && !recv.empty() ? recv : g_job.status();
+    size_t q = queued_count();
+    if (q) {
+        char line[96];
+        snprintf(line, sizeof(line), "%zu file%s waiting to go on HOME.\n", q, q == 1 ? "" : "s");
+        text += line;
+    }
+    return text;
+}
+
 static std::string status_snapshot() {
-    std::string text = g_job.status();
+    std::string text = all_status();
     if (text.size() > STATUS_FILE_SIZE) text.resize(STATUS_FILE_SIZE);
     else text.append(STATUS_FILE_SIZE - text.size(), ' ');
     return text;
@@ -486,6 +704,7 @@ static std::string status_snapshot() {
 
 struct VirtualFile {
     bool status = false;
+    bool recv = false;
     std::string snapshot;
 };
 
@@ -498,9 +717,19 @@ bool ends_nup(const std::string &name) {
     return name.size() >= 4 && !strcasecmp(name.c_str() + name.size() - 4, ".nup");
 }
 
+bool streams(const std::string &name, HomeWhere where) { return ends_nup(name) && (where == HOME_NAND || g_sd_express); }
+
+bool current_file(const std::string &p, uint64_t *size) {
+    return g_job.session_file_matches(p, size) || g_recv.matches(p, size);
+}
+
 class InstallProxy final : public haze::FileSystemProxyImpl {
 public:
-    explicit InstallProxy(HomeWhere where) : where_(where) {}
+    InstallProxy(HomeWhere where, bool slow) : where_(where) {
+        snprintf(name_, sizeof(name_), "%s", where == HOME_NAND ? "Add Home (Internal)"
+                                             : slow             ? "Add Home (SD, slower)"
+                                                                : "Add Home (SD)");
+    }
 
     std::string path_of(const char *path) const {
         std::string p = path && *path ? path : "/";
@@ -512,7 +741,7 @@ public:
         return p;
     }
 
-    const char *GetName() const override { return where_ == HOME_SD ? "Add Home (SD)" : "Add Home (Internal)"; }
+    const char *GetName() const override { return name_; }
     const char *GetDisplayName() const override { return GetName(); }
 
     Result GetTotalSpace(const char *, s64 *out) override { return GetFreeSpace(nullptr, out); }
@@ -524,7 +753,7 @@ public:
         mutexLock(&g_job.mutex);
         bool busy = g_job.busy_locked();
         mutexUnlock(&g_job.mutex);
-        if (!busy) {
+        if (!busy && !ui_busy()) {
             char err[200];
             int64_t free_bytes = -1;
             if (home_where_ready(HOME_NAND, &free_bytes, err, sizeof(err))) g_nand_free = free_bytes;
@@ -537,7 +766,7 @@ public:
         std::string p = path_of(path);
         if (p == "/" || p.empty()) { *out = FileAttrType_DIR; return 0; }
         if (p == "_status.txt") { *out = FileAttrType_FILE; return 0; }
-        if (g_job.session_file_matches(p, nullptr)) { *out = FileAttrType_FILE; return 0; }
+        if (current_file(p, nullptr)) { *out = FileAttrType_FILE; return 0; }
         return ams::fs::ResultPathNotFound::Value;
     }
 
@@ -554,7 +783,7 @@ public:
             out->ctime = out->mtime = (uint64_t)time(nullptr);
             return 0;
         }
-        if (g_job.session_file_matches(p, &stream_size)) {
+        if (current_file(p, &stream_size)) {
             out->type = FileAttrType_FILE;
             out->size = stream_size;
             out->ctime = out->mtime = (uint64_t)time(nullptr);
@@ -565,13 +794,20 @@ public:
 
     Result CreateFile(const char *path, s64 size) override {
         std::string p = path_of(path);
-        if (!ends_nup(p) || size <= 0) return ams::fs::ResultNotImplemented::Value;
+        if (!nsp_is_dump(p.c_str()) || size <= 0 || p.find('/') != std::string::npos)
+            return ams::fs::ResultNotImplemented::Value;
         char err[300];
-        if (!g_job.begin(p.c_str(), (uint64_t)size, where_, err, sizeof(err))) {
+        bool stream = streams(p, where_);
+        if (stream && g_recv.busy()) snprintf(err, sizeof(err), "Another file is still being received.");
+        bool ok = stream ? !g_recv.busy() && g_job.begin(p.c_str(), (uint64_t)size, where_, err, sizeof(err))
+                         : !g_job.busy_now(err, sizeof(err)) && g_recv.begin(p, (uint64_t)size, where_, err, sizeof(err));
+        if (!ok) {
             app_log("MTP: rejected %s: %s", p.c_str(), err);
             return ams::fs::ResultNotImplemented::Value;
         }
-        app_log("MTP: receiving %s (%llu bytes) into %s", p.c_str(), (unsigned long long)size, GetName());
+        if (stream) g_recv.clear_last();
+        app_log("MTP: receiving %s (%llu bytes) into %s%s", p.c_str(), (unsigned long long)size, GetName(),
+                stream ? "" : ", to the SD card first");
         return 0;
     }
 
@@ -582,7 +818,9 @@ public:
         if (mode != FileOpenMode_READ && mode != FileOpenMode_WRITE) return ams::fs::ResultNotImplemented::Value;
         auto f = new (std::nothrow) VirtualFile;
         if (!f) return ams::fs::ResultNotImplemented::Value;
-        f->status = path_of(path) == "_status.txt";
+        std::string p = path_of(path);
+        f->status = p == "_status.txt";
+        f->recv = !f->status && g_recv.matches(p, nullptr);
         if (mode == FileOpenMode_READ && !f->status) {
             delete f;
             return ams::fs::ResultNotImplemented::Value;
@@ -594,8 +832,11 @@ public:
 
     Result GetFileSize(File *file, s64 *out_size) override {
         auto f = static_cast<VirtualFile *>(file->impl);
+        uint64_t rs = 0;
         if (f && f->status) {
             *out_size = (s64)STATUS_FILE_SIZE;
+        } else if (f && f->recv && g_recv.matches(g_recv.name, &rs)) {
+            *out_size = (s64)rs;
         } else {
             mutexLock(&g_job.mutex);
             *out_size = (s64)g_job.stream.size;
@@ -604,7 +845,11 @@ public:
         return 0;
     }
 
-    Result SetFileSize(File *, s64 size) override {
+    Result SetFileSize(File *file, s64 size) override {
+        auto f = static_cast<VirtualFile *>(file->impl);
+        uint64_t rs = 0;
+        if (f && f->recv) return g_recv.matches(g_recv.name, &rs) && size >= 0 && (uint64_t)size == rs
+                                      ? 0 : ams::fs::ResultNotImplemented::Value;
         mutexLock(&g_job.mutex);
         bool ok = size >= 0 && (uint64_t)size == g_job.stream.size;
         mutexUnlock(&g_job.mutex);
@@ -626,6 +871,8 @@ public:
         g_job.note_write();
         auto f = static_cast<VirtualFile *>(file->impl);
         if (!f || f->status) return ams::fs::ResultNotImplemented::Value;
+        if (f->recv) return off >= 0 && !g_recv.write((uint64_t)off, buf, (size_t)write_size)
+                                ? 0 : ams::fs::ResultNotImplemented::Value;
         if (off < 0 || nup_stream_write(&g_job.stream, (uint64_t)off, buf, (size_t)write_size)) {
             mutexLock(&g_job.mutex);
             bool failed_job = g_job.state == JobState::Failed;
@@ -639,7 +886,8 @@ public:
 
     void CloseFile(File *file) override {
         auto f = static_cast<VirtualFile *>(file->impl);
-        if (f && !f->status) nup_stream_finish(&g_job.stream);
+        if (f && f->recv) g_recv.finish();
+        else if (f && !f->status) nup_stream_finish(&g_job.stream);
         delete f;
         file->impl = nullptr;
     }
@@ -656,6 +904,9 @@ public:
         mutexLock(&g_job.mutex);
         if (g_job.session_file_valid) d->names.emplace_back(g_job.session_file_name);
         mutexUnlock(&g_job.mutex);
+        mutexLock(&g_recv.mutex);
+        if (g_recv.active) d->names.emplace_back(g_recv.name);
+        mutexUnlock(&g_recv.mutex);
         out_dir->impl = d;
         return 0;
     }
@@ -686,6 +937,7 @@ public:
 
 private:
     HomeWhere where_;
+    char name_[32];
 };
 
 }
@@ -708,14 +960,25 @@ bool mtp_install_start(char *err, size_t errn) {
         snprintf(err, errn, "USB could not be started: the console's settings could not be read (0x%x).", settings);
         return false;
     }
-    g_job.init();
+    static bool inited = false;
+    if (!inited) {
+        g_job.init();
+        g_recv.init();
+        mutexInit(&g_queue_mutex);
+        inited = true;
+    }
     g_job.enabled = true;
-    char nand_err[200];
-    int64_t nand_free = -1;
+    char in_dir[SS_PATH_MAX + 16];
+    snprintf(in_dir, sizeof(in_dir), "%s/usb-in", SS_ROOT);
+    if (vfs_stat(VFS_SD, in_dir, NULL, NULL) == 0) vfs_rmtree(VFS_SD, in_dir);
+    char nand_err[200], sd_err[200];
+    int64_t nand_free = -1, sd_free = -1;
     if (home_where_ready(HOME_NAND, &nand_free, nand_err, sizeof(nand_err))) g_nand_free = nand_free;
+    g_sd_express = home_where_ready(HOME_SD, &sd_free, sd_err, sizeof(sd_err));
+    if (!g_sd_express) app_log("MTP: Add Home (SD) copies to the card first: %s", sd_err);
     haze::FsEntries entries;
-    entries.emplace_back(std::make_shared<InstallProxy>(HOME_SD));
-    entries.emplace_back(std::make_shared<InstallProxy>(HOME_NAND));
+    entries.emplace_back(std::make_shared<InstallProxy>(HOME_SD, !g_sd_express));
+    entries.emplace_back(std::make_shared<InstallProxy>(HOME_NAND, false));
     haze::log_file_init();
     if (!haze::Initialize([](const haze::CallbackData *data) {
             (void)data;
@@ -733,6 +996,7 @@ void mtp_install_stop(void) {
     if (!g_running) return;
     g_job.cancel();
     haze::Exit();
+    g_recv.cancel();
     haze::log_file_exit();
     g_running = false;
     g_job.reset_locked();
@@ -746,7 +1010,34 @@ bool mtp_install_busy(void) {
     mutexLock(&g_job.mutex);
     bool busy = g_job.busy_locked();
     mutexUnlock(&g_job.mutex);
-    return busy;
+    return busy || g_recv.busy();
+}
+
+int mtp_install_take(UsbItem *out, int max) {
+    mutexLock(&g_queue_mutex);
+    int n = 0;
+    bool quiet = !g_running || plat_ms() - g_last_activity >= 4000;
+    if (quiet && !g_ui_busy) {
+        while (n < max && !g_queue.empty()) {
+            out[n++] = g_queue.front();
+            g_queue.erase(g_queue.begin());
+        }
+    }
+    mutexUnlock(&g_queue_mutex);
+    if (n && g_running && (mtp_install_busy())) {
+        mutexLock(&g_queue_mutex);
+        g_queue.insert(g_queue.begin(), out, out + n);
+        mutexUnlock(&g_queue_mutex);
+        n = 0;
+    }
+    return n;
+}
+
+void mtp_install_ui_busy(bool busy) {
+    mutexLock(&g_queue_mutex);
+    g_ui_busy = busy;
+    g_last_activity = plat_ms();
+    mutexUnlock(&g_queue_mutex);
 }
 
 bool mtp_install_take_changed(void) {
@@ -768,11 +1059,26 @@ void mtp_install_draw(void) {
     int x = d.x + 28, y = d.y + 24, w = d.w - 56;
     gfx_text(FONT_TITLE, x, y, HEX(0xffffff), "Install over USB");
     y += 54;
-    gfx_text_wrap(FONT_BODY, x, y, w, 3, HEX(0xa4a4a6),
-                  g_running ? "On the computer, copy a .nup into Add Home (SD) or Add Home (Internal). It goes on HOME "
-                              "as it arrives."
-                            : "Connect the console to a computer with a USB cable and press A.");
-    y += 108;
-    std::string status = g_job.status();
-    gfx_text_wrap(FONT_BODY, x, y, w, 12, HEX(0xffffff), status.c_str());
+    if (!g_running) {
+        gfx_text_wrap(FONT_BODY, x, y, w, 3, HEX(0xa4a4a6), "Connect the console to a computer with a USB cable and press A.");
+        return;
+    }
+    int used = gfx_text_wrap(FONT_BODY, x, y, w, 4, HEX(0xa4a4a6),
+                             "On the computer, copy a game into Add Home (SD) or Add Home (Internal): .nup, .nsp, .nsz, "
+                             ".xci or .xcz. Send its update and DLC with it. A .nup goes on HOME as it arrives; the others "
+                             "are copied to the SD card first.");
+    y += used + 12;
+    if (!g_sd_express) {
+        used = gfx_text_wrap(FONT_BODY, x, y, w, 3, HEX(0xffcc66),
+                             "This SD card isn't a microSD Express card. Games sent to Add Home (SD) are copied to the "
+                             "card, go into the library and run from there. That takes longer.");
+        y += used + 12;
+    }
+    if (!ui_keys_path()[0]) {
+        used = gfx_text_wrap(FONT_BODY, x, y, w, 2, HEX(0xffcc66),
+                             ".nsp, .nsz, .xci and .xcz need prod.keys at SD:/switch/prod.keys.");
+        y += used + 12;
+    }
+    std::string status = all_status();
+    gfx_text_wrap(FONT_BODY, x, y, w, 6, HEX(0xffffff), status.c_str());
 }

@@ -1183,4 +1183,25 @@ void mtp_install_stop(void) {}
 bool mtp_install_running(void) { return false; }
 bool mtp_install_busy(void) { return false; }
 bool mtp_install_take_changed(void) { return false; }
+int mtp_install_take(UsbItem *out, int max) {
+    static bool taken;
+    const char *s = getenv("SEEDSWAP_USB");
+    if (taken || !s) return 0;
+    taken = true;
+    char list[8192];
+    snprintf(list, sizeof(list), "%s", s);
+    int n = 0;
+    for (char *t = strtok(list, ";"); t && n < max; t = strtok(NULL, ";")) {
+        char *c = strchr(t, ':');
+        if (!c) continue;
+        *c = 0;
+        memset(&out[n], 0, sizeof(out[n]));
+        out[n].where = strcmp(t, "nand") ? HOME_SD : HOME_NAND;
+        snprintf(out[n].path, sizeof(out[n].path), "%s/%s", NSP_DIR, c + 1);
+        snprintf(out[n].name, sizeof(out[n].name), "%s", c + 1);
+        n++;
+    }
+    return n;
+}
+void mtp_install_ui_busy(bool busy) { (void)busy; }
 void mtp_install_draw(void) {}

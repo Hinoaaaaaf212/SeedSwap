@@ -86,16 +86,23 @@ the ban warning at the top first.
 
 ### Over USB
 
-A `.nup` can go on HOME straight from a computer, without copying it to the SD card first.
+A game can go on HOME straight from a computer.
 
 1. Connect the console to the computer with a USB cable, open SeedSwap's **USB** page and press **A**.
-2. On the computer, copy the `.nup` into **Add Home (SD)** or **Add Home (Internal)** (system memory).
-   **Add Home (SD)** needs a microSD Express card.
-3. Wait for the page to say the game is installed, then start it from HOME.
+2. On the computer, copy the game into **Add Home (SD)** or **Add Home (Internal)** (system memory):
+   a `.nup`, `.nsp`, `.nsz`, `.xci` or `.xcz`. Copy its update and DLC with it.
+3. Wait for the page to say the game is on HOME, then start it from HOME.
 
-A game without DLC in the `.nup` goes straight onto HOME, with no copy left in the library. To keep a
-library copy as well, make an empty file `SD:/config/seedswap/keep-nup-library` first. `.nsp`, `.nsz`,
-`.xci` and `.xcz` dumps can't be sent this way.
+A `.nup` goes on HOME as it arrives. The other dumps are copied to the SD card first, then go on HOME
+the same way as from the Convert page, with your prod.keys. The copies on the SD card are deleted once
+the game is on HOME, and kept if something goes wrong.
+
+With an SD card that isn't microSD Express, **Add Home (SD)** shows as **Add Home (SD, slower)**: the
+game is copied to the card, goes into the library and runs from there, with a small part in system
+memory. This takes longer.
+
+A `.nup` game without DLC sent to system memory or an Express card leaves no copy in the library. To
+keep one, make an empty file `SD:/config/seedswap/keep-nup-library` first.
 
 ## 4. Mods
 
