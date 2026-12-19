@@ -12,6 +12,7 @@
 #include "mtp_install.h"
 #include "nsp.h"
 #include "nup.h"
+#include "nup_home.h"
 #include "nupkg.h"
 #include "titleinfo.h"
 #include "users.h"
@@ -297,7 +298,7 @@ static void panel(Rect r) { gfx_round(r, 16, C_PANEL); }
 
 static int home_whole(uint64_t app) {
     for (int i = 0; i < U.home_count; i++)
-        if (U.home_installs[i].app_id == app && !U.home_installs[i].files_sd) return i;
+        if (dlc_for_game(app, U.home_installs[i].app_id) && !U.home_installs[i].files_sd) return i;
     return -1;
 }
 
@@ -952,9 +953,8 @@ static bool home_plan(HomeWhere w, HomeTarget *t) {
         return false;
     }
     if (nup) {
-        t->where = U.home_where_ok[HOME_SD] ? HOME_SD : HOME_NAND;
-        t->stub_package = true;
-        return true;
+        t->files = HOME_FILES_LIBRARY;
+        return false;
     }
     if (U.home_where_ok[HOME_SD]) return false;
     t->where = HOME_NAND;
@@ -1127,6 +1127,32 @@ static void home_add_ownhost(const HomeTarget *t) {
     else message(C_WARN, "On HOME, not ready", "%s is on HOME, but its files couldn't be switched in: %s\n\nChoose it in "
                  "Hosts (-) and switch the game in.", name, err);
 out:
+    plat_keep_awake(false);
+    home_stub_drop();
+    U.home_nup[0] = 0;
+}
+
+static void home_add_nup_installed(const HomeTarget *t0) {
+    HomeTarget t = *t0;
+    char err[400] = "", title[200], name[128] = "";
+    snprintf(name, sizeof(name), "%s", U.home.name);
+    snprintf(title, sizeof(title), "Adding %s to HOME", name);
+    begin_progress(title);
+    plat_keep_awake(true);
+    g_step_from = 0;
+    g_step_to = 1;
+    HomeInstall res;
+    NupHomeStyle style = {.name = U.hs_name, .name_typed = U.hs_name_typed, .publisher = U.hs_publisher,
+                          .icon = U.hs_icon, .icon_size = U.hs_icon_n, .lookup_id = U.hs_id,
+                          .store_languages = U.hs_store_languages};
+    bool ok = nup_home_install_file(&U.lib, U.home_nup, t.where, U.keys_path, &style, step_progress, &res, err,
+                                    sizeof(err));
+    char hidden[400] = "";
+    if (ok) hide_notice(&res, hidden, sizeof(hidden));
+    reload();
+    if (!ok) message(C_BAD, "Not added", "%s", err);
+    else message(C_ACCENT, "Added to HOME", "%s is on the HOME menu, all of it %s. %s%s", res.name,
+                 home_where_name(res.where), home_start_note(), hidden);
     plat_keep_awake(false);
     home_stub_drop();
     U.home_nup[0] = 0;
@@ -1405,6 +1431,9 @@ static void run_action(void) {
             message(C_BAD, "Can't add to HOME", "%s", U.home_why[U.home_where]);
             home_stub_drop();
             U.home_nup[0] = 0;
+        } else if (U.home_nup[0]) {
+            home_plan(U.home_where, &t);
+            home_add_nup_installed(&t);
         } else if (home_plan(U.home_where, &t)) {
             home_add_ownhost(&t);
         } else {
@@ -2750,8 +2779,7 @@ static void home_where_line(HomeWhere w, bool convert, char *out, size_t n) {
         snprintf(out, n, "%s: %s%s.%s", name, convert ? "goes into the library and runs from there" : "runs from the library",
                  t.where == HOME_NAND ? ", with a small part in system memory" : "", fr);
     else
-        snprintf(out, n, "%s: the whole game, %s%s.%s", name, size,
-                 t.files == HOME_FILES_LIBRARY && convert ? ", after it goes into the library" : "", fr);
+        snprintf(out, n, "%s: the whole game, %s.%s", name, size, fr);
 }
 
 static void home_add_text(void) {
@@ -2766,7 +2794,8 @@ static void home_add_text(void) {
     home_where_line(HOME_NAND, convert, nand, sizeof(nand));
     snprintf(U.dlg_body, sizeof(U.dlg_body), "Puts it on HOME with its own icon (%s). It starts only while kaiHEN is "
              "running, and keeps its own save.%s%s%s\n\n%s\n%s\nHide its update notice (Y): %s. Turn it on when this "
-             "isn't the newest update.", ver, signer, convert ? " Going into the library takes a while for a big game." : "",
+             "isn't the newest update.", ver, signer, U.home_nup[0] ? " Converting a big .nup takes a while."
+             : convert ? " Going into the library takes a while for a big game." : "",
              U.home_ours ? "\n\nSeedSwap added it before. Adding it again replaces that." : "", sd, nand,
              U.home_remove_prompt ? "on" : "off");
 }
@@ -2797,12 +2826,12 @@ static void home_choice_check(HomeWhere w, const NspInfo *dump) {
             vfs_stat(VFS_SD, romfs, NULL, &files);
         in->bytes += files;
         in->files_sd = false;
-        int64_t room = U.home_where_free[HOME_NAND] + home_where_reused(in->app_id, HOME_NAND);
-        if (U.home_where_free[HOME_NAND] >= 0 && room < in->bytes + HOME_SPARE) {
+        int64_t room = U.home_where_free[w] + home_where_reused(in->app_id, w);
+        if (U.home_where_free[w] >= 0 && room < in->bytes + HOME_SPARE) {
             char a[32], b[32];
             fmt_bytes(in->bytes, a, sizeof(a));
-            fmt_bytes(U.home_where_free[HOME_NAND], b, sizeof(b));
-            snprintf(why, wn, "The game needs %s in system memory; %s is free.", a, b);
+            fmt_bytes(U.home_where_free[w], b, sizeof(b));
+            snprintf(why, wn, "The game needs %s in %s; %s is free.", a, home_where_name(w), b);
             ok = false;
         }
     }
@@ -2813,7 +2842,7 @@ static void home_choice_check(HomeWhere w, const NspInfo *dump) {
         char e2[400];
         if (!b) {
             const char *src = U.home_nup[0] ? U.home_nup : U.home_base;
-            bool need = gi < 0 || !game_has_files(&U.lib.games[gi]);
+            bool need = U.home_nup[0] != 0 || gi < 0 || !game_has_files(&U.lib.games[gi]);
             bool planned = convert_plan(&U.lib, src, home_update_path(), U.keys_path, &U.plan, e2, sizeof(e2));
             if (planned) {
                 int pi = plan_preferred_program(&U.plan, in->app_id);
@@ -2959,11 +2988,11 @@ static void home_dlc_find(void) {
             if (unread > 4) progress_cb((float)i / (float)U.nsp_count, n->file);
             nsp_inspect(n);
         }
-        bool base_ok = code_only ? dlc_for_game(nsp_base_id(n->title_id), h->app_id)
-                                 : nsp_base_id(n->title_id) == h->app_id;
+        bool base_ok = code_only || nup_is_name(n->path) ? dlc_for_game(nsp_base_id(n->title_id), h->app_id)
+                                                         : nsp_base_id(n->title_id) == h->app_id;
         if (!n->ok || n->kind != NSP_DLC || !base_ok) continue;
         if (code_only ? !g || lib_dlc_built_in(g, n->title_id)
-                      : nup_is_name(n->path) || home_dlc_has(h->app_id, n->title_id))
+                      : home_dlc_has(h->app_id, n->title_id))
             continue;
         U.home_dlc[U.home_dlc_n++] = i;
     }
@@ -2978,7 +3007,7 @@ static void home_dlc_offer(void) {
                 "dumps in SD:%s.", h->name, NSP_DIR);
         return;
     }
-    bool keys = false;
+    bool keys = !home_code_only(h);
     for (int i = 0; i < U.home_dlc_n; i++) keys |= !nup_is_name(U.nsps[U.home_dlc[i]].path);
     if (keys && !U.keys_path[0]) {
         message(C_WARN, "prod.keys is missing", "Put your console's prod.keys at SD:/switch/prod.keys.");
@@ -3228,7 +3257,7 @@ static void convert_activate(void) {
     if (hw >= 0) {
         U.home = U.home_installs[hw];
         U.home_dlc_n = 0;
-        if (!nup_is_name(n->path) && !home_dlc_has(U.home.app_id, n->title_id)) U.home_dlc[U.home_dlc_n++] = U.sel[TAB_CONVERT];
+        if (!home_dlc_has(U.home.app_id, n->title_id)) U.home_dlc[U.home_dlc_n++] = U.sel[TAB_CONVERT];
         home_dlc_offer();
         return;
     }

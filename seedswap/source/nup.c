@@ -1172,7 +1172,7 @@ static bool tick(Progress *p, uint64_t add, const char *phase, uint64_t of_done,
     p->last_ms = now;
     if (p->copy) return p->copy(p->puser, of_done, of_total);
     char text[160];
-    snprintf(text, sizeof(text), "%s: %.2f of %.2f GB", phase, (double)of_done / 1e9, (double)of_total / 1e9);
+    snprintf(text, sizeof(text), "%s: %.2f of %.2f GB", phase, (double)of_done / 1073741824.0, (double)of_total / 1073741824.0);
     return p->cb(p->total ? (float)((double)p->done / (double)p->total) : -1.0f, text);
 }
 

@@ -23,7 +23,7 @@ static bool rd(const Pkg *p, uint64_t off, void *buf, size_t n) {
 }
 
 static void gb(uint64_t n, char *out, size_t sz) {
-    if (n >= 100000000ull) snprintf(out, sz, "%.2f GB", (double)n / 1e9);
+    if (n >= 100ull * 1024 * 1024) snprintf(out, sz, "%.2f GB", (double)n / 1073741824.0);
     else snprintf(out, sz, "%llu bytes", (unsigned long long)n);
 }
 

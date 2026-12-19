@@ -8,6 +8,7 @@ typedef pthread_mutex_t Mutex;
 typedef pthread_cond_t CondVar;
 #endif
 #include "nup.h"
+#include "platform.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -44,9 +45,11 @@ typedef struct NupStream {
     size_t span_count, spans_ready;
     bool prepared, eof, failed;
     char error[200];
+    VfsFile *file;
 } NupStream;
 
 void nup_stream_init(NupStream *s, const char *name, uint64_t size);
+bool nup_stream_init_file(NupStream *s, const char *path);
 void nup_stream_destroy(NupStream *s);
 bool nup_stream_prepare(NupStream *s, Nup *n, char *err, size_t errn);
 int nup_stream_read(void *user, uint64_t off, void *buf, size_t n);
