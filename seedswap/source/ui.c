@@ -50,7 +50,7 @@ typedef enum {
     ACT_NONE, ACT_SWITCH, ACT_BACKUP, ACT_RESTORE, ACT_COMPAT, ACT_COMPAT_REVERT, ACT_DLC_ADD, ACT_DLC_REMOVE, ACT_CONVERT,
     ACT_DELETE_DUMPS, ACT_SET_USER, ACT_ADD_HOST, ACT_MOVE, ACT_HOME_ADD, ACT_HOME_REMOVE, ACT_HOME_MOVE,
     ACT_HOME_CLEAN, ACT_HOME_DLC, ACT_HOME_UPDATE_PROMPT, ACT_HOME_RESTORE_LIST, ACT_HOME_REPAIR, ACT_MODS_APPLY,
-    ACT_DELETE_GAME, ACT_ADOPT, ACT_LINK, ACT_MTP_STOP
+    ACT_DELETE_GAME, ACT_ADOPT, ACT_LINK, ACT_MTP_STOP, ACT_HOME_REPAIR_ALL
 } Action;
 
 
@@ -797,7 +797,7 @@ static void draw_dialog(void) {
                        : U.act == ACT_HOME_REMOVE ? "Remove" : U.act == ACT_HOME_DLC ? "Add"
                        : U.act == ACT_HOME_UPDATE_PROMPT ? "Hide"
                        : U.act == ACT_HOME_RESTORE_LIST ? "Undo"
-                       : U.act == ACT_HOME_REPAIR ? "Repair"
+                       : U.act == ACT_HOME_REPAIR || U.act == ACT_HOME_REPAIR_ALL ? "Repair"
                        : U.act == ACT_MTP_STOP ? "Stop"
                        : U.act == ACT_DELETE_DUMPS || U.act == ACT_DELETE_GAME || U.act == ACT_HOME_CLEAN ? "Delete"
                        : U.act == ACT_SET_USER ? "Choose"
@@ -1568,6 +1568,17 @@ static void run_action(void) {
         if (ok) message(C_GOOD, "HOME entry repaired", "%s's HOME record was refreshed without touching its files.",
                         U.home.name);
         else message(C_BAD, "Not repaired", "%s", err);
+        break;
+    }
+    case ACT_HOME_REPAIR_ALL: {
+        begin_progress("Repairing HOME entries");
+        int fixed = 0, cleaned = 0, failed = 0;
+        home_repair_all(&fixed, &cleaned, &failed);
+        reload();
+        if (!failed) message(C_GOOD, "HOME entries repaired", "%d broken entr%s repaired, %d interrupted install%s cleaned.",
+                             fixed, fixed == 1 ? "y" : "ies", cleaned, cleaned == 1 ? "" : "s");
+        else message(C_WARN, "Repair partly failed", "%d repaired, %d interrupted cleaned, %d failed. The log has the details.",
+                     fixed, cleaned, failed);
         break;
     }
     case ACT_MODS_APPLY: if (row_kaihen(U.act_arg)) {
@@ -3617,6 +3628,21 @@ static void redraw(void) {
 static void usb_page_draw(void);
 
 void ui_draw(void) {
+    static int repair_checked;
+    if (!repair_checked && U.dlg == DLG_NONE) {
+        repair_checked = 1;
+        int interrupted = 0, broken = 0;
+        if (home_scan_repairable(&interrupted, &broken) > 0) {
+            U.act = ACT_HOME_REPAIR_ALL;
+            U.dlg = DLG_CONFIRM;
+            U.dlg_color = C_WARN;
+            snprintf(U.dlg_title, sizeof(U.dlg_title), "Repair HOME entries?");
+            snprintf(U.dlg_body, sizeof(U.dlg_body),
+                     "%d interrupted install%s and %d broken HOME entr%s found. Repairing deletes the interrupted "
+                     "leftovers and refreshes the broken HOME records; the games' files are kept. Repair now?",
+                     interrupted, interrupted == 1 ? "" : "s", broken, broken == 1 ? "y" : "ies");
+        }
+    }
     if (U.dlg == DLG_NONE && lib_cleanup_note()[0]) {
         message(C_ACCENT, "Old loader cleaned up", "%s%s", lib_cleanup_note(),
                 U.lib.old_loader_gone ? "\n\nRestart the console to turn kaiHEN's LayeredFS on." : "");

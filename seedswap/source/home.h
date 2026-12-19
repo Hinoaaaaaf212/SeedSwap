@@ -67,6 +67,8 @@ bool home_remove(uint64_t app, char *err, size_t errn);
 bool home_move(uint64_t app, HomeWhere to, ProgressFn cb, HomeInstall *out, char *err, size_t errn);
 bool home_move_full(uint64_t app, HomeWhere to, const char *exefs, const char *romfs, const char *keys_path,
                     bool force, ProgressFn cb, HomeInstall *out, char *err, size_t errn);
+int home_scan_repairable(int *interrupted, int *broken);
+void home_repair_all(int *repaired, int *cleaned, int *failed);
 bool home_repair_record(uint64_t app, char *err, size_t errn);
 bool home_hide_update(uint64_t app, uint32_t version, char *err, size_t errn);
 int home_show_updates(char *err, size_t errn);
