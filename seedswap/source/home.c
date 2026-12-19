@@ -3705,6 +3705,99 @@ bool home_updates_hidden(void) {
     return vfs_stat(VFS_SD, p, NULL, NULL) == 0;
 }
 
+int home_scan_repairable(int *interrupted_out, int *broken_out) {
+    HomeInstall *list = NULL;
+    int cap = 0;
+    int n = home_list(&list, &cap);
+    int interrupted = 0, broken = 0;
+    for (int i = 0; i < n; i++) {
+        HomeInstall *in = &list[i];
+        if (!in->complete) { interrupted++; continue; }
+        char err[200] = {0};
+        if (!open_where(in->where, err, sizeof(err))) continue;
+        uint8_t ev = 0, attr = 0;
+        int st = home_record_state(in->app_id, &ev, &attr);
+        home_close();
+        if (st < 0) continue;
+        if (st == 0 || (st == 1 && ((attr & 0x8) || ev == 12))) broken++;
+    }
+    free(list);
+    if (interrupted_out) *interrupted_out = interrupted;
+    if (broken_out) *broken_out = broken;
+    return interrupted + broken;
+}
+
+void home_repair_all(int *repaired_out, int *cleaned_out, int *failed_out) {
+    int repaired = 0, cleaned = 0, failed = 0;
+    home_prebuild_cleanup_orphans();
+    HomeInstall *list = NULL;
+    int cap = 0;
+    int n = home_list(&list, &cap);
+    for (int i = 0; i < n; i++) {
+        HomeInstall *in = &list[i];
+        if (!in->complete) {
+            char path[96], err[240] = "";
+            ini_path(in->app_id, path, sizeof(path));
+            char *t = read_text(VFS_SD, path, 64 * 1024);
+            bool ok = false;
+            if (!t) {
+                app_log("HOME: interrupted install %016llx: its install list cannot be read", (unsigned long long)in->app_id);
+            } else if (open_where(in->where, err, sizeof(err))) {
+                if (undo(in->app_id, t, true, err, sizeof(err))) {
+                    if (!vfs_delete(VFS_SD, path)) {
+                        ok = true;
+                        cleaned++;
+                        app_log("HOME: interrupted install %016llx cleaned", (unsigned long long)in->app_id);
+                    } else {
+                        app_log("HOME: %s could not be deleted (%s)", path, vfs_last_error());
+                    }
+                }
+                home_close();
+            }
+            if (!ok) {
+                failed++;
+                app_log("HOME: interrupted install %016llx could not be cleaned: %s",
+                        (unsigned long long)in->app_id, err[0] ? err : "unknown error");
+            }
+            free(t);
+            continue;
+        }
+        char err[200] = {0};
+        if (!open_where(in->where, err, sizeof(err))) {
+            app_log("HOME: repair scan skip %016llx: %s", (unsigned long long)in->app_id, err);
+            continue;
+        }
+        uint8_t ev = 0, attr = 0;
+        int st = -1;
+        for (int attempt = 0; attempt < 6; attempt++) {
+            st = home_record_state(in->app_id, &ev, &attr);
+            if (st >= 0) break;
+            plat_sleep_ms(500);
+        }
+        if (st < 0) {
+            failed++;
+            app_log("HOME: record state of %016llx unreadable: %s", (unsigned long long)in->app_id, home_last_error());
+            home_close();
+            continue;
+        }
+        bool broken = st == 0 || (st == 1 && ((attr & 0x8) || ev == 12));
+        home_close();
+        if (!broken) continue;
+        if (home_repair_record(in->app_id, err, sizeof(err))) {
+            repaired++;
+            app_log("HOME: repaired %016llx (record %s, ev=%u attr=0x%x)",
+                    (unsigned long long)in->app_id, st == 0 ? "missing" : "marked", ev, attr);
+        } else {
+            failed++;
+            app_log("HOME: repair of %016llx failed: %s", (unsigned long long)in->app_id, err);
+        }
+    }
+    free(list);
+    if (repaired_out) *repaired_out = repaired;
+    if (cleaned_out) *cleaned_out = cleaned;
+    if (failed_out) *failed_out = failed;
+}
+
 bool home_repair_record(uint64_t app, char *err, size_t errn) {
     app &= ~0xfffull;
     char path[200];

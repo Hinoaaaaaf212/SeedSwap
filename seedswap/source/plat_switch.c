@@ -1219,6 +1219,23 @@ int home_record_exists(uint64_t app) {
     }
 }
 
+int home_record_state(uint64_t app, uint8_t *last_event, uint8_t *attributes) {
+    if (!g_home_open) { home_fail("content storage not open", 0); return -1; }
+    NsApplicationRecord recs[32];
+    for (s32 offset = 0;;) {
+        s32 got = 0;
+        Result rc = nsListApplicationRecord(recs, 32, offset, &got);
+        if (R_FAILED(rc)) { home_fail("list the installed games", rc); return -1; }
+        for (s32 i = 0; i < got; i++) if (recs[i].application_id == app) {
+            if (last_event) *last_event = recs[i].last_event;
+            if (attributes) *attributes = recs[i].attributes;
+            return 1;
+        }
+        if (got < 32) return 0;
+        offset += got;
+    }
+}
+
 int home_placeholder_create(const uint8_t content[16], uint8_t placeholder_out[16], int64_t size) {
     NcmPlaceHolderId ph;
     Result rc = ncmContentStorageGeneratePlaceHolderId(&g_home_cs, &ph);

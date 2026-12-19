@@ -733,6 +733,12 @@ int64_t home_free_space(void) {
     const char *f = getenv("SEEDSWAP_NAND_FREE");
     return f ? strtoll(f, NULL, 10) : -1;
 }
+int home_record_state(uint64_t app, uint8_t *last_event, uint8_t *attributes) {
+    (void)app;
+    (void)last_event;
+    (void)attributes;
+    return -1;
+}
 int home_record_exists(uint64_t app) {
     if (!g_home_is_open || home_failed("home_record_exists")) return -1;
     char id[17], path[600];
