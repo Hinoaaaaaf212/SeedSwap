@@ -105,6 +105,11 @@ struct CpuBoostScope {
     ~CpuBoostScope() { cpu_boost_end(); }
 };
 
+struct KeepAwakeScope {
+    KeepAwakeScope() { plat_keep_awake(true); }
+    ~KeepAwakeScope() { plat_keep_awake(false); }
+};
+
 enum class JobState { Idle, Receiving, Converting, Installing, Done, Failed };
 
 struct MtpJob {
@@ -123,6 +128,8 @@ struct MtpJob {
     ConvertResult result;
     HomePrebuild *prebuild = nullptr;
     bool direct_home = false;
+    bool cleanup_temp_library = false;
+    bool direct_home_preexisting = false;
     bool session_file_valid = false;
     char session_file_name[160] = "";
     uint64_t session_file_size = 0;
@@ -191,6 +198,8 @@ struct MtpJob {
         recv_bps = install_bps = 0.0;
         speed_ms = install_ms = speed_write = speed_phase = 0;
         direct_home = false;
+        cleanup_temp_library = false;
+        direct_home_preexisting = false;
         memset(&result, 0, sizeof(result));
     }
 
@@ -213,13 +222,25 @@ struct MtpJob {
     static void worker(void *arg) { static_cast<MtpJob *>(arg)->run(); }
     static bool progress_fn(float f, const char *t) { return g_active_job->progress(f, t); }
 
-    void cleanup_direct_temp() {
-        if (!direct_home) return;
+    void cleanup_direct_temp(bool installed) {
+        if (!direct_home && !cleanup_temp_library) return;
+        bool was_direct = direct_home;
         direct_home = false;
+        cleanup_temp_library = false;
         if (!plan.count) return;
         char dir[SS_PATH_MAX + 32];
         snprintf(dir, sizeof(dir), "%s/%016llx", GAMES_DIR, (unsigned long long)plan.programs[0].program_id);
         if (vfs_stat(VFS_SD, dir, NULL, NULL) != 0) return;
+        if ((!installed || !was_direct) && direct_home_preexisting) {
+            if (!installed) {
+                char part[SS_PATH_MAX + 48];
+                snprintf(part, sizeof(part), "%s/romfs.bin.part", dir);
+                vfs_delete(VFS_SD, part);
+                snprintf(part, sizeof(part), "%s/exefs.nsp.part", dir);
+                vfs_delete(VFS_SD, part);
+            }
+            return;
+        }
         if (vfs_rmtree(VFS_SD, dir) == 0) app_log("MTP: temporary conversion files deleted: %s", dir);
         else app_log("ERROR MTP: temporary conversion files could not be deleted: %s (%s)", dir, vfs_last_error());
     }
@@ -255,6 +276,7 @@ struct MtpJob {
 
     void run() {
         g_active_job = this;
+        KeepAwakeScope keep_awake;
         CpuBoostScope cpu_boost;
         char why[400] = "";
         Library *L = ui_library();
@@ -276,7 +298,7 @@ struct MtpJob {
             existing = home_record_exists(app_id);
             home_close();
         }
-        if (existing > 0 || home_is_ours(app_id)) {
+        if (existing > 0 && !home_is_ours(app_id)) {
             snprintf(why, sizeof(why), "%016llX is already on HOME. Remove it there first.", (unsigned long long)app_id);
             fail(why);
             return;
@@ -287,7 +309,13 @@ struct MtpJob {
         bool prebuild_disabled = vfs_stat(VFS_SD, no_prebuild_marker, NULL, NULL) == 0;
         if (!addon_count && !prebuild_disabled) {
             char pb_err[240] = "";
-            size_t code_capacity = stage_image_size((size_t)plan.programs[0].code_image_size);
+            uint64_t code_est = plan.programs[0].code_image_size;
+            if (code_est < (144ull << 20)) {
+                uint64_t grown = code_est * 4;
+                if (grown > (144ull << 20)) grown = 144ull << 20;
+                if (grown > code_est) code_est = grown;
+            }
+            size_t code_capacity = stage_image_size((size_t)code_est);
             prebuild = home_prebuild_start(where, plan.programs[0].program_id, plan.programs[0].romfs_size,
                                            code_capacity, pb_err, sizeof(pb_err));
             if (!prebuild) app_log("MTP: parallel HOME write unavailable: %s", pb_err);
@@ -301,7 +329,9 @@ struct MtpJob {
         snprintf(temp_gdir, sizeof(temp_gdir), "%s/%016llx", GAMES_DIR,
                  (unsigned long long)plan.programs[0].program_id);
         bool temp_gdir_exists = vfs_stat(VFS_SD, temp_gdir, NULL, NULL) == 0;
-        direct_home = prebuild && !addon_count && plan.programs[0].library < 0 && !temp_gdir_exists && !keep_library;
+        direct_home_preexisting = temp_gdir_exists;
+        direct_home = prebuild && !addon_count && !keep_library;
+        cleanup_temp_library = !keep_library && !temp_gdir_exists;
         if (direct_home) {
             app_log("MTP: direct HOME install: the RomFS library copy will not be written");
         } else if (prebuild && !addon_count) {
@@ -312,7 +342,7 @@ struct MtpJob {
         if (!convert_run_stream(L, &plan, 0, false, ui_keys_path(), &stream, tee, this, direct_home,
                                 progress_fn, &result, why, sizeof(why))) {
             drop_prebuild(true);
-            cleanup_direct_temp();
+            cleanup_direct_temp(false);
             fail(nup_stream_error(&stream) ? nup_stream_error(&stream) : why);
             return;
         }
@@ -322,7 +352,7 @@ struct MtpJob {
                 if (direct_home) {
                     app_log("MTP: direct HOME write incomplete: %s", pb_err);
                     drop_prebuild(true);
-                    cleanup_direct_temp();
+                    cleanup_direct_temp(false);
                     fail(pb_err);
                     return;
                 }
@@ -368,10 +398,10 @@ struct MtpJob {
             existing = home_record_exists(app);
             home_close();
         }
-        if (existing > 0 || home_is_ours(app)) {
+        if (existing > 0 && !home_is_ours(app)) {
             snprintf(why, sizeof(why), "%016llX is already on HOME. Remove it there first.", (unsigned long long)app);
             drop_prebuild(true);
-            cleanup_direct_temp();
+            cleanup_direct_temp(false);
             fail(why);
             return;
         }
@@ -395,7 +425,7 @@ struct MtpJob {
         free(icon);
         if (!stub_ok) {
             drop_prebuild(true);
-            cleanup_direct_temp();
+            cleanup_direct_temp(false);
             fail(why);
             return;
         }
@@ -420,7 +450,7 @@ struct MtpJob {
         bool installed_ok = home_install(stub, NULL, ui_keys_path(), &target, NULL, 0,
                                          progress_fn, &installed, why, sizeof(why));
         drop_prebuild(true);
-        cleanup_direct_temp();
+        cleanup_direct_temp(installed_ok);
         if (!installed_ok) {
             fail(why);
             return;
@@ -497,7 +527,7 @@ struct MtpJob {
                      where == HOME_SD ? "SD card" : "system memory");
         } else {
             snprintf(text, sizeof(text), "%s\n%s\nReceived %.2f of %.2f GB, %.1f MB/s\n%s%.0f%%\n", stream.name,
-                     detail, (double)stream.write_pos / 1e9, (double)stream.size / 1e9, recv_bps / 1048576.0,
+                     detail, (double)stream.write_pos / 1073741824.0, (double)stream.size / 1073741824.0, recv_bps / 1048576.0,
                      state == JobState::Receiving ? "" : "Installing: ", fraction < 0 ? 0.0 : fraction * 100.0);
         }
         std::string out = text;
@@ -533,8 +563,8 @@ struct FileRecv {
         }
         int64_t room = vfs_free_space(VFS_SD);
         if (room >= 0 && (uint64_t)room < sz + (64ull << 20)) {
-            snprintf(err, errn, "The SD card has %.1f GB free; %s needs %.1f GB.", (double)room / 1e9, n.c_str(),
-                     (double)sz / 1e9);
+            snprintf(err, errn, "The SD card has %.1f GB free; %s needs %.1f GB.", (double)room / 1073741824.0, n.c_str(),
+                     (double)sz / 1073741824.0);
             snprintf(last, sizeof(last), "%s\nNot received: the SD card doesn't have room for it.\n", n.c_str());
             mutexUnlock(&mutex);
             return false;

@@ -10,6 +10,7 @@
 
 #include "compat/nsofile.h"
 #include "crypto.h"
+#include "dlc_game.h"
 #include "hosts.h"
 #include "nsp.h"
 #include "nup.h"
@@ -3306,6 +3307,18 @@ static bool key_listed(const uint8_t *keys, int n, uint64_t id, uint8_t type) {
     return false;
 }
 
+static uint64_t aoc_title_id(uint64_t raw, uint64_t app) {
+    if ((app >> 56) == 0x04 && (raw >> 56) == 0x01)
+        return (0x04ull << 56) | (raw & 0x00FFFFFFFFFFFFFFull);
+    return raw;
+}
+
+static bool key_listed_dlc(const uint8_t *keys, int n, uint64_t id, uint64_t app) {
+    for (int i = 0; i < n; i++)
+        if (keys[16 * i + 12] == META_AOC && dlc_same_id(rd64(keys + 16 * i), id, app)) return true;
+    return false;
+}
+
 bool home_dlc_has(uint64_t app, uint64_t dlc) {
     app &= ~0xfffull;
     char path[96];
@@ -3313,11 +3326,12 @@ bool home_dlc_has(uint64_t app, uint64_t dlc) {
     char *t = read_text(VFS_SD, path, 64 * 1024);
     int n = 0;
     uint8_t *k = t ? ini_keys(t, &n) : NULL;
-    bool has = k && key_listed(k, n, dlc, META_AOC);
+    bool has = k && key_listed_dlc(k, n, dlc, app);
     free(k);
     int nb = 0;
     uint8_t *b = t ? ini_records(t, "beside=", &nb) : NULL;
-    for (int i = 0; b && i < nb && !has; i++) has = rd64(b + 24 * i) == dlc && b[24 * i + 12] == META_AOC;
+    for (int i = 0; b && i < nb && !has; i++)
+        has = b[24 * i + 12] == META_AOC && dlc_same_id(rd64(b + 24 * i), dlc, app);
     free(b);
     free(t);
     return has;
@@ -3364,6 +3378,478 @@ static bool dlc_plan_add(Job *j, const char *dump, const uint8_t key[16], DlcPla
     return true;
 }
 
+#define AOC_SDK_VERSION 0x000c1100u
+#define AOC_OUT_CHUNK (1u << 20)
+
+typedef struct {
+    uint8_t buf[NUPKG_IVFC_BLOCK];
+    size_t fill;
+    uint64_t blocks;
+} AocLevel;
+
+typedef struct {
+    NupkgTree tree;
+    uint64_t romfs_size;
+    uint64_t data_at;
+    uint64_t next;
+    uint8_t block[NUPKG_IVFC_BLOCK];
+    size_t block_fill;
+    uint8_t out[AOC_OUT_CHUNK];
+    size_t out_fill;
+    uint64_t out_pos;
+    AocLevel lv[NUPKG_IVFC_LEVELS - 1];
+    uint8_t master[32];
+    Wb *wb;
+    bool failed;
+    char err[200];
+} AocStream;
+
+typedef struct {
+    ProgressFn cb;
+    int64_t *done;
+    int64_t total;
+    int64_t base_done;
+    bool *stopped;
+    char text[96];
+} AocProg;
+
+static int nup_vfs_read(void *user, uint64_t off, void *buf, size_t n) {
+    size_t got = 0;
+    return vfs_read((VfsFile *)user, (int64_t)off, buf, n, &got) == 0 && got == n ? 0 : -1;
+}
+
+static bool aoc_level_feed(AocStream *s, int level, const uint8_t digest[32]);
+
+static bool aoc_level_emit(AocStream *s, int level) {
+    AocLevel *lv = &s->lv[level];
+    uint64_t off = 0xc00 + s->tree.off[level] + lv->blocks * NUPKG_IVFC_BLOCK;
+    if (!wb_write(s->wb, off, lv->buf, NUPKG_IVFC_BLOCK)) {
+        snprintf(s->err, sizeof(s->err), "Writing a DLC hash block failed (%s).", wb_error(s->wb));
+        s->failed = true;
+        return false;
+    }
+    lv->blocks++;
+    lv->fill = 0;
+    uint8_t digest[32];
+    fsha256(lv->buf, NUPKG_IVFC_BLOCK, digest);
+    if (!level) {
+        memcpy(s->master, digest, 32);
+        return true;
+    }
+    return aoc_level_feed(s, level - 1, digest);
+}
+
+static bool aoc_level_feed(AocStream *s, int level, const uint8_t digest[32]) {
+    AocLevel *lv = &s->lv[level];
+    if (lv->fill + 32 > NUPKG_IVFC_BLOCK) {
+        snprintf(s->err, sizeof(s->err), "Internal error: DLC IVFC level overran its block.");
+        s->failed = true;
+        return false;
+    }
+    memcpy(lv->buf + lv->fill, digest, 32);
+    lv->fill += 32;
+    return lv->fill < NUPKG_IVFC_BLOCK || aoc_level_emit(s, level);
+}
+
+static bool aoc_flush_out(AocStream *s) {
+    if (!s->out_fill) return true;
+    if (!wb_write(s->wb, s->data_at + s->out_pos, s->out, s->out_fill)) {
+        snprintf(s->err, sizeof(s->err), "Writing the DLC data failed (%s).", wb_error(s->wb));
+        s->failed = true;
+        return false;
+    }
+    s->out_pos += s->out_fill;
+    s->out_fill = 0;
+    return true;
+}
+
+static bool aoc_emit_block(AocStream *s) {
+    if (s->out_fill + NUPKG_IVFC_BLOCK > sizeof(s->out) && !aoc_flush_out(s)) return false;
+    memcpy(s->out + s->out_fill, s->block, NUPKG_IVFC_BLOCK);
+    s->out_fill += NUPKG_IVFC_BLOCK;
+    uint8_t digest[32];
+    fsha256(s->block, NUPKG_IVFC_BLOCK, digest);
+    s->block_fill = 0;
+    return aoc_level_feed(s, NUPKG_IVFC_LEVELS - 2, digest);
+}
+
+static bool aoc_consume(AocStream *s, const uint8_t *p, size_t n) {
+    while (n) {
+        size_t k = NUPKG_IVFC_BLOCK - s->block_fill;
+        if (k > n) k = n;
+        memcpy(s->block + s->block_fill, p, k);
+        s->block_fill += k;
+        s->next += k;
+        p += k;
+        n -= k;
+        if (s->block_fill == NUPKG_IVFC_BLOCK && !aoc_emit_block(s)) return false;
+    }
+    return !s->failed;
+}
+
+static int aoc_stream_write(void *user, uint64_t off, const void *buf, size_t n) {
+    AocStream *s = user;
+    static const uint8_t zero[NUPKG_IVFC_BLOCK];
+    if (!s || s->failed) return -1;
+    if (off < s->next || off + n < off || off + n > s->romfs_size) {
+        snprintf(s->err, sizeof(s->err), "Internal error: DLC stream received invalid offsets %llu+%zu.",
+                 (unsigned long long)off, n);
+        s->failed = true;
+        return -1;
+    }
+    while (off > s->next) {
+        uint64_t left = off - s->next;
+        size_t fill = left < NUPKG_IVFC_BLOCK ? (size_t)left : NUPKG_IVFC_BLOCK;
+        if (!aoc_consume(s, zero, fill)) return -1;
+    }
+    return aoc_consume(s, buf, n) ? 0 : -1;
+}
+
+static bool aoc_stream_finish(AocStream *s, char *err, size_t errn) {
+    if (s->failed) {
+        snprintf(err, errn, "%s", s->err[0] ? s->err : "Writing the DLC data failed.");
+        return false;
+    }
+    if (s->next != s->romfs_size) {
+        snprintf(err, errn, "Internal error: DLC stream wrote %llu of %llu bytes.",
+                 (unsigned long long)s->next, (unsigned long long)s->romfs_size);
+        return false;
+    }
+    if (s->block_fill) {
+        memset(s->block + s->block_fill, 0, NUPKG_IVFC_BLOCK - s->block_fill);
+        if (!aoc_emit_block(s)) {
+            snprintf(err, errn, "%s", s->err);
+            return false;
+        }
+    }
+    if (!aoc_flush_out(s)) {
+        snprintf(err, errn, "%s", s->err);
+        return false;
+    }
+    for (int level = NUPKG_IVFC_LEVELS - 2; level >= 0; level--) {
+        AocLevel *lv = &s->lv[level];
+        if (lv->fill) {
+            memset(lv->buf + lv->fill, 0, NUPKG_IVFC_BLOCK - lv->fill);
+            if (!aoc_level_emit(s, level)) {
+                snprintf(err, errn, "%s", s->err);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static bool aoc_prog_cb(void *user, uint64_t done, uint64_t total) {
+    AocProg *p = user;
+    (void)total;
+    if (p->done) *p->done = p->base_done + (int64_t)done;
+    if (p->cb && !p->cb(p->total ? (float)((double)(p->base_done + (int64_t)done) / (double)p->total) : -1.0f, p->text)) {
+        if (p->stopped) *p->stopped = true;
+        return false;
+    }
+    return true;
+}
+
+static void nup_aoc_ids(uint64_t tid, uint32_t ver, uint64_t romfs_size, uint8_t data_id[16], uint8_t meta_id[16]) {
+    char seed[96];
+    uint8_t digest[32];
+    snprintf(seed, sizeof(seed), "SeedSwap NUP AOC data:%016llx:%u:%llu", (unsigned long long)tid, ver,
+             (unsigned long long)romfs_size);
+    fsha256((const uint8_t *)seed, strlen(seed), digest);
+    memcpy(data_id, digest, 16);
+    snprintf(seed, sizeof(seed), "SeedSwap NUP AOC meta:%016llx:%u:%llu", (unsigned long long)tid, ver,
+             (unsigned long long)romfs_size);
+    fsha256((const uint8_t *)seed, strlen(seed), digest);
+    memcpy(meta_id, digest, 16);
+}
+
+static bool nup_aoc_meta_layout(uint64_t tid, char name[48], size_t *pfs_size, uint64_t *nca_size) {
+    const size_t cnmt_size = 0x20 + 0x10 + 0x38 + 0x20;
+    snprintf(name, 48, "AddOnContent_%016llx.cnmt", (unsigned long long)tid);
+    StagePfsFile f = {name, NULL, cnmt_size};
+    size_t h = stage_pfs0_header(&f, 1, NULL);
+    uint64_t sec = 0;
+    if (!nupkg_pfs_section_size(h + cnmt_size, &sec)) return false;
+    if (pfs_size) *pfs_size = h + cnmt_size;
+    if (nca_size) *nca_size = 0xc00 + sec;
+    return true;
+}
+
+static bool nup_aoc_install_one(Nup *n, const NupTitle *ad, uint64_t app, uint64_t aoc_id, uint64_t romfs_size,
+                                const uint8_t data_id[16], const uint8_t meta_id[16], const uint8_t header_key[32],
+                                int64_t total_bytes, ProgressFn cb, int64_t *done, bool *stopped,
+                                char *err, size_t errn) {
+    NupkgTree tr;
+    nupkg_tree(romfs_size, &tr);
+    uint64_t data_total = 0xc00 + tr.total;
+    uint8_t dph[16], mph[16];
+    bool dplaced = false, mplaced = false, ok = false;
+    AocStream *as = calloc(1, sizeof(*as));
+    if (!as) {
+        snprintf(err, errn, "Not enough memory for the DLC writer.");
+        return false;
+    }
+    as->tree = tr;
+    as->romfs_size = romfs_size;
+    as->data_at = 0xc00 + tr.off[NUPKG_IVFC_LEVELS - 1];
+    if (home_placeholder_create(data_id, dph, (int64_t)data_total)) {
+        snprintf(err, errn, "No room for the DLC data could be made (%s).", home_last_error());
+        goto out;
+    }
+    dplaced = true;
+    as->wb = wb_start(ph_write, dph, home_last_error, AOC_OUT_CHUNK);
+    if (!as->wb) {
+        snprintf(err, errn, "Not enough memory for the DLC data writer.");
+        goto out;
+    }
+    AocProg prog = {cb, done, total_bytes, done ? *done : 0, stopped, ""};
+    snprintf(prog.text, sizeof(prog.text), "Installing DLC %016llx", (unsigned long long)aoc_id);
+    uint8_t romfs_sha[32] = {0};
+    uint64_t t0 = plat_ms();
+    if (!nup_romfs_write(n, ad, aoc_stream_write, as, 0, romfs_sha, aoc_prog_cb, &prog, err, errn)) {
+        if (stopped && *stopped) snprintf(err, errn, "Stopped.");
+        else if (as->failed && as->err[0]) snprintf(err, errn, "%s", as->err);
+        goto out;
+    }
+    if (!aoc_stream_finish(as, err, errn)) goto out;
+    uint8_t dh[0xc00], denc[0xc00];
+    memset(dh, 0, sizeof(dh));
+    memcpy(dh + 0x200, "NCA3", 4);
+    dh[0x205] = NCA_PUBLIC_DATA;
+    dh[0x206] = 1;
+    wr64(dh + 0x208, data_total);
+    wr64(dh + 0x210, aoc_id);
+    wr32(dh + 0x21c, AOC_SDK_VERSION);
+    wr32(dh + 0x240, 0xc00 / 0x200);
+    wr32(dh + 0x244, (uint32_t)(data_total / 0x200));
+    nupkg_tree_fs(&tr, as->master, dh + 0x400);
+    fsha256(dh + 0x400, 0x200, dh + 0x280);
+    aes128_xts_encrypt(header_key, 0, dh, denc, sizeof(dh));
+    if (!wb_write(as->wb, 0, denc, sizeof(denc)) || !wb_finish(as->wb)) {
+        snprintf(err, errn, "Writing the DLC data failed (%s).", wb_error(as->wb));
+        goto out;
+    }
+    wb_free(as->wb);
+    as->wb = NULL;
+    if (done) *done = prog.base_done + (int64_t)data_total;
+    if (home_content_register(data_id, dph)) {
+        snprintf(err, errn, "The DLC data could not be registered (%s).", home_last_error());
+        goto out;
+    }
+    dplaced = false;
+    app_log("HOME: NUP DLC %016llx data NCA (%llu bytes) installed in %.1f s", (unsigned long long)aoc_id,
+            (unsigned long long)data_total, (double)(plat_ms() - t0) / 1000.0);
+
+    uint8_t cnmt[0x20 + 0x10 + 0x38 + 0x20];
+    memset(cnmt, 0, sizeof(cnmt));
+    wr64(cnmt, aoc_id);
+    wr32(cnmt + 8, ad->version);
+    cnmt[0xc] = META_AOC;
+    if ((aoc_id >> 56) == 0x04) cnmt[0xd] = 1;
+    wr16(cnmt + 0xe, 0x10);
+    wr16(cnmt + 0x10, 1);
+    wr64(cnmt + 0x20, app);
+    wr32(cnmt + 0x28, 0);
+    uint8_t *rec = cnmt + 0x30;
+    memcpy(rec, romfs_sha, 32);
+    memcpy(rec + 0x20, data_id, 16);
+    wr32(rec + 0x30, (uint32_t)data_total);
+    rec[0x34] = (uint8_t)(data_total >> 32);
+    rec[0x35] = (uint8_t)(data_total >> 40);
+    rec[0x36] = CONTENT_DATA;
+
+    char cname[48];
+    size_t pfs_size = 0;
+    uint64_t meta_total = 0;
+    if (!nup_aoc_meta_layout(aoc_id, cname, &pfs_size, &meta_total)) {
+        snprintf(err, errn, "Internal error: DLC metadata layout failed.");
+        goto out;
+    }
+    uint8_t *pfs = calloc(1, pfs_size);
+    if (!pfs) {
+        snprintf(err, errn, "Not enough memory for the DLC metadata.");
+        goto out;
+    }
+    StagePfsFile mf = {cname, cnmt, sizeof(cnmt)};
+    size_t phdr = stage_pfs0_header(&mf, 1, pfs);
+    memcpy(pfs + phdr, cnmt, sizeof(cnmt));
+    uint8_t mh[0xc00], menc[0xc00];
+    memset(mh, 0, sizeof(mh));
+    uint8_t *phead = NULL;
+    size_t phead_n = 0;
+    uint64_t msec = 0;
+    if (!nupkg_pfs_head(pfs, pfs_size, mh + 0x400, &phead, &phead_n, &msec)) {
+        free(pfs);
+        snprintf(err, errn, "Internal error: DLC metadata section failed.");
+        goto out;
+    }
+    memcpy(mh + 0x200, "NCA3", 4);
+    mh[0x205] = NCA_META;
+    mh[0x206] = 1;
+    wr64(mh + 0x208, 0xc00 + msec);
+    wr64(mh + 0x210, aoc_id);
+    wr32(mh + 0x21c, AOC_SDK_VERSION);
+    wr32(mh + 0x240, 0xc00 / 0x200);
+    wr32(mh + 0x244, (uint32_t)((0xc00 + msec) / 0x200));
+    fsha256(mh + 0x400, 0x200, mh + 0x280);
+    aes128_xts_encrypt(header_key, 0, mh, menc, sizeof(mh));
+
+    uint8_t *mnca = calloc(1, (size_t)meta_total);
+    if (!mnca) {
+        free(phead);
+        free(pfs);
+        snprintf(err, errn, "Not enough memory for the DLC metadata NCA.");
+        goto out;
+    }
+    memcpy(mnca, menc, sizeof(menc));
+    memcpy(mnca + 0xc00, phead, phead_n);
+    memcpy(mnca + 0xc00 + phead_n, pfs, pfs_size);
+    free(phead);
+    free(pfs);
+
+    if (home_placeholder_create(meta_id, mph, (int64_t)meta_total)) {
+        free(mnca);
+        snprintf(err, errn, "No room for the DLC metadata could be made (%s).", home_last_error());
+        goto out;
+    }
+    mplaced = true;
+    if (home_placeholder_write(mph, 0, mnca, (size_t)meta_total)) {
+        free(mnca);
+        snprintf(err, errn, "Writing the DLC metadata failed (%s).", home_last_error());
+        goto out;
+    }
+    free(mnca);
+    if (home_content_register(meta_id, mph)) {
+        snprintf(err, errn, "The DLC metadata could not be registered (%s).", home_last_error());
+        goto out;
+    }
+    mplaced = false;
+    if (done) *done += (int64_t)meta_total;
+
+    Job *mj = calloc(1, sizeof(*mj));
+    if (!mj) {
+        snprintf(err, errn, "Not enough memory.");
+        goto out;
+    }
+    Item mitems[2];
+    memset(mitems, 0, sizeof(mitems));
+    mj->items = mitems;
+    mj->item_count = 2;
+    memcpy(mitems[0].id, meta_id, 16);
+    mitems[0].size = meta_total;
+    memcpy(mitems[1].id, data_id, 16);
+    mitems[1].size = data_total;
+    mj->meta_count = 1;
+    mj->metas[0].cnmt = cnmt;
+    mj->metas[0].cnmt_size = sizeof(cnmt);
+    mj->metas[0].item = 0;
+    wr64(mj->metas[0].key, aoc_id);
+    wr32(mj->metas[0].key + 8, ad->version);
+    mj->metas[0].key[12] = META_AOC;
+    size_t blob_n = 0;
+    uint8_t *blob = meta_blob(mj, &mj->metas[0], &blob_n);
+    if (!blob || home_meta_set(mj->metas[0].key, blob, blob_n)) {
+        snprintf(err, errn, "The DLC's content list could not be saved (%s).",
+                 blob ? home_last_error() : "no memory");
+    } else {
+        ok = true;
+    }
+    free(blob);
+    free(mj);
+out:
+    if (as) {
+        wb_free(as->wb);
+        free(as);
+    }
+    if (dplaced) home_placeholder_delete(dph);
+    if (mplaced) home_placeholder_delete(mph);
+    return ok;
+}
+
+static bool dlc_pass_nup(uint64_t app, const char *path, const char *keys, const uint8_t *listed, int nlisted,
+                         bool install, DlcPlan *p, ProgressFn cb, int64_t *done, bool *stopped,
+                         char *err, size_t errn) {
+    uint8_t header_key[32];
+    if (!keys || !keys_get(keys, "header_key", header_key, sizeof(header_key))) {
+        snprintf(err, errn, "prod.keys has no header_key, which %s needs for HOME.", base_name(path));
+        return false;
+    }
+    VfsFile *f = vfs_open(VFS_SD, path, false);
+    if (!f) {
+        memset(header_key, 0, sizeof(header_key));
+        snprintf(err, errn, "%s cannot be opened (%s).", base_name(path), vfs_last_error());
+        return false;
+    }
+    char e2[300];
+    Nup *n = nup_open(nup_vfs_read, f, (uint64_t)vfs_size(f), e2, sizeof(e2));
+    if (!n) {
+        vfs_close(f);
+        memset(header_key, 0, sizeof(header_key));
+        snprintf(err, errn, "%s: %s", base_name(path), e2);
+        return false;
+    }
+    bool ok = true;
+    int count = nup_addon_count(n);
+    for (int k = 0; ok && k < count; k++) {
+        const NupTitle *ad = nup_addon(n, k);
+        if (!ad) continue;
+        uint64_t ad_base = nsp_base_id(ad->title_id);
+        if (!dlc_for_game(ad_base, app)) continue;
+        uint64_t aoc_id = aoc_title_id(ad->title_id, app);
+        if (key_listed_dlc(listed, nlisted, aoc_id, app)) continue;
+        uint8_t key[16] = {0};
+        wr64(key, aoc_id);
+        wr32(key + 8, ad->version);
+        key[12] = META_AOC;
+        int at = -1;
+        for (int i = 0; i < p->nkeys && at < 0; i++)
+            if (install ? !memcmp(p->keys + 16 * i, key, 16) && !p->installed[i]
+                        : dlc_same_id(rd64(p->keys + 16 * i), aoc_id, app))
+                at = i;
+        if (install != (at >= 0)) continue;
+        uint64_t romfs_size = 0, meta_total = 0;
+        if (!nup_romfs_size(n, ad, &romfs_size, e2, sizeof(e2))) {
+            snprintf(err, errn, "%s: %s", base_name(path), e2);
+            ok = false;
+            break;
+        }
+        NupkgTree tr;
+        nupkg_tree(romfs_size, &tr);
+        uint64_t data_total = 0xc00 + tr.total;
+        char cname[48];
+        if (!nup_aoc_meta_layout(aoc_id, cname, NULL, &meta_total)) {
+            snprintf(err, errn, "%s: invalid DLC metadata layout.", base_name(path));
+            ok = false;
+            break;
+        }
+        uint8_t data_id[16], meta_id[16];
+        nup_aoc_ids(aoc_id, ad->version, romfs_size, data_id, meta_id);
+        if (!install) {
+            if (home_content_has(meta_id) || home_content_has(data_id)) {
+                snprintf(err, errn, "Some of %s is already on the console from another install. SeedSwap leaves it alone.",
+                         base_name(path));
+                ok = false;
+                break;
+            }
+            if (!grow16(&p->ids, p->nids)) { snprintf(err, errn, "Not enough memory."); ok = false; break; }
+            memcpy(p->ids + 16 * p->nids++, meta_id, 16);
+            if (!grow16(&p->ids, p->nids)) { snprintf(err, errn, "Not enough memory."); ok = false; break; }
+            memcpy(p->ids + 16 * p->nids++, data_id, 16);
+            p->bytes += (int64_t)(meta_total + data_total);
+            if (!grow16(&p->keys, p->nkeys)) { snprintf(err, errn, "Not enough memory."); ok = false; break; }
+            memcpy(p->keys + 16 * p->nkeys++, key, 16);
+            continue;
+        }
+        ok = nup_aoc_install_one(n, ad, app, aoc_id, romfs_size, data_id, meta_id, header_key, p->bytes, cb, done,
+                                 stopped, err, errn);
+        if (ok) p->installed[at] = 1;
+    }
+    nup_close(n);
+    vfs_close(f);
+    memset(header_key, 0, sizeof(header_key));
+    return ok;
+}
+
 static bool dlc_pass(uint64_t app, uint32_t game, const char *const *paths, int npaths, const char *keys,
                      const uint8_t *listed, int nlisted, bool install, DlcPlan *p, HomeDlcInfo *info, ProgressFn cb,
                      int64_t *done, bool *stopped, char *err, size_t errn) {
@@ -3376,9 +3862,8 @@ static bool dlc_pass(uint64_t app, uint32_t game, const char *const *paths, int 
     for (int d = 0; ok && d < npaths; d++) {
         char e2[300];
         if (nup_is_name(paths[d])) {
-            snprintf(err, errn, "%s is a .nup: its DLC can only go into the game's library copy.", base_name(paths[d]));
-            ok = false;
-            break;
+            ok = dlc_pass_nup(app, paths[d], keys, listed, nlisted, install, p, cb, done, stopped, err, errn);
+            continue;
         }
         memset(j, 0, sizeof(*j));
         j->info.bytes = p->bytes;

@@ -317,7 +317,7 @@ const char *convert_blocker(const Library *L, const ConvertPlan *plan, int progr
     uint64_t need = c->romfs_size * (c->romfs_packed ? 2 : 1) + STAGE_EXEFS_PAD + 64ull * 1024 * 1024;
     if (plan->sd_free >= 0 && (uint64_t)plan->sd_free < need) {
         snprintf(why, sizeof(why), "Not enough room on the SD card: the game needs %.2f GB while it is built, %.2f GB are "
-                 "free.%s", (double)need / 1e9, (double)plan->sd_free / 1e9,
+                 "free.%s", (double)need / 1073741824.0, (double)plan->sd_free / 1073741824.0,
                  c->library >= 0 ? " The old version stays until the new one is checked, so both have to fit." : "");
         return why;
     }
@@ -572,7 +572,7 @@ static bool stream_copy_progress(void *user, uint64_t done, uint64_t total) {
     if (!cp->cb) return true;
     char text[160];
     snprintf(text, sizeof(text), "Copying the game and bundled add-on data (%.2f of %.2f GB)",
-             (double)done / 1e9, (double)total / 1e9);
+             (double)done / 1073741824.0, (double)total / 1073741824.0);
     return cp->cb(total ? (float)((double)done / (double)total) : -1.0f, text);
 }
 
@@ -585,7 +585,7 @@ static bool direct_copy_progress(void *user, uint64_t done, uint64_t total) {
     if (!cp->cb) return true;
     char text[160];
     snprintf(text, sizeof(text), "Copying game data straight into HOME (%.2f of %.2f GB)",
-             (double)done / 1e9, (double)total / 1e9);
+             (double)done / 1073741824.0, (double)total / 1073741824.0);
     return cp->cb(total ? (float)((double)done / (double)total) : -1.0f, text);
 }
 

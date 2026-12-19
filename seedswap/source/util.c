@@ -305,9 +305,9 @@ bool uid_parse(const char *hex, Uid *u) {
 
 void fmt_bytes(int64_t n, char *out, size_t sz) {
     if (n < 0) snprintf(out, sz, "?");
-    else if (n >= 1000LL * 1000 * 1000) snprintf(out, sz, "%.2f GB", (double)n / 1e9);
-    else if (n >= 1000 * 1000) snprintf(out, sz, "%.1f MB", (double)n / 1e6);
-    else if (n >= 1000) snprintf(out, sz, "%.1f KB", (double)n / 1e3);
+    else if (n >= 1024LL * 1024 * 1024) snprintf(out, sz, "%.2f GB", (double)n / 1073741824.0);
+    else if (n >= 1024 * 1024) snprintf(out, sz, "%.1f MB", (double)n / 1048576.0);
+    else if (n >= 1024) snprintf(out, sz, "%.1f KB", (double)n / 1024.0);
     else snprintf(out, sz, "%lld B", (long long)n);
 }
 

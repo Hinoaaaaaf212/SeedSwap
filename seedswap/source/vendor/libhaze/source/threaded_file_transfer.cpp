@@ -266,8 +266,9 @@ Result ThreadData::readFuncInternal() {
 
         s64 read_size = this->read_buffer_size;
         if (slow_mode) {
-            // reduce transfer rate in order to prevent windows from freezing.
-            read_size = 2048; // UsbBulkSlowModePacketBufferSize.
+            constexpr size_t kSlowBufCap = 64u * 1024 * 1024;
+            constexpr s64 kSlowChunk = 256 * 1024;
+            read_size = buffered_size < kSlowBufCap ? kSlowChunk : 2048;
         }
 
         const size_t wanted_size = buffered_size + (size_t)read_size;

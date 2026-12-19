@@ -17,6 +17,7 @@ static void condvarWakeAll(CondVar *c) { pthread_cond_broadcast(c); }
 #endif
 
 static void wake(NupStream *s) { condvarWakeAll(&s->cv); }
+static void fail_locked(NupStream *s, const char *reason);
 
 void nup_stream_init(NupStream *s, const char *name, uint64_t size) {
     memset(s, 0, sizeof(*s));
@@ -29,8 +30,32 @@ void nup_stream_init(NupStream *s, const char *name, uint64_t size) {
     if (!s->ring || !s->history) nup_stream_fail(s, "Not enough memory for the NUP stream buffer.");
 }
 
+bool nup_stream_init_file(NupStream *s, const char *path) {
+    memset(s, 0, sizeof(*s));
+    mutexInit(&s->mutex);
+    condvarInit(&s->cv);
+    snprintf(s->name, sizeof(s->name), "%s", path ? path : "file.nup");
+    s->file = vfs_open(VFS_SD, path, false);
+    if (!s->file) {
+        fail_locked(s, "The .nup could not be opened.");
+        return false;
+    }
+    int64_t sz = vfs_size(s->file);
+    if (sz <= 0) {
+        vfs_close(s->file);
+        s->file = NULL;
+        fail_locked(s, "The .nup is empty or its size could not be read.");
+        return false;
+    }
+    s->size = (uint64_t)sz;
+    s->prepared = true;
+    s->eof = true;
+    return true;
+}
+
 void nup_stream_destroy(NupStream *s) {
     if (!s) return;
+    if (s->file) vfs_close(s->file);
     free(s->ring);
     free(s->history);
     free(s->toc_data);
@@ -225,6 +250,11 @@ static void history_push(NupStream *s, uint64_t off, const void *buf, size_t n) 
 int nup_stream_read(void *user, uint64_t off, void *buf, size_t n) {
     NupStream *s = user;
     if (!s || off + n > s->size) return -1;
+    if (s->file) {
+        size_t got = 0;
+        if (vfs_read(s->file, (int64_t)off, buf, n, &got) != 0 || got != n) return -1;
+        return 0;
+    }
     mutexLock(&s->mutex);
     if (s->toc_data && off + n <= s->toc_filled) {
         memcpy(buf, s->toc_data + off, n);
