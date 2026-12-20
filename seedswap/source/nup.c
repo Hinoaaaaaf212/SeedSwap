@@ -53,6 +53,8 @@ struct Nup {
     const uint8_t *dirs, *files, *children, *names;
     NupTitle *titles;
     uint64_t *blob_off, *blob_size;
+    int *addons;
+    int naddons;
     int count, base, newest, under;
     uint32_t repaired;
     uint8_t *cache;
@@ -310,6 +312,7 @@ void nup_close(Nup *n) {
     free(n->titles);
     free(n->blob_off);
     free(n->blob_size);
+    free(n->addons);
     free(n->cache);
     ZSTD_freeDCtx(n->dctx);
     free(n->zin);
@@ -584,6 +587,10 @@ Nup *nup_open(NupReadFn read, void *user, uint64_t size, char *err, size_t errn)
     }
     if (!check_tree(n, err, errn)) goto bad;
     resolve_edition_programs(n);
+    if (!select_addons(n)) {
+        fail(err, errn, "Not enough memory.");
+        goto bad;
+    }
     n->under = -1;
     int base_s2 = -1, base0 = -1, base_prog = -1;
     for (int i = 0; i < n->count; i++) {
@@ -669,6 +676,29 @@ bad:
     return NULL;
 }
 
+static bool select_addons(Nup *n) {
+    if (!n->count) return true;
+    int *list = malloc((size_t)n->count * sizeof(*list));
+    if (!list) return false;
+    int nlist = 0;
+    for (int i = 0; i < n->count; i++) {
+        const NupTitle *x = &n->titles[i];
+        if (!x->addon || x->romfs == NUP_NONE) continue;
+        int found = -1;
+        for (int j = 0; j < nlist; j++) {
+            if (n->titles[list[j]].title_id == x->title_id) {
+                found = j;
+                break;
+            }
+        }
+        if (found < 0) list[nlist++] = i;
+        else if (x->version > n->titles[list[found]].version) list[found] = i;
+    }
+    n->addons = list;
+    n->naddons = nlist;
+    return true;
+}
+
 const NupTitle *nup_base(const Nup *n) { return n->base >= 0 ? &n->titles[n->base] : NULL; }
 const NupTitle *nup_newest(const Nup *n) { return n->newest >= 0 ? &n->titles[n->newest] : NULL; }
 
@@ -690,16 +720,11 @@ bool nup_exefs_span(const Nup *n, const NupTitle *t, uint32_t index, uint64_t *o
 
 const NupTitle *nup_under(const Nup *n) { return n->under >= 0 ? &n->titles[n->under] : NULL; }
 
-int nup_addon_count(const Nup *n) {
-    int k = 0;
-    for (int i = 0; i < n->count; i++) k += n->titles[i].addon;
-    return k;
-}
+int nup_addon_count(const Nup *n) { return n ? n->naddons : 0; }
 
 const NupTitle *nup_addon(const Nup *n, int i) {
-    for (int k = 0; k < n->count; k++)
-        if (n->titles[k].addon && !i--) return &n->titles[k];
-    return NULL;
+    if (!n || i < 0 || i >= n->naddons) return NULL;
+    return &n->titles[n->addons[i]];
 }
 
 void nup_set_reader(Nup *n, NupReadFn read, void *user) {
