@@ -419,40 +419,40 @@ static int update_for_empty_base(const Nup *n, uint64_t id) {
     return best;
 }
 
-static bool check_update_data(const Nup *n, const NupTitle *t, char *err, size_t errn) {
-    if (t->romfs == NUP_NONE) return fail(err, errn, "The .nup's update has no game data for its empty base.");
+static bool dir_has_data(const Nup *n, uint32_t root) {
+    if (root == NUP_NONE) return false;
     uint32_t *dirs = malloc(sizeof(*dirs) * n->ndirs);
     uint8_t *seen = calloc(n->ndirs, 1);
     if (!dirs || !seen) {
         free(dirs);
         free(seen);
-        return fail(err, errn, "Not enough memory.");
+        return false;
     }
+    bool found = false;
     uint32_t count = 1;
-    dirs[0] = t->romfs;
-    seen[t->romfs] = 1;
-    for (uint32_t i = 0; i < count; i++) {
+    dirs[0] = root;
+    seen[root] = 1;
+    for (uint32_t i = 0; i < count && !found; i++) {
         const uint8_t *d = dir_at(n, dirs[i]);
         for (uint32_t k = 0; k < rd32(d + 12); k++) {
             uint32_t v = child_at(n, (uint64_t)rd32(d + 8) + k);
             if (v < n->ndirs) {
-                if (seen[v]) continue;
+                if (seen[v] || count >= n->ndirs) continue;
                 seen[v] = 1;
-                if (count >= n->ndirs) {
-                    free(seen);
-                    free(dirs);
-                    return fail(err, errn, "The .nup's game data folders are damaged.");
-                }
                 dirs[count++] = v;
             } else if (rd64(file_at(n, v - n->ndirs) + 8)) {
-                free(seen);
-                free(dirs);
-                return true;
+                found = true;
+                break;
             }
         }
     }
     free(seen);
     free(dirs);
+    return found;
+}
+
+static bool check_update_data(const Nup *n, const NupTitle *t, char *err, size_t errn) {
+    if (dir_has_data(n, t->romfs) || dir_has_data(n, t->embedded_romfs)) return true;
     return fail(err, errn, "The .nup's update has no game data for its empty base.");
 }
 
@@ -1099,9 +1099,11 @@ bool nup_exefs(Nup *n, const NupTitle *t, uint64_t program_id, StageExefs *out, 
     return true;
 }
 
+#define MAX_LAYERS 4
+
 typedef struct {
     uint32_t *dir, *dir_parent, *dir_meta;
-    uint32_t *dir2;
+    uint32_t *dir_layers;
     uint32_t nd;
     uint32_t *file, *file_parent, *file_meta;
     uint64_t *file_off;
@@ -1118,7 +1120,7 @@ static void build_free(Build *b) {
     free(b->dir);
     free(b->dir_parent);
     free(b->dir_meta);
-    free(b->dir2);
+    free(b->dir_layers);
     free(b->file);
     free(b->file_parent);
     free(b->file_meta);
@@ -1175,25 +1177,31 @@ static bool grow_u32(uint32_t **p, uint64_t *cap, uint64_t need) {
 
 static bool build_plan(Nup *n, const NupTitle *t, Build *b, char *err, size_t errn) {
     memset(b, 0, sizeof(*b));
-    if (t->romfs == NUP_NONE) return fail(err, errn, "This part of the .nup has no game data.");
-    uint64_t dir_cap = n->ndirs ? n->ndirs : 1, file_cap = n->nchildren + 1;
-    uint64_t d_cap0 = dir_cap, d_cap1 = dir_cap, d_cap2 = dir_cap, f_cap0 = file_cap, f_cap1 = file_cap;
-    b->dir = malloc(4 * (size_t)dir_cap);
-    b->dir_parent = malloc(4 * (size_t)dir_cap);
-    b->dir2 = malloc(4 * (size_t)dir_cap);
-    b->file = malloc(4 * (size_t)file_cap);
-    b->file_parent = malloc(4 * (size_t)file_cap);
-    if (!b->dir || !b->dir_parent || !b->dir2 || !b->file || !b->file_parent) goto nomem;
+    uint32_t layers[MAX_LAYERS];
+    int nlayers = 0;
     const NupTitle *under = t->addon ? NULL : nup_under(n);
     if (under == t) under = NULL;
-    b->dir[0] = under ? under->romfs : t->romfs;
-    b->dir2[0] = under ? t->romfs : NONE;
+    if (under && under->romfs != NUP_NONE) layers[nlayers++] = under->romfs;
+    if (under && under->embedded_romfs != NUP_NONE) layers[nlayers++] = under->embedded_romfs;
+    if (t->romfs != NUP_NONE) layers[nlayers++] = t->romfs;
+    if (t->embedded_romfs != NUP_NONE) layers[nlayers++] = t->embedded_romfs;
+    if (!nlayers) return fail(err, errn, "This part of the .nup has no game data.");
+    uint64_t dir_cap = n->ndirs ? n->ndirs : 1, file_cap = n->nchildren + 1;
+    uint64_t d_cap0 = dir_cap, d_cap1 = dir_cap, d_capl = dir_cap * MAX_LAYERS, f_cap0 = file_cap, f_cap1 = file_cap;
+    b->dir = malloc(4 * (size_t)dir_cap);
+    b->dir_parent = malloc(4 * (size_t)dir_cap);
+    b->dir_layers = malloc(4 * (size_t)d_capl);
+    b->file = malloc(4 * (size_t)file_cap);
+    b->file_parent = malloc(4 * (size_t)file_cap);
+    if (!b->dir || !b->dir_parent || !b->dir_layers || !b->file || !b->file_parent) goto nomem;
+    for (int s = 0; s < MAX_LAYERS; s++) b->dir_layers[s] = s < nlayers ? layers[s] : NONE;
+    b->dir[0] = layers[0];
     b->dir_parent[0] = 0;
     b->nd = 1;
     for (uint32_t i = 0; i < b->nd; i++) {
         uint32_t d0 = b->nd, f0 = b->nf;
-        for (int side = 0; side < 2; side++) {
-            uint32_t src = side ? b->dir2[i] : b->dir[i];
+        for (int side = 0; side < nlayers; side++) {
+            uint32_t src = b->dir_layers[(size_t)i * MAX_LAYERS + side];
             if (src == NONE) continue;
             const uint8_t *d = dir_at(n, src);
             for (uint32_t k = 0; k < rd32(d + 12); k++) {
@@ -1204,19 +1212,20 @@ static bool build_plan(Nup *n, const NupTitle *t, Build *b, char *err, size_t er
                         goto fail_free;
                     }
                     for (uint32_t q = d0; side && q < b->nd && j == NONE; q++)
-                        if (b->dir2[q] == NONE && same_name(n, dir_at(n, b->dir[q]), dir_at(n, v))) j = q;
+                        if (same_name(n, dir_at(n, b->dir[q]), dir_at(n, v))) j = q;
                     if (j != NONE) {
-                        b->dir2[j] = v;
+                        b->dir_layers[(size_t)j * MAX_LAYERS + side] = v;
                         continue;
                     }
                     if (!grow_u32(&b->dir, &d_cap0, (uint64_t)b->nd + 1) ||
                         !grow_u32(&b->dir_parent, &d_cap1, (uint64_t)b->nd + 1) ||
-                        !grow_u32(&b->dir2, &d_cap2, (uint64_t)b->nd + 1)) {
+                        !grow_u32(&b->dir_layers, &d_capl, ((uint64_t)b->nd + 1) * MAX_LAYERS)) {
                         fail(err, errn, "The .nup's game data has too many folders.");
                         goto fail_free;
                     }
+                    for (int s = 0; s < MAX_LAYERS; s++)
+                        b->dir_layers[(size_t)b->nd * MAX_LAYERS + s] = s == side ? v : NONE;
                     b->dir_parent[b->nd] = i;
-                    b->dir2[b->nd] = NONE;
                     b->dir[b->nd++] = v;
                 } else {
                     for (uint32_t q = f0; side && q < b->nf && j == NONE; q++)
