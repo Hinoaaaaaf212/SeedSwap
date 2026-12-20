@@ -461,6 +461,29 @@ static bool check_update_data(const Nup *n, const NupTitle *t, char *err, size_t
 
 uint32_t nup_repaired(const Nup *n) { return n->repaired; }
 
+static bool select_addons(Nup *n) {
+    if (!n->count) return true;
+    int *list = malloc((size_t)n->count * sizeof(*list));
+    if (!list) return false;
+    int nlist = 0;
+    for (int i = 0; i < n->count; i++) {
+        const NupTitle *x = &n->titles[i];
+        if (!x->addon || x->romfs == NUP_NONE) continue;
+        int found = -1;
+        for (int j = 0; j < nlist; j++) {
+            if (n->titles[list[j]].title_id == x->title_id) {
+                found = j;
+                break;
+            }
+        }
+        if (found < 0) list[nlist++] = i;
+        else if (x->version > n->titles[list[found]].version) list[found] = i;
+    }
+    n->addons = list;
+    n->naddons = nlist;
+    return true;
+}
+
 Nup *nup_open(NupReadFn read, void *user, uint64_t size, char *err, size_t errn) {
     uint8_t h[0x80];
     if (size < sizeof(h) || read(user, 0, h, sizeof(h)) || !nup_is_header(h, sizeof(h))) {
@@ -674,29 +697,6 @@ Nup *nup_open(NupReadFn read, void *user, uint64_t size, char *err, size_t errn)
 bad:
     nup_close(n);
     return NULL;
-}
-
-static bool select_addons(Nup *n) {
-    if (!n->count) return true;
-    int *list = malloc((size_t)n->count * sizeof(*list));
-    if (!list) return false;
-    int nlist = 0;
-    for (int i = 0; i < n->count; i++) {
-        const NupTitle *x = &n->titles[i];
-        if (!x->addon || x->romfs == NUP_NONE) continue;
-        int found = -1;
-        for (int j = 0; j < nlist; j++) {
-            if (n->titles[list[j]].title_id == x->title_id) {
-                found = j;
-                break;
-            }
-        }
-        if (found < 0) list[nlist++] = i;
-        else if (x->version > n->titles[list[found]].version) list[found] = i;
-    }
-    n->addons = list;
-    n->naddons = nlist;
-    return true;
 }
 
 const NupTitle *nup_base(const Nup *n) { return n->base >= 0 ? &n->titles[n->base] : NULL; }
