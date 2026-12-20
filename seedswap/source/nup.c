@@ -91,6 +91,158 @@ static bool name_is(const Nup *n, const uint8_t *e, const char *s) {
     return rd32(e + 4) == strlen(s) && !memcmp(n->names + rd32(e), s, strlen(s));
 }
 
+static bool name_seg_eq(const Nup *n, const uint8_t *e, const char *s, size_t len, bool ci) {
+    if (rd32(e + 4) != len) return false;
+    const char *nm = (const char *)n->names + rd32(e);
+    return ci ? !strncasecmp(nm, s, len) : !memcmp(nm, s, len);
+}
+
+static uint32_t find_child_seg(const Nup *n, uint32_t dir_idx, const char *name, size_t len, bool folder) {
+    if (dir_idx == NUP_NONE || dir_idx >= n->ndirs) return NUP_NONE;
+    const uint8_t *d = dir_at(n, dir_idx);
+    uint32_t first = rd32(d + 8), count = rd32(d + 12);
+    for (int ci = 0; ci < 2; ci++) {
+        for (uint32_t i = 0; i < count; i++) {
+            uint32_t v = child_at(n, (uint64_t)first + i);
+            if ((v < n->ndirs) != folder) continue;
+            const uint8_t *e = folder ? dir_at(n, v) : file_at(n, v - n->ndirs);
+            if (name_seg_eq(n, e, name, len, ci != 0)) return folder ? v : v - n->ndirs;
+        }
+    }
+    return NUP_NONE;
+}
+
+static uint32_t find_subdir(const Nup *n, uint32_t start, const char *path) {
+    uint32_t cur = start;
+    while (cur != NUP_NONE && *path) {
+        const char *slash = strchr(path, '/');
+        size_t len = slash ? (size_t)(slash - path) : strlen(path);
+        if (!len) return NUP_NONE;
+        cur = find_child_seg(n, cur, path, len, true);
+        if (!slash) return cur;
+        path = slash + 1;
+    }
+    return NUP_NONE;
+}
+
+static bool is_exefs_dir(const Nup *n, uint32_t dir_idx) {
+    return dir_idx != NUP_NONE &&
+           find_child_seg(n, dir_idx, "main", 4, false) != NUP_NONE &&
+           find_child_seg(n, dir_idx, "main.npdm", 9, false) != NUP_NONE;
+}
+
+static int file_read(Nup *n, const uint8_t *e, uint8_t *out);
+
+static bool read_npdm_info(Nup *n, uint32_t exefs_dir, uint64_t *tid_out, bool *is_sw2_out) {
+    uint32_t fi = find_child_seg(n, exefs_dir, "main.npdm", 9, false);
+    if (fi == NUP_NONE) return false;
+    const uint8_t *e = file_at(n, fi);
+    uint64_t fsize = rd64(e + 8);
+    if (fsize < 0x80 || fsize > (1u << 20)) return false;
+    uint8_t *buf = malloc((size_t)fsize);
+    if (!buf) return false;
+    bool ok = false;
+    if (file_read(n, e, buf) == 0 && !memcmp(buf, "META", 4)) {
+        uint32_t acid_off = rd32(buf + 0x78), acid_sz = rd32(buf + 0x7c);
+        uint32_t aci_off = rd32(buf + 0x70), aci_sz = rd32(buf + 0x74);
+        bool sw1_acid = (uint64_t)acid_off + 0x204 <= fsize && acid_sz >= 0x204 &&
+                        !memcmp(buf + acid_off + 0x200, "ACID", 4);
+        bool sw2_acid = !sw1_acid && (uint64_t)acid_off + 0x304 <= fsize && acid_sz >= 0x304 &&
+                        !memcmp(buf + acid_off + 0x300, "ACID", 4);
+        if ((sw1_acid || sw2_acid) && (uint64_t)aci_off + 0x18 <= fsize && aci_sz >= 0x18 &&
+            !memcmp(buf + aci_off, "ACI0", 4)) {
+            if (tid_out) *tid_out = rd64(buf + aci_off + 0x10);
+            if (is_sw2_out) *is_sw2_out = sw2_acid;
+            ok = true;
+        }
+    }
+    free(buf);
+    return ok;
+}
+
+static uint64_t edition_program_id(uint64_t tid) {
+    uint64_t plat = tid >> 56;
+    if (plat != 0x01 && plat != 0x04) return 0;
+    return 0x0400000000000000ull | (((tid & 0xFFFFFFFFFFFFE000ull) + 1) & 0x00FFFFFFFFFFFFFFull);
+}
+
+static uint64_t switch1_app_id(uint64_t tid) {
+    if ((tid >> 56) != 0x04) return tid;
+    return (tid & 0x00FFFFFFFFFFFFFFull) | 0x0100000000000000ull;
+}
+
+static void resolve_edition_programs(Nup *n) {
+    static const char *const PATHS[3] = {"program1", "program/1", "program/program1"};
+    uint64_t base_id = 0;
+    bool base_exefs = false, base_sw2 = false;
+    for (int i = 0; i < n->count; i++) {
+        const NupTitle *x = &n->titles[i];
+        if (x->update || x->addon) continue;
+        if (is_exefs_dir(n, x->exefs)) {
+            uint64_t tid = 0;
+            bool sw2 = false;
+            if (read_npdm_info(n, x->exefs, &tid, &sw2)) {
+                base_id = tid;
+                base_sw2 = sw2;
+                base_exefs = true;
+                if (sw2) break;
+                continue;
+            }
+        }
+        if (!base_exefs && !base_id && x->title_id) base_id = x->title_id;
+    }
+    bool base_claims_no_program = !base_exefs && base_id == 0;
+    for (int i = 0; i < n->count; i++) {
+        NupTitle *x = &n->titles[i];
+        if (!x->update) continue;
+        bool has_top = is_exefs_dir(n, x->exefs);
+        uint64_t upd_tid = 0;
+        bool upd_sw2 = false;
+        bool have_upd = has_top && read_npdm_info(n, x->exefs, &upd_tid, &upd_sw2);
+        if (!have_upd || !upd_sw2) {
+            uint64_t expected = edition_program_id(x->title_id ? x->title_id : base_id);
+            if (expected) {
+                uint64_t legacy = switch1_app_id(expected) & 0xFFFFFFFFFFFFE000ull;
+                bool compat_base = base_claims_no_program || base_id == expected ||
+                                   (base_id == legacy && !base_sw2);
+                bool compat_upd = !have_upd || upd_tid == legacy;
+                if (compat_base && compat_upd) {
+                    for (size_t k = 0; k < 3; k++) {
+                        char ep[40], rp[40];
+                        snprintf(ep, sizeof(ep), "%s/exefs", PATHS[k]);
+                        uint32_t emb = find_subdir(n, x->root, ep);
+                        uint64_t eid = 0;
+                        bool esw2 = false;
+                        if (is_exefs_dir(n, emb) && read_npdm_info(n, emb, &eid, &esw2) &&
+                            esw2 && eid == expected) {
+                            x->exefs = emb;
+                            snprintf(rp, sizeof(rp), "%s/romfs", PATHS[k]);
+                            x->embedded_romfs = find_subdir(n, x->root, rp);
+                            x->title_id = expected;
+                            have_upd = true;
+                            upd_tid = eid;
+                            upd_sw2 = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if (x->romfs == NUP_NONE && x->embedded_romfs == NUP_NONE && x->exefs != NUP_NONE) {
+            for (size_t k = 0; k < 3; k++) {
+                char ep[40], rp[40];
+                snprintf(ep, sizeof(ep), "%s/exefs", PATHS[k]);
+                if (find_subdir(n, x->root, ep) == x->exefs) {
+                    snprintf(rp, sizeof(rp), "%s/romfs", PATHS[k]);
+                    x->embedded_romfs = find_subdir(n, x->root, rp);
+                    if (have_upd && upd_sw2) x->title_id = upd_tid;
+                    break;
+                }
+            }
+        }
+    }
+}
+
 static const uint8_t *nonempty_child(const Nup *n, const uint8_t *dir, const char *name, bool folder) {
     if (!dir) return NULL;
     for (uint32_t i = 0; i < rd32(dir + 12); i++) {
@@ -253,8 +405,16 @@ static int update_for_empty_base(const Nup *n, uint64_t id) {
     int best = -1;
     for (int i = 0; i < n->count; i++) {
         const NupTitle *x = &n->titles[i];
-        if (x->update && (x->title_id & ~0x800ull) == id &&
-            (best < 0 || x->version > n->titles[best].version)) best = i;
+        if (!x->update) continue;
+        bool exact = (x->title_id & ~0x800ull) == id;
+        bool edition = (x->title_id >> 56) == 0x04 &&
+                       ((x->title_id & 0x00FFFFFFFFFFF000ull) == (id & 0x00FFFFFFFFFFF000ull) ||
+                        ((id & 0x00FFFFFFFFFFF000ull) == 0 && x->exefs != NUP_NONE));
+        if (!exact && !edition) continue;
+        if (best < 0) { best = i; continue; }
+        bool best_sw2 = (n->titles[best].title_id >> 56) == 0x04;
+        bool x_sw2 = (x->title_id >> 56) == 0x04;
+        if ((x_sw2 && !best_sw2) || (x_sw2 == best_sw2 && x->version > n->titles[best].version)) best = i;
     }
     return best;
 }
@@ -397,6 +557,7 @@ Nup *nup_open(NupReadFn read, void *user, uint64_t size, char *err, size_t errn)
         x->root = rd32(r + 8);
         x->exefs = rd32(r + 12);
         x->romfs = rd32(r + 16);
+        x->embedded_romfs = NUP_NONE;
         x->version = rd32(r + 20);
         uint8_t kind = r[24];
         x->update = kind == 1;
@@ -422,6 +583,7 @@ Nup *nup_open(NupReadFn read, void *user, uint64_t size, char *err, size_t errn)
         goto bad;
     }
     if (!check_tree(n, err, errn)) goto bad;
+    resolve_edition_programs(n);
     n->under = -1;
     int base_s2 = -1, base0 = -1, base_prog = -1;
     for (int i = 0; i < n->count; i++) {
@@ -464,7 +626,9 @@ Nup *nup_open(NupReadFn read, void *user, uint64_t size, char *err, size_t errn)
         const NupTitle *x = &n->titles[i];
         const uint64_t base_id = n->titles[n->base].title_id;
         if (!x->update || x->exefs == NUP_NONE) continue;
-        if ((x->title_id & 0x00FFFFFFFFFFF000ull) != (base_id & 0x00FFFFFFFFFFF000ull)) continue;
+        if ((x->title_id & 0x00FFFFFFFFFFF000ull) != (base_id & 0x00FFFFFFFFFFF000ull) &&
+            !(n->titles[n->base].exefs == NUP_NONE && (base_id & 0x00FFFFFFFFFFF000ull) == 0))
+            continue;
         bool cur_s2 = (n->titles[n->newest].title_id >> 56) == 0x04;
         bool x_s2 = (x->title_id >> 56) == 0x04;
         if (cur_s2 && !x_s2) continue;
