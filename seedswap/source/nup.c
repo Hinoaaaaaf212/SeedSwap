@@ -733,13 +733,91 @@ void nup_set_reader(Nup *n, NupReadFn read, void *user) {
     n->cache_len = 0;
 }
 
-static const uint8_t *field(const uint8_t *b, uint64_t size, uint16_t type, uint32_t *len) {
+enum {
+    META_STANDARD = 0,
+    META_SHIFTED = 1,
+    META_SHIFTED_STD_CTRL = 2,
+};
+
+static bool is_icon_bytes(const uint8_t *p, uint32_t l) {
+    return (l >= 2 && p[0] == 0xff && p[1] == 0xd8) ||
+           (l >= 4 && !memcmp(p, "\x89PNG", 4)) ||
+           (l >= 12 && !memcmp(p, "RIFF", 4) && !memcmp(p + 8, "WEBP", 4));
+}
+
+static bool is_npdm_bytes(const uint8_t *p, uint32_t l) {
+    if (l < 0x80 || memcmp(p, "META", 4)) return false;
+    uint32_t aci = rd32(p + 0x70);
+    return aci <= l - 4 && !memcmp(p + aci, "ACI0", 4);
+}
+
+static bool is_nacp_bytes(const uint8_t *p, uint32_t l) {
+    return l == NACP_SIZE && !is_icon_bytes(p, l) && !is_npdm_bytes(p, l);
+}
+
+static bool is_valid_utf8_no_nul(const uint8_t *p, uint32_t l) {
+    for (uint32_t i = 0; i < l;) {
+        uint8_t c = p[i];
+        if (!c) return false;
+        if (c < 0x80) { i++; continue; }
+        uint32_t need = (c & 0xE0) == 0xC0 ? 1 : (c & 0xF0) == 0xE0 ? 2 : (c & 0xF8) == 0xF0 ? 3 : 0;
+        if (!need || i + need >= l) return false;
+        for (uint32_t k = 1; k <= need; k++)
+            if ((p[i + k] & 0xC0) != 0x80) return false;
+        if (need == 1 && c < 0xC2) return false;
+        if (need == 2 && ((c == 0xE0 && p[i + 1] < 0xA0) || (c == 0xED && p[i + 1] >= 0xA0))) return false;
+        if (need == 3 && ((c == 0xF0 && p[i + 1] < 0x90) || (c == 0xF4 && p[i + 1] >= 0x90) || c > 0xF4)) return false;
+        i += need + 1;
+    }
+    return true;
+}
+
+static int detect_meta_layout(const uint8_t *b, uint64_t size) {
+    const uint8_t *fp[8] = {0};
+    uint32_t fl[8] = {0};
+    bool std_ctrl = false;
     for (uint64_t at = 0; at + 8 <= size;) {
+        uint16_t type = (uint16_t)(b[at] | b[at + 1] << 8);
+        uint32_t l = rd32(b + at + 4);
+        if (l > size - at - 8) return META_STANDARD;
+        const uint8_t *p = b + at + 8;
+        if (type < 8) {
+            fp[type] = p;
+            fl[type] = l;
+        }
+        if (type == 2 && is_nacp_bytes(p, l)) std_ctrl = true;
+        at += 8 + (uint64_t)l;
+    }
+    bool shifted_npdm = fl[0] >= 4 && !memcmp(fp[0], "META", 4);
+    bool shifted_source = fl[7] != 32 && fl[7] > 0 && is_valid_utf8_no_nul(fp[7], fl[7]);
+    if (is_nacp_bytes(fp[1], fl[1])) return META_SHIFTED;
+    if (std_ctrl) {
+        if (shifted_npdm && fl[0] >= 0x80 && (shifted_source || is_npdm_bytes(fp[0], fl[0])) &&
+            fl[6] == 32 && !fl[1] && !is_icon_bytes(fp[3], fl[3]))
+            return META_SHIFTED_STD_CTRL;
+        return META_STANDARD;
+    }
+    if (is_icon_bytes(fp[2], fl[2]) != is_icon_bytes(fp[3], fl[3]))
+        return is_icon_bytes(fp[2], fl[2]) ? META_SHIFTED : META_STANDARD;
+    return shifted_npdm || shifted_source ? META_SHIFTED : META_STANDARD;
+}
+
+static uint16_t meta_tag(uint16_t stored, const uint8_t *val, uint32_t l, int layout) {
+    if (layout == META_STANDARD || stored >= 10 ||
+        (layout == META_SHIFTED_STD_CTRL && stored == 2 && is_nacp_bytes(val, l)))
+        return stored;
+    return (uint16_t)(stored + 1);
+}
+
+static const uint8_t *field_in(const uint8_t *b, uint64_t size, int layout, uint16_t type, uint32_t *len) {
+    for (uint64_t at = 0; at + 8 <= size;) {
+        uint16_t raw = (uint16_t)(b[at] | b[at + 1] << 8);
         uint32_t l = rd32(b + at + 4);
         if (l > size - at - 8) break;
-        if ((b[at] | b[at + 1] << 8) == type && l) {
+        const uint8_t *p = b + at + 8;
+        if (meta_tag(raw, p, l, layout) == type && l) {
             *len = l;
-            return b + at + 8;
+            return p;
         }
         at += 8 + (uint64_t)l;
     }
@@ -797,24 +875,24 @@ NupField nup_preferred_name(NupField list) {
     return best;
 }
 
-static NupField record_nacp(const uint8_t *record, uint64_t size) {
+static NupField record_nacp_in(const uint8_t *record, uint64_t size, int layout) {
     uint32_t len = 0;
-    const uint8_t *data = field(record, size, 2, &len);
-    if (len < NACP_SIZE || !memcmp(data, "\xff\xd8\xff", 3) || !memcmp(data, "\x89PNG\r\n\x1a\n", 8))
-        return (NupField){0};
+    const uint8_t *data = field_in(record, size, layout, 2, &len);
+    if (!data || len < NACP_SIZE || is_icon_bytes(data, len)) return (NupField){0};
     for (size_t i = 0; i < NACP_SIZE; i++)
         if (data[i]) return (NupField){data, len};
     return (NupField){0};
 }
 
 void nup_record_name(const uint8_t *b, uint64_t size, char *out, size_t outn) {
+    int layout = detect_meta_layout(b, size);
     uint32_t len = 0;
     const uint8_t *v;
     out[0] = 0;
-    if ((v = field(b, size, 5, &len))) nup_field_text((NupField){v, len}, out, outn);
-    if (!out[0] && (v = field(b, size, 9, &len))) nup_field_text(nup_preferred_name((NupField){v, len}), out, outn);
+    if ((v = field_in(b, size, layout, 5, &len))) nup_field_text((NupField){v, len}, out, outn);
+    if (!out[0] && (v = field_in(b, size, layout, 9, &len))) nup_field_text(nup_preferred_name((NupField){v, len}), out, outn);
     if (!out[0]) {
-        NupField nacp = record_nacp(b, size);
+        NupField nacp = record_nacp_in(b, size, layout);
         pkg_nacp_names(nacp.data, nacp.size, out, outn, NULL, 0);
     }
 }
@@ -839,14 +917,15 @@ bool nup_control(const Nup *n, const NupTitle *t, NupControl *out) {
     uint64_t size;
     uint8_t *b = record_read(n, i, &size);
     if (!b) return false;
+    int layout = detect_meta_layout(b, size);
     out->record = b;
-    out->nacp = record_nacp(b, size);
-    out->icon.data = field(b, size, 3, &out->icon.size);
-    out->version.data = field(b, size, 4, &out->version.size);
-    out->name.data = field(b, size, 5, &out->name.size);
-    out->publisher.data = field(b, size, 6, &out->publisher.size);
-    out->names.data = field(b, size, 9, &out->names.size);
-    out->icons.data = field(b, size, 10, &out->icons.size);
+    out->nacp = record_nacp_in(b, size, layout);
+    out->icon.data = field_in(b, size, layout, 3, &out->icon.size);
+    out->version.data = field_in(b, size, layout, 4, &out->version.size);
+    out->name.data = field_in(b, size, layout, 5, &out->name.size);
+    out->publisher.data = field_in(b, size, layout, 6, &out->publisher.size);
+    out->names.data = field_in(b, size, layout, 9, &out->names.size);
+    out->icons.data = field_in(b, size, layout, 10, &out->icons.size);
     return true;
 }
 
