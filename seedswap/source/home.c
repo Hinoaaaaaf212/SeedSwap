@@ -1774,7 +1774,13 @@ static bool find_donor(const uint8_t *game, size_t gn, uint64_t room, bool s1, D
         app_log("HOME: donor %s (%016llx): its ACID %s %016llx%s", d->name, (unsigned long long)d->id,
                 covers ? "allows" : "does not allow", (unsigned long long)gid,
                 covers ? "" : " -- Loader will refuse the launch");
-        return true;
+        if (covers) return true;
+        free(d->npdm);
+        memset(d, 0, sizeof(*d));
+        snprintf(why, whyn, "None of your Switch %c hosts can sign for this game: their signatures don't allow its "
+                            "program ID, so it would close with 2009-0009. Add another Switch %c game in Hosts (-) and "
+                            "try again.", s1 ? '1' : '2', s1 ? '1' : '2');
+        return false;
     }
     if (s1) {
         snprintf(why, whyn, seen ? "This dump has no Nintendo signature for the game's code, and none of the Switch 1 "
