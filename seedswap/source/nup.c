@@ -408,6 +408,7 @@ Nup *nup_open(NupReadFn read, void *user, uint64_t size, char *err, size_t errn)
         const NupTitle *x = &n->titles[i];
         if (x->update || x->addon) continue;
         uint64_t tid = x->title_id;
+        if (!tid && x->exefs != NUP_NONE && !rd32(dir_at(n, x->exefs) + 12)) continue;
         if ((tid >> 56) == 0x04 && x->exefs != NUP_NONE && (tid & 0xfff) < 0x800 && base_s2 < 0) base_s2 = i;
         else if ((tid & 0xfff) == 0 && base0 < 0) base0 = i;
         else if (x->exefs != NUP_NONE && (tid & 0xfff) < 0x800 && base_prog < 0) base_prog = i;
