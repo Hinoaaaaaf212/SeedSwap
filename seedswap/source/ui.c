@@ -3170,7 +3170,8 @@ static void draw_home(void) {
         char sub[200];
         snprintf(sub, sizeof(sub), "%s%s%s", ver, h->signer[0] ? "  |  " : "", h->signer[0] ? h->signer : "");
         gfx_text_ellipsis(FONT_BODY_BOLD, r.x + 94, r.y + 14, r.w - 112, C_TEXT, h->name[0] ? h->name : "Unnamed");
-        gfx_text_ellipsis(FONT_SMALL, r.x + 94, r.y + 48, r.w - 112, C_DIM, sub);
+        gfx_text_ellipsis(FONT_SMALL, r.x + 94, r.y + 48, r.w - 112, h->complete ? C_DIM : C_BAD,
+                          h->complete ? sub : "Its install didn't finish");
     }
     scrollbar(area, U.scroll[TAB_HOME], rows, per);
 
@@ -3211,6 +3212,9 @@ static void draw_home(void) {
         info_row(x, y, w, "Signature", h->signer, C_TEXT);
         y += INFO_H;
     }
+    if (!h->complete)
+        gfx_text_wrap(FONT_BODY, x, y + 14, w, 4, C_BAD, "Its install didn't finish. Remove it from HOME, then add it "
+                                                         "again.");
 }
 
 static void convert_activate(void) {
