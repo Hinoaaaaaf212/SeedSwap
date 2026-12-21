@@ -10,7 +10,7 @@
 #include "wb.h"
 
 #define DATA_BLOCK NUPKG_IVFC_BLOCK
-#define OUT_CHUNK (1u << 20)
+#define OUT_CHUNK (4u << 20)
 
 typedef struct {
     uint8_t buf[DATA_BLOCK];
