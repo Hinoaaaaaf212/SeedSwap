@@ -977,7 +977,7 @@ static bool convert_run_impl(Library *L, const ConvertPlan *plan, int program, b
                     memcpy(main_copy, x.files[i].data, x.files[i].size);
                     memset(main_copy + 0x3c, 0, 4);
                     if (nso_load(main_copy, x.files[i].size, &main_look, e2, sizeof(e2)) == 0)
-                        app_log("convert %s: main's memory is over 2 GiB; it is kept as dumped, with no fixes", id);
+                        app_log("convert %s: main's memory is over 2 GiB; it is kept as dumped, with no fixes in it", id);
                 }
             }
             continue;
@@ -1043,14 +1043,21 @@ static bool convert_run_impl(Library *L, const ConvertPlan *plan, int program, b
                  "that save is on the console the game may close.");
         append(res->warnings, sizeof(res->warnings), " ", line);
     }
+    FixModule sdk_mods[STAGE_MAX_FILES + 1];
+    int nsdk_mods = nmods;
+    memcpy(sdk_mods, mods, sizeof(FixModule) * (size_t)nmods);
+    if (main_nso == &main_look) {
+        snprintf(sdk_mods[nsdk_mods].name, sizeof(sdk_mods[nsdk_mods].name), "main");
+        sdk_mods[nsdk_mods++].nso = &main_look;
+    }
     uint32_t languages = have_ctl ? ctl.languages : 0;
     FixRecord lang_fix;
-    if (fixes_language(mods, nmods, languages, &lang_fix, &changed))
+    if (fixes_language(sdk_mods, nsdk_mods, languages, &lang_fix, &changed))
         app_log("convert %s: the game follows the console's language (%s)", id, lang_fix.note);
     else
         app_log("convert %s: language left to the host: %s", id, lang_fix.reason);
     FixRecord abort_fix;
-    if (fixes_abort_log(mods, nmods, &abort_fix, &changed))
+    if (fixes_abort_log(sdk_mods, nsdk_mods, &abort_fix, &changed))
         app_log("convert %s: aborts noted in the save (%s)", id, abort_fix.note);
     else
         app_log("convert %s: aborts not noted: %s", id, abort_fix.reason);
@@ -1061,7 +1068,8 @@ static bool convert_run_impl(Library *L, const ConvertPlan *plan, int program, b
         if (!strcmp(fixes[i].id, "auto-startup-logo")) own |= FIX_HOST_LOGO;
     }
     FixRecord host_fix[3];
-    int nhost = fixes_host_sdk(c->program_id, mods, nmods, own, host_fix, 3, &changed);
+    int nhost = fixes_host_sdk(c->program_id, sdk_mods, nsdk_mods, own, host_fix, 3, &changed);
+    changed &= nmods < 32 ? (1u << nmods) - 1 : ~0u;
     for (int i = 0; i < nhost; i++)
         if (host_fix[i].status == FIX_APPLIED)
             app_log("convert %s: %s (%d changes%s%s)", id, host_fix[i].title, host_fix[i].count,
