@@ -75,6 +75,9 @@ the ban warning at the top first.
    start kaiHEN, open SeedSwap and do step 2 again.
 4. Start the game from HOME.
 
+- A Switch 2 game needs the signature of a Switch 2 game installed on the console. Add that one as a host first
+  (**-** in **Library**). A game with its Switch 2 Edition installed works too, and you don't have to add it. If
+  SeedSwap can't read the Edition, hold R while you start it, open SeedSwap from there once and try again.
 - It starts only while kaiHEN runs. If it doesn't start after a restart, open SeedSwap once, then start
   the game.
 - It has its own save, separate from the copy in SeedSwap's library.

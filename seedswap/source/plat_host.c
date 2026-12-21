@@ -641,6 +641,11 @@ int plat_error_reports(ErrorReport *out, int max) {
     return n;
 }
 
+uint64_t plat_own_program(void) {
+    const char *p = getenv("SEEDSWAP_OWN_PROGRAM");
+    return p ? strtoull(p, NULL, 16) : 0;
+}
+
 int apps_list(AppEntry **list) {
     const char *a = getenv("SEEDSWAP_APPS");
     *list = NULL;
@@ -658,6 +663,8 @@ int apps_list(AppEntry **list) {
             snprintf(out[n].name, sizeof(out[n].name), "%.*s", (int)(k - 17), eq + 1);
             const char *s2 = getenv("SEEDSWAP_SWITCH2");
             out[n].platform = s2 && strstr(s2, id) ? 1 : 0;
+            const char *ed = getenv("SEEDSWAP_EDITIONS");
+            out[n].edition = ed && strstr(ed, id) ? edition_program(out[n].id, 1) : 0;
             n++;
         }
         p += k;

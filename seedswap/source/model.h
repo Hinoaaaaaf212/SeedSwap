@@ -117,6 +117,8 @@ typedef struct {
 int lib_kaihen_titles(const Library *L, KaihenTitle **out);
 const char *lib_console_name(uint64_t id);
 bool lib_is_edition(uint64_t id);
+uint64_t lib_edition_program(uint64_t id);
+void lib_learn_editions(char *unread, size_t n);
 void lib_log_error_reports(void);
 bool lib_name_ok(const char *name);
 const char *lib_kaihen_blocker(const Library *L, const KaihenTitle *t);

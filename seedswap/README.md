@@ -13,6 +13,9 @@ Docker, use the same toolchain image, ouncebrew/ounce-devkit at `75cea55`. That 
 This makes `seedswap.nro`. The same image gives the same bytes as the tested build that
 `../SHA256SUMS.txt` lists; CI checks every build against it.
 
+`make EDITION_HOSTS=1` also lets games run inside a game that has its Switch 2 Edition installed. This is off in
+the releases because nobody has run it on a console yet.
+
 The build includes `plugin/seedswap-sig.nso`, SeedSwap's kaiHEN plugin for games on the HOME menu
 (`plugin/README.md`). To build that too, run `bash plugin/build.sh` here first, with the same image
 tagged `ounce-devkit`. It downloads libkaihen from kaiHEN's 20261201.1 release and gives the same bytes.

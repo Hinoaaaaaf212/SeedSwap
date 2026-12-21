@@ -11,6 +11,7 @@
 #include "compat/nsofile.h"
 #include "crypto.h"
 #include "hosts.h"
+#include "model.h"
 #include "nsp.h"
 #include "nup.h"
 #include "nupkg.h"
@@ -1681,7 +1682,8 @@ static bool host_is_home_install(uint64_t id, const char *hex_dir) {
     return ours;
 }
 
-static bool find_donor(const uint8_t *game, size_t gn, uint64_t room, bool s1, Donor *d, char *why, size_t whyn) {
+static bool pick_donor(const uint8_t *game, size_t gn, uint64_t room, bool s1, bool editions, Donor *d, char *why,
+                       size_t whyn) {
     memset(d, 0, sizeof(*d));
     VfsEntry *ents = NULL;
     int count = 0, seen = 0;
@@ -1701,6 +1703,7 @@ static bool find_donor(const uint8_t *game, size_t gn, uint64_t room, bool s1, D
             for (int i = 0; i < count && !d->npdm; i++) {
                 uint64_t id;
                 if (!ents[i].is_dir || !hex_id(ents[i].name, &id) || (id >> 56) != (s1 ? 0x01 : 0x04)) continue;
+                if ((edition_app(id) != 0) != editions) continue;
                 if (host_is_home_install(id, ents[i].name) != want_ours) continue;
                 char p[160], w[200] = "", ry[240] = "";
                 uint8_t *npdm = NULL, *info = NULL;
@@ -1799,6 +1802,20 @@ static bool find_donor(const uint8_t *game, size_t gn, uint64_t room, bool s1, D
                         : "A Switch 2 game from a dump needs a Switch 2 host to start from HOME. Add an installed "
                           "Switch 2 game in Hosts (-) and try again. A game card has to be in the console, and an "
                           "archived game has to be downloaded again.");
+    return false;
+}
+
+static bool find_donor(const uint8_t *game, size_t gn, uint64_t room, bool s1, Donor *d, char *why, size_t whyn) {
+    uint32_t off, size;
+    if (pick_donor(game, gn, room, s1, false, d, why, whyn)) return true;
+    if (s1 || !acid_range(game, gn, &off, &size)) return false;
+    char unread[96], other[300];
+    lib_learn_editions(unread, sizeof(unread));
+    if (pick_donor(game, gn, room, false, true, d, other, sizeof(other))) return true;
+    if (unread[0])
+        snprintf(why, whyn, "This game needs the signature of an installed Switch 2 game. %s has a Switch 2 Edition, but "
+                            "SeedSwap couldn't read it. Hold R while you start it, open SeedSwap from there once and try "
+                            "again.", unread);
     return false;
 }
 

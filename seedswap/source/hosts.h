@@ -7,8 +7,16 @@
 #define LEGACY_HOST_DIRS "/ns2jb-modloader/contents"
 #define OLD_LOADER "/kaihen/s2_ml.lua"
 
+#ifndef EDITION_HOSTS
+#define EDITION_HOSTS 0
+#endif
+
+typedef enum { EDITION_NONE, EDITION_ASK, EDITION_S1, EDITION_S2, EDITION_STUCK } EditionState;
+
 typedef struct {
     uint64_t id;
+    uint64_t run;
+    EditionState edition;
     char hex[17];
     char name[64];
     char dir[64];
@@ -47,6 +55,7 @@ int hosts_import(HostSet *s);
 void hosts_forget_asked(uint64_t id);
 void hosts_mark_stale(uint64_t id);
 bool hosts_request(const Host *h);
+bool hosts_learn_edition(uint64_t program, const char *name);
 
 bool exefs_read_npdm(const char *path, uint8_t **npdm, size_t *n);
 unsigned exefs_module_slots(const char *path);

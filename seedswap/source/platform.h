@@ -84,8 +84,20 @@ int save_extend(const Uid *uid, int64_t data, int64_t journal);
 int save_create_device(uint64_t title, int64_t size, int64_t journal);
 bool user_name(const Uid *uid, char *out, size_t n);
 
-typedef struct { uint64_t id; char name[64]; int platform; bool edition; } AppEntry;
+typedef struct { uint64_t id; char name[64]; int platform; uint64_t edition; } AppEntry;
 int apps_list(AppEntry **out);
+uint64_t plat_own_program(void);
+
+static inline uint64_t edition_program(uint64_t app, unsigned index) {
+    return app >> 56 == 0x01 && index >= 1 && index <= 0x0f
+               ? (app & 0x00fffffffffff000ull) | 0x0400000000000000ull | index : 0;
+}
+
+static inline uint64_t edition_app(uint64_t program) {
+    uint64_t index = program & 0xfff;
+    return program >> 56 == 0x04 && index >= 1 && index <= 0x0f
+               ? (program & 0x00fffffffffff000ull) | 0x0100000000000000ull : 0;
+}
 
 typedef struct { int64_t time; char code[32]; char program[24]; } ErrorReport;
 int plat_error_reports(ErrorReport *out, int max);

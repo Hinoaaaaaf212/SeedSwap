@@ -503,7 +503,11 @@ static void host_line(int i, char *out, size_t n) {
     const char *game = "Itself";
     for (int k = 0; k < L->count; k++)
         if (!L->games[k].builtin && L->games[k].host == i) game = L->games[k].name;
-    snprintf(out, n, "%s%s%s", game,
+    const char *edition = h->edition == EDITION_S2      ? "  \xe2\x80\xa2  Switch 2 Edition"
+                          : h->edition == EDITION_ASK   ? "  \xe2\x80\xa2  open SeedSwap from it once"
+                          : h->edition == EDITION_STUCK ? "  \xe2\x80\xa2  this game never runs"
+                                                        : "";
+    snprintf(out, n, "%s%s%s%s", game, edition,
              !h->klfs ? (L->hs.klfs_on ? "  \xe2\x80\xa2  needs a newer kaiHEN" : "  \xe2\x80\xa2  needs kaiHEN's LayeredFS") : "",
              L->play_user_set && !h->user_save ? "  \xe2\x80\xa2  no save for the play user yet" : "");
 }
@@ -725,7 +729,8 @@ static void draw_dialog(void) {
                 const AppEntry *a = &U.apps[U.host_rows[i].i];
                 hosts_hex(a->id, hex);
                 gfx_text_ellipsis(FONT_BODY_BOLD, row.x + 16, row.y + 4, row.w - 32, C_TEXT, a->name[0] ? a->name : hex);
-                gfx_text_ellipsis(FONT_SMALL, row.x + 16, row.y + 28, row.w - 32, C_FAINT, "Not set up yet");
+                gfx_text_ellipsis(FONT_SMALL, row.x + 16, row.y + 28, row.w - 32, C_FAINT,
+                                  a->edition ? "Not set up yet  \xe2\x80\xa2  Switch 2 Edition" : "Not set up yet");
                 continue;
             }
             int hi = U.host_rows[i].i;
@@ -2144,7 +2149,8 @@ static void add_host_confirm(int app) {
     U.dlg_color = C_ACCENT;
     snprintf(U.dlg_title, sizeof(U.dlg_title), "Use %s as a host?", a->name[0] ? a->name : hex);
     snprintf(U.dlg_body, sizeof(U.dlg_body), "It still plays as itself until you put a game in it. No restart is "
-             "needed.");
+             "needed.%s", a->edition ? " It has a Switch 2 Edition: hold R while you start it and open SeedSwap from "
+             "there once, so SeedSwap knows which games it runs." : "");
 }
 
 static void hosts_choose(void) {

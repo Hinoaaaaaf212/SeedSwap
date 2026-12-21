@@ -12,6 +12,7 @@
 #include "crypto.h"
 #include "dumpcheck.h"
 #include "home.h"
+#include "model.h"
 #include "stage.h"
 
 static const uint8_t ACID_MODULI[2][256] = {
@@ -193,13 +194,51 @@ static bool exists(const char *path) {
     return vfs_stat(VFS_SD, path, &dir, NULL) == 0 && !dir;
 }
 
+static uint64_t edition_record(uint64_t id) {
+    uint64_t record = (id & 0x00ffffffffffffffull) | 0x0100000000000000ull;
+    return EDITION_HOSTS && id >> 56 == 0x04 && lib_edition_program(record) ? record : id;
+}
+
+static void edition_run(Host *h) {
+    uint64_t installed = lib_edition_program(h->id), own = plat_own_program(), seen = 0;
+    char p[96], v[24] = "", dir[64];
+    snprintf(p, sizeof(p), "%s/%s/host.ini", HOSTS_DIR, h->hex);
+    char *ini = read_text(VFS_SD, p, 4096);
+    if (ini && ini_get(ini, "program", v, sizeof(v))) seen = strtoull(v, NULL, 16);
+    if (seen != h->id && edition_app(seen) != h->id) seen = 0;
+    if (installed && own != seen && (own == installed || own == h->id)) {
+        seen = own;
+        hosts_hex(own, v);
+        ini_text_set(&ini, "program", v);
+        snprintf(dir, sizeof(dir), "%s/%s", HOSTS_DIR, h->hex);
+        mkdirs(VFS_SD, dir);
+        if (!ini || !write_text(VFS_SD, p, ini)) app_log("ERROR host %s: %s could not be written", h->hex, p);
+        app_log("host %s: it starts as program %s", h->hex, v);
+    }
+    free(ini);
+    if (!installed && !seen) return;
+    uint64_t twin = installed ? installed : seen != h->id ? seen : edition_program(h->id, 1);
+    uint64_t starts = !installed ? h->id : seen && seen != h->id ? installed : seen;
+    if (!starts) {
+        h->edition = EDITION_ASK;
+        return;
+    }
+    uint64_t other = starts == h->id ? twin : h->id;
+    klfs_dir(other, dir, sizeof(dir));
+    snprintf(p, sizeof(p), "%s/exefs.nsp", dir);
+    h->run = exists(p) ? other : starts;
+    h->edition = h->run != starts ? EDITION_STUCK : !installed ? EDITION_NONE : starts == h->id ? EDITION_S1 : EDITION_S2;
+}
+
 static void host_init(Host *h, uint64_t id) {
     memset(h, 0, sizeof(*h));
     h->id = id;
+    h->run = id;
     char hex[17];
     hosts_hex(id, hex);
     memcpy(h->hex, hex, sizeof(hex));
-    klfs_dir(id, h->dir, sizeof(h->dir));
+    if (EDITION_HOSTS && id >> 56 == 0x01) edition_run(h);
+    klfs_dir(h->run, h->dir, sizeof(h->dir));
 }
 
 static bool parse_id(const char *s, uint64_t *id) {
@@ -238,12 +277,13 @@ static void host_name(Host *h, AppEntry **apps, int *napps) {
     for (int i = 0; i < *napps; i++)
         if ((*apps)[i].id == h->id && (*apps)[i].name[0]) {
             snprintf(h->name, sizeof(h->name), "%s", (*apps)[i].name);
-            char text[160];
-            snprintf(text, sizeof(text), "name=%s\n", h->name);
             snprintf(p, sizeof(p), "%s/%s", HOSTS_DIR, h->hex);
             mkdirs(VFS_SD, p);
             snprintf(p, sizeof(p), "%s/%s/host.ini", HOSTS_DIR, h->hex);
-            write_text(VFS_SD, p, text);
+            char *text = read_text(VFS_SD, p, 4096);
+            ini_text_set(&text, "name", h->name);
+            if (text) write_text(VFS_SD, p, text);
+            free(text);
             return;
         }
     snprintf(h->name, sizeof(h->name), "%s", h->hex);
@@ -267,7 +307,7 @@ void hosts_load(HostSet *s) {
             if (len && line[len - 1] == '\r') line[len - 1] = 0;
             uint64_t id;
             if (!strncmp(line, "host=", 5) && parse_id(line + 5, &id) && klfs_covers(id) &&
-                hosts_find(s, id) < 0)
+                hosts_find(s, id = edition_record(id)) < 0)
                 hosts_add(s, id);
         }
         p = eol ? eol + 1 : NULL;
@@ -275,8 +315,11 @@ void hosts_load(HostSet *s) {
     free(ini);
     uint64_t *own = NULL;
     int nown = klfs_hosts_read(&own);
-    for (int i = 0; i < nown; i++)
-        if (hosts_find(s, own[i]) < 0) hosts_add(s, own[i]);
+    for (int i = 0; i < nown; i++) {
+        uint64_t id = edition_record(own[i]);
+        if (id != own[i] && klfs_hosts_add(id)) klfs_hosts_remove(own[i]);
+        if (hosts_find(s, id) < 0) hosts_add(s, id);
+    }
     free(own);
     VfsEntry *ents = NULL;
     int ne = 0;
@@ -284,9 +327,12 @@ void hosts_load(HostSet *s) {
     for (int i = 0; i < ne; i++) {
         uint64_t id;
         char dir[64], p[128];
-        if (!ents[i].is_dir || !parse_id(ents[i].name, &id) || !klfs_covers(id) || hosts_find(s, id) >= 0) continue;
+        if (!ents[i].is_dir || !parse_id(ents[i].name, &id) || !klfs_covers(id)) continue;
         klfs_dir(id, dir, sizeof(dir));
-        if (strcasecmp(dir + sizeof(KLFS_CONTENTS), ents[i].name)) continue;
+        id = edition_record(id);
+        bool taken = hosts_find(s, id) >= 0;
+        for (int k = 0; k < s->count && !taken; k++) taken = !strcasecmp(s->list[k].dir, dir);
+        if (taken || strcasecmp(dir + sizeof(KLFS_CONTENTS), ents[i].name)) continue;
         bool marked, files, d = false;
         snprintf(p, sizeof(p), "%s/romfs.replace", dir);
         marked = exists(p);
@@ -308,10 +354,10 @@ void hosts_load(HostSet *s) {
     for (int i = 0; i < s->count; i++) {
         Host *h = &s->list[i];
         host_name(h, &apps, &napps);
-        h->klfs = klfs_serves(h->id);
+        h->klfs = klfs_serves(h->run);
         char q[96];
-        snprintf(p, sizeof(p), "%s/%s/main.npdm", HOSTS_DIR, h->hex);
-        snprintf(q, sizeof(q), "%s/%s/codeinfo.bin", HOSTS_DIR, h->hex);
+        snprintf(p, sizeof(p), "%s/%016llx/main.npdm", HOSTS_DIR, (unsigned long long)h->run);
+        snprintf(q, sizeof(q), "%s/%016llx/codeinfo.bin", HOSTS_DIR, (unsigned long long)h->run);
         bool dp = false, dq = false;
         int64_t sp = 0, sq = 0;
         bool has_npdm = vfs_stat(VFS_SD, p, &dp, &sp) == 0 && !dp && sp >= 0x80;
@@ -338,11 +384,11 @@ bool hosts_npdm(const Host *h, uint8_t **out, size_t *n, char *err, size_t errn)
     char p[128], why[120], text[320];
     void *npdm = NULL, *info = NULL;
     size_t nn = 0, in = 0;
-    snprintf(p, sizeof(p), "%s/%s/main.npdm", HOSTS_DIR, h->hex);
+    snprintf(p, sizeof(p), "%s/%016llx/main.npdm", HOSTS_DIR, (unsigned long long)h->run);
     if (read_blob(VFS_SD, p, 0x10000, &npdm, &nn)) {
-        snprintf(p, sizeof(p), "%s/%s/codeinfo.bin", HOSTS_DIR, h->hex);
+        snprintf(p, sizeof(p), "%s/%016llx/codeinfo.bin", HOSTS_DIR, (unsigned long long)h->run);
         bool have_info = read_blob(VFS_SD, p, 0x1000, &info, &in);
-        bool ok = npdm_host_ok(npdm, nn, h->id, have_info ? info : NULL, in, why, sizeof(why)) &&
+        bool ok = npdm_host_ok(npdm, nn, h->run, have_info ? info : NULL, in, why, sizeof(why)) &&
                   (have_info || (h->id == SEEDSOW_TITLE && host_npdm_valid(npdm, nn)));
         free(info);
         if (ok) {
@@ -395,8 +441,8 @@ static bool seedsow_npdm(uint8_t **out, size_t *n) {
 }
 
 static bool store_host(Host *host, const uint8_t *npdm, size_t nn, const uint8_t *info, size_t in, const char *from) {
-    char dir[96], p[128], ini[200];
-    snprintf(dir, sizeof(dir), "%s/%s", HOSTS_DIR, host->hex);
+    char dir[96], p[128];
+    snprintf(dir, sizeof(dir), "%s/%016llx", HOSTS_DIR, (unsigned long long)host->run);
     mkdirs(VFS_SD, dir);
     snprintf(p, sizeof(p), "%s/codeinfo.bin", dir);
     bool ok = write_file(p, info, in);
@@ -407,8 +453,11 @@ static bool store_host(Host *host, const uint8_t *npdm, size_t nn, const uint8_t
         return false;
     }
     snprintf(p, sizeof(p), "%s/host.ini", dir);
-    snprintf(ini, sizeof(ini), "name=%s\nnpdm_from=%s\n", host->name, from);
-    write_text(VFS_SD, p, ini);
+    char *ini = read_text(VFS_SD, p, 4096);
+    ini_text_set(&ini, "name", host->name);
+    ini_text_set(&ini, "npdm_from", from);
+    if (ini) write_text(VFS_SD, p, ini);
+    free(ini);
     host->npdm = true;
     app_log("host %s (%s): NPDM from %s stored (%zu bytes)", host->hex, host->name, from, nn);
     return true;
@@ -418,9 +467,9 @@ static bool kept_same(const Host *h, const uint8_t *npdm, size_t nn, const uint8
     char p[128];
     void *a = NULL, *b = NULL;
     size_t an = 0, bn = 0;
-    snprintf(p, sizeof(p), "%s/%s/main.npdm", HOSTS_DIR, h->hex);
+    snprintf(p, sizeof(p), "%s/%016llx/main.npdm", HOSTS_DIR, (unsigned long long)h->run);
     bool same = read_blob(VFS_SD, p, 0x10000, &a, &an) && an == nn && !memcmp(a, npdm, nn);
-    snprintf(p, sizeof(p), "%s/%s/codeinfo.bin", HOSTS_DIR, h->hex);
+    snprintf(p, sizeof(p), "%s/%016llx/codeinfo.bin", HOSTS_DIR, (unsigned long long)h->run);
     same = same && read_blob(VFS_SD, p, 0x1000, &b, &bn) && bn == 0x1a4 && !memcmp(b, info, 0x1a4);
     free(a);
     free(b);
@@ -437,7 +486,7 @@ static void id_add(uint64_t **arr, int *n, int *cap, uint64_t id) {
 static bool learn(Host *h, const uint8_t *npdm, size_t nn, const uint8_t *info, const char *from) {
     char why[120] = "";
     if (kept_same(h, npdm, nn, info)) return false;
-    if (!npdm_host_ok(npdm, nn, h->id, info, 0x1a4, why, sizeof(why))) {
+    if (!npdm_host_ok(npdm, nn, h->run, info, 0x1a4, why, sizeof(why))) {
         bool said = false;
         for (int i = 0; i < g_refused_count; i++) said |= g_refused[i] == h->id;
         if (!said) {
@@ -451,10 +500,10 @@ static bool learn(Host *h, const uint8_t *npdm, size_t nn, const uint8_t *info, 
 
 bool hosts_request(const Host *h) {
     char p[128], dir[64];
-    klfs_signature_data_path(h->id, p, sizeof(p));
+    klfs_signature_data_path(h->run, p, sizeof(p));
     if (h->npdm || exists(p)) return true;
     if (!h->klfs || g_patches != 1) return false;
-    klfs_dir(h->id, dir, sizeof(dir));
+    klfs_dir(h->run, dir, sizeof(dir));
     mkdirs(VFS_SD, dir);
     uint8_t *zero = calloc(1, KLFS_SIGNATURE_DATA_BYTES);
     bool ok = zero && write_file(p, zero, KLFS_SIGNATURE_DATA_BYTES);
@@ -488,34 +537,54 @@ void hosts_mark_stale(uint64_t id) {
     id_add(&g_stale, &g_stale_count, &g_stale_cap, id);
 }
 
+static int import_host(Host *h) {
+    int stored = 0;
+    if (!klfs_covers(h->id)) return 0;
+    bool before = false, stale = false;
+    for (int k = 0; k < g_asked_count; k++) before |= g_asked[k] == h->id;
+    for (int k = 0; k < g_stale_count; k++) stale |= g_stale[k] == h->id;
+    if (stale) id_remove(g_stale, &g_stale_count, h->id);
+    if ((!before && !h->npdm) || stale) {
+        if (!before) id_add(&g_asked, &g_asked_count, &g_asked_cap, h->id);
+        uint8_t *npdm = NULL, info[0x1a4];
+        size_t nn = 0;
+        if (plat_read_program_policy(h->run, &npdm, &nn, info) == 0)
+            stored += learn(h, npdm, nn, info, home_is_ours(h->id) ? "HOME install" : "the console");
+        free(npdm);
+    }
+    char p[128];
+    void *d = NULL;
+    size_t n = 0;
+    klfs_signature_data_path(h->run, p, sizeof(p));
+    if (!read_blob(VFS_SD, p, KLFS_SIGNATURE_DATA_BYTES, &d, &n)) return stored;
+    const uint8_t *b = d;
+    uint32_t nn = n >= 0x1a8 ? rd32(b + 0x1a4) : 0;
+    if (nn && nn <= n - 0x1a8) stored += learn(h, b + 0x1a8, nn, b, home_is_ours(h->id) ? "HOME install" : p);
+    free(d);
+    return stored;
+}
+
 int hosts_import(HostSet *s) {
     int stored = 0;
-    for (int i = 0; i < s->count; i++) {
-        Host *h = &s->list[i];
-        if (!klfs_covers(h->id)) continue;
-        bool before = false, stale = false;
-        for (int k = 0; k < g_asked_count; k++) before |= g_asked[k] == h->id;
-        for (int k = 0; k < g_stale_count; k++) stale |= g_stale[k] == h->id;
-        if (stale) id_remove(g_stale, &g_stale_count, h->id);
-        if ((!before && !h->npdm) || stale) {
-            if (!before) id_add(&g_asked, &g_asked_count, &g_asked_cap, h->id);
-            uint8_t *npdm = NULL, info[0x1a4];
-            size_t nn = 0;
-            if (plat_read_program_policy(h->id, &npdm, &nn, info) == 0)
-                stored += learn(h, npdm, nn, info, home_is_ours(h->id) ? "HOME install" : "the console");
-            free(npdm);
-        }
-        char p[128];
-        void *d = NULL;
-        size_t n = 0;
-        klfs_signature_data_path(h->id, p, sizeof(p));
-        if (!read_blob(VFS_SD, p, KLFS_SIGNATURE_DATA_BYTES, &d, &n)) continue;
-        const uint8_t *b = d;
-        uint32_t nn = n >= 0x1a8 ? rd32(b + 0x1a4) : 0;
-        if (nn && nn <= n - 0x1a8) stored += learn(h, b + 0x1a8, nn, b, home_is_ours(h->id) ? "HOME install" : p);
-        free(d);
-    }
+    for (int i = 0; i < s->count; i++) stored += import_host(&s->list[i]);
     return stored;
+}
+
+bool hosts_learn_edition(uint64_t program, const char *name) {
+    Host h;
+    host_init(&h, program);
+    snprintf(h.name, sizeof(h.name), "%s", name && name[0] ? name : h.hex);
+    uint8_t *npdm = NULL;
+    size_t n = 0;
+    char err[200];
+    h.npdm = hosts_npdm(&h, &npdm, &n, err, sizeof(err));
+    free(npdm);
+    if (h.npdm) return true;
+    h.klfs = klfs_serves(program);
+    hosts_forget_asked(program);
+    import_host(&h);
+    if (!h.npdm) hosts_request(&h);
+    return h.npdm;
 }
 
 typedef struct {
