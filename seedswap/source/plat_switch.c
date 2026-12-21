@@ -150,7 +150,11 @@ PlatSem *plat_sem_new(int count) {
 void plat_sem_wait(PlatSem *s) { semaphoreWait(&s->s); }
 void plat_sem_post(PlatSem *s) { semaphoreSignal(&s->s); }
 void plat_sem_free(PlatSem *s) { free(s); }
-void plat_keep_awake(bool on) { (void)appletSetAutoSleepDisabled(on); }
+void plat_keep_awake(bool on) {
+    static int holds;
+    int now = __atomic_add_fetch(&holds, on ? 1 : -1, __ATOMIC_SEQ_CST);
+    if (now == (on ? 1 : 0)) (void)appletSetAutoSleepDisabled(on);
+}
 
 bool plat_poll_stop(void) {
     if (g_exit || !appletMainLoop()) {

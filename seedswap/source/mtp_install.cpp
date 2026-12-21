@@ -105,6 +105,11 @@ struct CpuBoostScope {
     ~CpuBoostScope() { cpu_boost_end(); }
 };
 
+struct KeepAwakeScope {
+    KeepAwakeScope() { plat_keep_awake(true); }
+    ~KeepAwakeScope() { plat_keep_awake(false); }
+};
+
 enum class JobState { Idle, Receiving, Converting, Installing, Done, Failed };
 
 struct MtpJob {
@@ -256,6 +261,7 @@ struct MtpJob {
     void run() {
         g_active_job = this;
         CpuBoostScope cpu_boost;
+        KeepAwakeScope keep_awake;
         char why[400] = "";
         Library *L = ui_library();
         Nup *n = nup_open(nup_stream_read, &stream, stream.size, why, sizeof(why));
@@ -287,7 +293,8 @@ struct MtpJob {
         bool prebuild_disabled = vfs_stat(VFS_SD, no_prebuild_marker, NULL, NULL) == 0;
         if (!addon_count && !prebuild_disabled) {
             char pb_err[240] = "";
-            size_t code_capacity = stage_image_size((size_t)plan.programs[0].code_image_size);
+            uint64_t code = plan.programs[0].code_image_size;
+            size_t code_capacity = stage_image_size((size_t)std::max(code, std::min<uint64_t>(code * 4, 144u << 20)));
             prebuild = home_prebuild_start(where, plan.programs[0].program_id, plan.programs[0].romfs_size,
                                            code_capacity, pb_err, sizeof(pb_err));
             if (!prebuild) app_log("MTP: parallel HOME write unavailable: %s", pb_err);
@@ -551,6 +558,7 @@ struct FileRecv {
             return false;
         }
         active = true;
+        plat_keep_awake(true);
         name = n;
         size = sz;
         written = 0;
@@ -590,6 +598,7 @@ struct FileRecv {
         vfs_close(file);
         file = nullptr;
         active = false;
+        plat_keep_awake(false);
         UsbItem item = {};
         if (whole) {
             vfs_mkdir(VFS_SD, NSP_DIR);
@@ -636,6 +645,7 @@ struct FileRecv {
             file = nullptr;
             vfs_delete(VFS_SD, temp);
             active = false;
+            plat_keep_awake(false);
             app_log("MTP: %s not received: USB stopped", name.c_str());
         }
         mutexUnlock(&mutex);
