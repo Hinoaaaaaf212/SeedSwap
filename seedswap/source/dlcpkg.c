@@ -9,12 +9,18 @@
 #include "compat/nsofile.h"
 #include "crypto.h"
 #include "dumpcheck.h"
+#include "ncz.h"
 
 #define MAX_ENTRIES 64
 #define MAX_TICKETS 8
+#define NCZ_PLAIN 0x4000u
 
 static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 static uint64_t rd64(const uint8_t *p) { return (uint64_t)rd32(p) | (uint64_t)rd32(p + 4) << 32; }
+
+static void wr64(uint8_t *p, uint64_t v) {
+    for (int i = 0; i < 8; i++) p[i] = (uint8_t)(v >> (8 * i));
+}
 
 static bool ends_with(const char *s, const char *suffix) {
     size_t a = strlen(s), b = strlen(suffix);
@@ -132,21 +138,35 @@ static bool section_key(Ctx *c, const Pfs0Entry *e, const uint8_t *header, uint8
 }
 
 typedef struct {
+    DlcReadFn read;
+    void *user;
+} Src;
+
+static int src_read(void *user, uint64_t off, void *buf, size_t n) {
+    const Src *s = user;
+    return s->read(s->user, off, buf, n);
+}
+
+typedef struct {
     uint64_t start, end;
     const uint8_t *fs;
     uint8_t upper[8];
+    Ncz *z;
+    uint8_t key[16];
 } Section;
 
-static bool find_section(Ctx *c, const Pfs0Entry *e, const uint8_t *header, int fs_type, Section *s) {
+static bool find_section(Ctx *c, const Pfs0Entry *e, const uint8_t *header, int fs_type, uint64_t nca_size,
+                         Section *s) {
     for (int i = 0; i < 4; i++) {
         uint64_t start = (uint64_t)rd32(header + 0x240 + 16 * i) * 0x200, end = (uint64_t)rd32(header + 0x244 + 16 * i) * 0x200;
         const uint8_t *fs = header + 0x400 + 0x200 * i;
         if (!(start < end) || !start || fs[2] != fs_type) continue;
-        if (end > e->size) return fail(c, "%s: a section lies outside the file; the dump is damaged.", e->name);
+        if (end > nca_size) return fail(c, "%s: a section lies outside the file; the dump is damaged.", e->name);
         uint8_t digest[32];
         sha256(fs, 0x200, digest);
         if (memcmp(digest, header + 0x280 + 0x20 * i, 32)) return fail(c, "%s: a section header is damaged.", e->name);
         if (fs[4] != 3) return fail(c, "%s: a section uses an encryption this tool does not handle.", e->name);
+        memset(s, 0, sizeof(*s));
         s->start = start;
         s->end = end;
         s->fs = fs;
@@ -156,16 +176,43 @@ static bool find_section(Ctx *c, const Pfs0Entry *e, const uint8_t *header, int 
     return fail(c, "%s has no section of the expected kind.", e->name);
 }
 
+static void ctr_at(const Aes128 *aes, const uint8_t upper[8], uint64_t abs, uint8_t *buf, size_t n) {
+    uint8_t counter[16];
+    memcpy(counter, upper, 8);
+    uint64_t block = abs >> 4;
+    for (int k = 0; k < 8; k++) counter[15 - k] = (uint8_t)(block >> (8 * k));
+    aes128_ctr(aes, counter, (size_t)(abs & 15), buf, buf, n);
+}
+
+static bool ncz_part(const Section *s, const Aes128 *aes, uint64_t abs, uint8_t *out, size_t size) {
+    for (uint64_t at = abs, end = abs + size; at < end;) {
+        const NczSection *ns = ncz_section(s->z, at);
+        if (!ns) return false;
+        size_t k = ns->offset + ns->size - at < end - at ? (size_t)(ns->offset + ns->size - at) : (size_t)(end - at);
+        uint8_t *p = out + (at - abs);
+        if (!ncz_read(s->z, at, p, k)) return false;
+        if (ns->crypto == 1 || memcmp(ns->key, s->key, 16) || memcmp(ns->counter, s->upper, 8)) {
+            if (ns->crypto != 1) {
+                uint8_t c[16];
+                nca_counter(0, at, c);
+                memcpy(c, ns->counter, 8);
+                ctr_crypt(ns->key, c, (size_t)(at & 15), p, p, k);
+            }
+            ctr_at(aes, s->upper, at, p, k);
+        }
+        at += k;
+    }
+    return true;
+}
+
 static bool section_read(Ctx *c, const Pfs0Entry *e, const Section *s, const Aes128 *aes, uint64_t off, uint8_t *out,
                          size_t size) {
     uint64_t abs = s->start + off;
-    if (off + size > s->end - s->start || !read_at(c, e->offset + abs, out, size)) return false;
-    uint8_t counter[16];
-    memcpy(counter, s->upper, 8);
-    uint64_t block = abs >> 4;
-    for (int k = 0; k < 8; k++) counter[15 - k] = (uint8_t)(block >> (8 * k));
-    aes128_ctr(aes, counter, (size_t)(abs & 15), out, out, size);
-    return true;
+    if (off + size > s->end - s->start) return false;
+    size_t raw = !s->z || abs + size <= NCZ_PLAIN ? size : abs >= NCZ_PLAIN ? 0 : (size_t)(NCZ_PLAIN - abs);
+    if (raw && !read_at(c, e->offset + abs, out, raw)) return false;
+    if (raw) ctr_at(aes, s->upper, abs, out, raw);
+    return raw == size || ncz_part(s, aes, abs + raw, out + raw, size - raw);
 }
 
 static bool blocks_ok(const uint8_t *table, size_t table_size, const uint8_t *data, size_t size, size_t block) {
@@ -202,6 +249,13 @@ struct DlcStream {
     size_t hash_size;
 };
 
+static bool stream_open(const DlcStream *st, Src *src, Section *s, char *err, size_t errn) {
+    bool packed = ends_with(st->entry.name, ".ncz");
+    *s = st->section;
+    s->z = packed ? ncz_open(src_read, src, st->entry.offset, st->entry.size, err, errn) : NULL;
+    return s->z || !packed;
+}
+
 bool dlcpkg_copy(const DlcPackage *p, DlcReadFn read, void *user, DlcWriteFn write, void *wuser, uint64_t to,
                  uint8_t sha_out[32], DlcProgressFn progress, void *puser, char *err, size_t errn) {
     const DlcStream *st = p->stream;
@@ -214,11 +268,14 @@ bool dlcpkg_copy(const DlcPackage *p, DlcReadFn read, void *user, DlcWriteFn wri
     bool ok = c && buf;
     if (!ok) snprintf(err, errn, "Not enough memory.");
     if (c) { c->read = read; c->user = user; c->size = UINT64_MAX; c->err = err; c->errn = errn; }
+    Src src = {read, user};
+    Section sec = {0};
+    ok = ok && stream_open(st, &src, &sec, err, errn);
     const uint64_t total = p->image_size;
     for (uint64_t at = 0; ok && at < total;) {
         size_t n = total - at < chunk ? (size_t)(total - at) : chunk;
         size_t first = (size_t)(at / st->block);
-        if (!section_read(c, &st->entry, &st->section, &st->aes, st->data_off + at, buf, n)) {
+        if (!section_read(c, &st->entry, &sec, &st->aes, st->data_off + at, buf, n)) {
             snprintf(err, errn, "%s could not be read; the dump is cut short or damaged.", st->entry.name);
             ok = false;
         } else if (first * 32 > st->hash_size ||
@@ -239,6 +296,7 @@ bool dlcpkg_copy(const DlcPackage *p, DlcReadFn read, void *user, DlcWriteFn wri
         }
     }
     sha256_final(&sha, sha_out);
+    ncz_close(sec.z);
     free(buf);
     free(c);
     return ok;
@@ -260,7 +318,7 @@ static bool read_meta(Ctx *c, DlcPackage *out, char data_name[40]) {
         out->is_signed = nca_header_signed(header);
         uint8_t key[16];
         Section s;
-        if (!section_key(c, e, header, key) || !find_section(c, e, header, 1, &s)) return false;
+        if (!section_key(c, e, header, key) || !find_section(c, e, header, 1, e->size, &s)) return false;
         Aes128 aes;
         aes128_init(&aes, key);
         memset(key, 0, sizeof(key));
@@ -313,13 +371,14 @@ static bool read_meta(Ctx *c, DlcPackage *out, char data_name[40]) {
     return fail(c, "The dump has no content list (Meta NCA); it is incomplete.", NULL);
 }
 
-static bool read_image(Ctx *c, const char *data_name, DlcPackage *out) {
-    int i = find_entry(c, data_name);
-    if (i < 0) return fail(c, "The dump lacks %s, the add-on content's data; it is incomplete.", data_name);
-    const Pfs0Entry *e = &c->entries[i];
+static bool read_data(Ctx *c, const Pfs0Entry *e, Ncz *z, const char *data_name, DlcPackage *out) {
     uint8_t header[0xc00], key[16];
     Section s;
-    if (!nca_header(c, e, header) || !section_key(c, e, header, key) || !find_section(c, e, header, 0, &s)) return false;
+    if (!nca_header(c, e, header) || !section_key(c, e, header, key) ||
+        !find_section(c, e, header, 0, z ? ncz_nca_size(z) : e->size, &s))
+        return false;
+    s.z = z;
+    if (z) memcpy(s.key, key, 16);
     out->is_signed = out->is_signed && nca_header_signed(header);
     out->key_generation = key_generation(header) + 1;
     Aes128 aes;
@@ -416,6 +475,72 @@ static bool read_image(Ctx *c, const char *data_name, DlcPackage *out) {
     return true;
 }
 
+static bool read_image(Ctx *c, const char *data_name, DlcPackage *out) {
+    char packed[40];
+    snprintf(packed, sizeof(packed), "%.*sncz", (int)strlen(data_name) - 3, data_name);
+    int i = find_entry(c, data_name);
+    if (i < 0) i = find_entry(c, packed);
+    if (i < 0) return fail(c, "The dump lacks %s, the add-on content's data; it is incomplete.", data_name);
+    const Pfs0Entry *e = &c->entries[i];
+    Src src = {c->read, c->user};
+    Ncz *z = NULL;
+    if (ends_with(e->name, ".ncz") && !(z = ncz_open(src_read, &src, e->offset, e->size, c->err, c->errn)))
+        return false;
+    bool ok = read_data(c, e, z, data_name, out);
+    if (out->stream) out->stream->section.z = NULL;
+    ncz_close(z);
+    return ok;
+}
+
+static bool stream_range(Ctx *c, const DlcStream *st, const Section *s, uint64_t total, uint64_t at, uint64_t n,
+                         uint8_t *out) {
+    uint64_t first = at / st->block, from = first * st->block, end = at + n;
+    uint64_t upto = (end + st->block - 1) / st->block * st->block;
+    if (end < at || end > total || first * 32 > st->hash_size) return false;
+    if (upto > total) upto = total;
+    if (upto - from > DLCPKG_MAX_HASHES) return false;
+    size_t len = (size_t)(upto - from);
+    uint8_t *buf = malloc(len ? len : 1);
+    bool ok = buf && section_read(c, &st->entry, s, &st->aes, st->data_off + from, buf, len) &&
+              blocks_ok(st->hashes + first * 32, st->hash_size - first * 32, buf, len, st->block);
+    if (ok) memcpy(out, buf + (at - from), (size_t)n);
+    free(buf);
+    return ok;
+}
+
+bool dlcpkg_romfs_tables(const DlcPackage *p, DlcReadFn read, void *user, uint8_t **out, size_t *out_size) {
+    const DlcStream *st = p->stream;
+    *out = NULL;
+    *out_size = 0;
+    Ctx *c = st ? calloc(1, sizeof(Ctx)) : NULL;
+    if (!c) return false;
+    c->read = read;
+    c->user = user;
+    c->size = UINT64_MAX;
+    Src src = {read, user};
+    Section sec = {0};
+    char why[200];
+    uint8_t head[0x50] = {0}, *img = NULL;
+    bool ok = stream_open(st, &src, &sec, why, sizeof(why)) &&
+              stream_range(c, st, &sec, p->image_size, 0, sizeof(head), head) && rd64(head) == 0x50;
+    uint64_t doff = rd64(head + 0x18), dsize = rd64(head + 0x20), foff = rd64(head + 0x38), fsize = rd64(head + 0x40);
+    ok = ok && dsize <= DLCPKG_MAX_HASHES && fsize <= DLCPKG_MAX_HASHES - dsize;
+    size_t total = ok ? 0x50 + (size_t)dsize + (size_t)fsize : 0;
+    ok = ok && (img = malloc(total)) && stream_range(c, st, &sec, p->image_size, doff, dsize, img + 0x50) &&
+         stream_range(c, st, &sec, p->image_size, foff, fsize, img + 0x50 + dsize);
+    if (ok) {
+        memcpy(img, head, 0x50);
+        wr64(img + 0x18, 0x50);
+        wr64(img + 0x38, 0x50 + dsize);
+        *out = img;
+        *out_size = total;
+    } else
+        free(img);
+    ncz_close(sec.z);
+    free(c);
+    return ok;
+}
+
 bool dlcpkg_read(DlcReadFn read, void *user, uint64_t size, const char *keys_text, DlcPackage *out, char *err,
                  size_t errn) {
     memset(out, 0, sizeof(*out));
@@ -466,6 +591,7 @@ done:
 void dlcpkg_free(DlcPackage *p) {
     if (p->stream) {
         memset(&p->stream->aes, 0, sizeof(p->stream->aes));
+        memset(p->stream->section.key, 0, sizeof(p->stream->section.key));
         free(p->stream->hashes);
         free(p->stream);
         p->stream = NULL;

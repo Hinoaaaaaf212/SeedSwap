@@ -36,3 +36,4 @@ typedef int (*DlcWriteFn)(void *user, uint64_t off, const void *buf, size_t n);
 typedef bool (*DlcProgressFn)(void *user, uint64_t done, uint64_t total);
 bool dlcpkg_copy(const DlcPackage *p, DlcReadFn read, void *user, DlcWriteFn write, void *wuser, uint64_t to,
                  uint8_t sha_out[32], DlcProgressFn progress, void *puser, char *err, size_t errn);
+bool dlcpkg_romfs_tables(const DlcPackage *p, DlcReadFn read, void *user, uint8_t **out, size_t *out_size);

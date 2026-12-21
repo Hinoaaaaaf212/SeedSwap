@@ -381,15 +381,17 @@ static DlcVerdict judge_new(const DlcPackage *pkg, const char *label, const Buil
                             char *msg, size_t msgn) {
     DlcPack me = {label, pkg->image, pkg->image ? pkg->image_size : 0, pkg->is_signed ? 1 : 0};
     if (pkg->is_signed || pkg->from_nup) { msg[0] = 0; return DLC_OK; }
+    uint8_t *tables = NULL;
     if (pkg->stream) {
-        snprintf(msg, msgn, "%s isn't signed by Nintendo, and it is too big to check here. Use an original dump of it.",
-                 label);
-        return DLC_REFUSE;
+        VfsFile *f = vfs_open(VFS_SD, nsp_path, false);
+        if (f && dlcpkg_romfs_tables(pkg, vfs_cb, f, &tables, &me.size)) me.image = tables;
+        if (f) vfs_close(f);
     }
     DlcPack *others = malloc(((size_t)nbuilt + 8) * sizeof(DlcPack));
     DlcPackage read[8];
     int n = 0, nread = 0;
     if (!others) {
+        free(tables);
         snprintf(msg, msgn, "Not enough memory.");
         return DLC_REFUSE;
     }
@@ -411,6 +413,7 @@ static DlcVerdict judge_new(const DlcPackage *pkg, const char *label, const Buil
     DlcVerdict v = dlc_judge(&me, others, n, msg, msgn);
     for (int i = 0; i < nread; i++) dlcpkg_free(&read[i]);
     free(others);
+    free(tables);
     return v;
 }
 

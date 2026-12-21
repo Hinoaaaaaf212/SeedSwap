@@ -203,14 +203,26 @@ bool rsa3072_pss_sha256_verify_digest(const uint8_t modulus[384], const uint8_t 
     return pss_verify_digest(modulus, signature, mhash, 384);
 }
 
-bool nca_header_signed(const uint8_t *header) {
-    unsigned gen = header[0x221];
-    if (gen >= 2) return false;
-    if (rsa2048_pss_sha256_verify(NCA_HEADER_MODULI[gen], header, header + 0x200, 0x200)) return true;
+static bool header_body_signed(const uint8_t *header, const uint8_t *body, unsigned gen) {
+    if (rsa2048_pss_sha256_verify(NCA_HEADER_MODULI[gen], header, body, 0x200)) return true;
     uint8_t flipped[0x200];
-    memcpy(flipped, header + 0x200, sizeof(flipped));
+    memcpy(flipped, body, sizeof(flipped));
     flipped[4] ^= 1;
     return rsa2048_pss_sha256_verify(NCA_HEADER_MODULI[gen], header, flipped, sizeof(flipped));
+}
+
+bool nca_header_signed(const uint8_t *header) {
+    static const uint8_t zero[16];
+    unsigned gen = header[0x221];
+    if (gen >= 2) return false;
+    if (header_body_signed(header, header + 0x200, gen)) return true;
+    if (memcmp(header + 0x230, zero, 16)) return false;
+    uint8_t body[0x200];
+    memcpy(body, header + 0x200, sizeof(body));
+    memset(body + 0x100, 0, 0x40);
+    for (int i = 0; i < 8; i++) body[0x30 + i] = header[0x217 - i];
+    body[0x3f] = header[0x206] > header[0x220] ? header[0x206] : header[0x220];
+    return header_body_signed(header, body, gen);
 }
 
 static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
