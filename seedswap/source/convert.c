@@ -1052,7 +1052,7 @@ static bool convert_run_impl(Library *L, const ConvertPlan *plan, int program, b
     }
     uint32_t languages = have_ctl ? ctl.languages : 0;
     FixRecord lang_fix;
-    if (fixes_language(sdk_mods, nsdk_mods, languages, &lang_fix, &changed))
+    if (fixes_language(sdk_mods, nsdk_mods, c->program_id, languages, &lang_fix, &changed))
         app_log("convert %s: the game follows the console's language (%s)", id, lang_fix.note);
     else
         app_log("convert %s: language left to the host: %s", id, lang_fix.reason);

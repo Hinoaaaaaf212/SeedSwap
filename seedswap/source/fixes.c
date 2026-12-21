@@ -1807,10 +1807,13 @@ uint64_t fixes_language_answer(const char *console_code, uint32_t languages) {
         if (!strcmp(LANG_CONSOLE_CODES[i].code, console_code)) lang = LANG_CONSOLE_CODES[i].lang;
     int pick = fixes_language_pick(lang < 0 ? 0 : lang, languages);
     if (pick < 0) return 0;
-    return lang >= 0 && pick == lang ? lang_word(console_code) : lang_word(LANG_CODE[pick]);
+    return lang_word(LANG_CODE[pick]);
 }
 
-bool fixes_language(FixModule *mods, int count, uint32_t languages, FixRecord *r, unsigned *changed) {
+static bool hf_movable(uint32_t w);
+
+bool fixes_language(FixModule *mods, int count, uint64_t program_id, uint32_t languages, FixRecord *r,
+                    unsigned *changed) {
     memset(r, 0, sizeof(*r));
     snprintf(r->id, sizeof(r->id), FIX_LANGUAGE);
     snprintf(r->title, sizeof(r->title), "The game follows the console's language, not the host's");
@@ -1844,17 +1847,33 @@ bool fixes_language(FixModule *mods, int count, uint32_t languages, FixRecord *r
     }
     table[nt++] = 0;
     table[nt++] = def;
-    uint32_t cave = (sdk->size[0] + 15) & ~15u, code = 14, at = (uint32_t)hook;
+    uint32_t at = (uint32_t)hook, first = rd32(sdk->image + at);
+    if (!hf_movable(first)) return not_placed(r, "nn::oe::GetDesiredLanguage starts with an instruction the fix cannot move");
+    uint32_t w[HOST_CHECK_WORDS + 15];
+    int k = host_check_words(w, program_id), cb = k - 1;
+    uint32_t code = (uint32_t)k + 15u, cave = (sdk->size[0] + 15) & ~15u;
     uint64_t end = (uint64_t)cave + 4u * code + 8u * (uint64_t)nt;
     if (end > sdk->mem[1] || end > sdk->image_size) return not_placed(r, "the sdk has too few free bytes after its code");
-    int64_t reach = (int64_t)cave - (int64_t)hook, call = (int64_t)ask - (int64_t)(cave + 12);
-    if (reach >= (1ll << 27) || reach < -(1ll << 27) || call >= (1ll << 27) || call < -(1ll << 27))
+    uint32_t bl_at = cave + 4u * (uint32_t)(k + 3), adr_at = cave + 4u * (uint32_t)(k + 5), back_at = cave + 4u * (code - 1);
+    if (!branch64_ok(at, cave) || !branch64_ok(bl_at, ask) || !branch64_ok(back_at, at + 4u))
         return not_placed(r, "the added code is out of a branch's reach");
-    uint32_t w[14] = {
-        0xA9BE7BFDu, 0x910003FDu, 0x910043E0u, branch64(cave + 12, (uint32_t)ask, true), 0xF9400BE9u,
-        0x10000000u | (uint32_t)((4u * code - 20u) & 3) << 29 | (uint32_t)(((4u * code - 20u) >> 2) & 0x7FFFF) << 5 | 10u,
-        0xA8C1314Bu, 0xB400006Bu, 0xEB09017Fu, 0x54FFFFA1u, 0xAA0C03E0u, 0xA8C27BFDu, 0xD65F03C0u, rd32(sdk->image + at),
-    };
+    uint32_t rel = cave + 4u * code - adr_at;
+    w[k++] = 0xA9BE7BFDu;
+    w[k++] = 0x910003FDu;
+    w[k++] = 0x910043E0u;
+    w[k++] = branch64(bl_at, (uint32_t)ask, true);
+    w[k++] = 0xF9400BE9u;
+    w[k++] = 0x1000000Au | (rel & 3u) << 29 | ((rel >> 2) & 0x7FFFFu) << 5;
+    w[k++] = 0xA8C1314Bu;
+    w[k++] = 0xB400006Bu;
+    w[k++] = 0xEB09017Fu;
+    w[k++] = 0x54FFFFA1u;
+    w[k++] = 0xAA0C03E0u;
+    w[k++] = 0xA8C27BFDu;
+    w[k++] = 0xD65F03C0u;
+    w[cb] = 0xB4000009u | ((uint32_t)(k - cb) & 0x7FFFFu) << 5;
+    w[k++] = first;
+    w[k++] = branch64(back_at, at + 4u, false);
     memset(sdk->image + sdk->size[0], 0, cave - sdk->size[0]);
     for (uint32_t i = 0; i < code; i++) wr32(sdk->image + cave + 4 * i, w[i]);
     for (int i = 0; i < nt; i++) {
@@ -1871,8 +1890,8 @@ bool fixes_language(FixModule *mods, int count, uint32_t languages, FixRecord *r
     r->cave_size = (uint32_t)(end - cave);
     r->any_game = true;
     r->status = FIX_APPLIED;
-    snprintf(r->note, sizeof(r->note), "languages %#x, %d console languages answered apart, otherwise %s", languages,
-             nt / 2 - 1, def_text);
+    snprintf(r->note, sizeof(r->note), "languages %#x, %d console languages answered apart, otherwise %s; only in a host",
+             languages, nt / 2 - 1, def_text);
     *changed |= 1u << sdk_i;
     return true;
 }
