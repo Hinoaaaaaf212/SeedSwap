@@ -1164,6 +1164,22 @@ static bool blocks_ok(const uint8_t *table, uint64_t table_size, uint64_t first,
     return true;
 }
 
+static bool is_zero(const uint8_t *p, size_t n) {
+    for (size_t i = 0; i < n; i++)
+        if (p[i]) return false;
+    return true;
+}
+
+static bool level_ok(const uint8_t *table, uint64_t table_size, const uint8_t *data, uint64_t size, size_t block,
+                     bool spare) {
+    for (uint64_t at = 0, i = 0; at < size; at += block, i++) {
+        size_t n = size - at < block ? (size_t)(size - at) : block;
+        if (spare && (i + 1) * 32 <= table_size && is_zero(table + 32 * i, 32) && is_zero(data + at, n)) continue;
+        if (!blocks_ok(table, table_size, i, data + at, n, block)) return false;
+    }
+    return true;
+}
+
 typedef struct {
     ProgressFn cb;
     uint64_t done, total;
@@ -1550,9 +1566,9 @@ bool stage_romfs(Nca *base, Nca *patch, const char *path, ProgressFn cb, RomfsRe
     uint8_t digest[32];
     fsha256(hashes + r.off[0], (size_t)r.size[0], digest);
     bool chain = !memcmp(digest, master, 32) ||
-                 blocks_ok(master, master_size, 0, hashes + r.off[0], (size_t)r.size[0], (size_t)1 << r.log2[0]);
+                 level_ok(master, master_size, hashes + r.off[0], r.size[0], (size_t)1 << r.log2[0], r.packed);
     for (int l = 1; chain && l < d; l++)
-        chain = blocks_ok(hashes + r.off[l - 1], r.size[l - 1], 0, hashes + r.off[l], (size_t)r.size[l], (size_t)1 << r.log2[l]);
+        chain = level_ok(hashes + r.off[l - 1], r.size[l - 1], hashes + r.off[l], r.size[l], (size_t)1 << r.log2[l], r.packed);
     if (!chain) {
         fail(err, errn, patch ? "The update does not fit this base game: after combining the two, the game data's hash "
                                 "tree is wrong. The update was made for another base dump (another region or revision), "
