@@ -694,13 +694,13 @@ static void draw_dialog(void) {
             snprintf(move_sub, sizeof(move_sub), "Only the part on HOME moves; its game files stay in the library.");
         else
             snprintf(move_sub, sizeof(move_sub), "Its installed files are copied there, then removed from the other storage.");
-        const char *labels[7] = {"Remove from HOME", "Hide the update notice", "Change the icon", "Add DLC",
+        const char *labels[7] = {"Repair the HOME entry", "Hide the update notice", "Change the icon", "Add DLC",
                                  broken ? "Repair the install" : to_nand ? "Move to system memory" : "Move to the SD card",
-                                 "Delete the leftover files", "Repair the HOME entry"};
-        const char *subs[7] = {"Its save there is kept.", "HOME stops asking to update it.",
+                                 "Delete the leftover files", "Remove from HOME"};
+        const char *subs[7] = {"For when HOME says its data is corrupted.", "HOME stops asking to update it.",
                                "Download one or pick a picture.", dlc, move_sub,
                                "The dump files and library copy this install doesn't need.",
-                               "For when HOME says its data is corrupted."};
+                               "Its save there is kept."};
         for (int i = 0; i < 7; i++) {
             Rect row = {r.x + pad, y + 32 + 58 * i, w - pad * 2, 52};
             card_row(row, i == U.home_action_sel, false);
@@ -4019,7 +4019,7 @@ bool ui_input(uint64_t b) {
         if ((b & BTN_A) && U.home_action_sel == 2) home_icon_open();
         else if ((b & BTN_A) && U.home_action_sel == 3) home_dlc_offer();
         else if ((b & BTN_A) && U.home_action_sel == 5) home_clean_open();
-        else if ((b & BTN_A) && U.home_action_sel == 6) {
+        else if ((b & BTN_A) && U.home_action_sel == 0) {
             U.act = ACT_HOME_REPAIR;
             U.dlg = DLG_CONFIRM;
             U.dlg_color = C_ACCENT;
@@ -4051,7 +4051,7 @@ bool ui_input(uint64_t b) {
                              code_only ? "\n\nIts game files stay in its library copy on the SD card." : "");
             }
         } else if (b & BTN_A) {
-            bool rm = U.home_action_sel == 0;
+            bool rm = U.home_action_sel == 6;
             U.act = rm ? ACT_HOME_REMOVE : ACT_HOME_UPDATE_PROMPT;
             U.dlg = DLG_CONFIRM;
             U.dlg_color = rm ? C_WARN : C_ACCENT;
