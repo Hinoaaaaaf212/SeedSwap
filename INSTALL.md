@@ -66,8 +66,10 @@ the ban warning at the top first.
    .nup you can also type a name, used in every language, or download one, used where the dump has none. The
    game keeps the dump's languages; if the dump has no list, the download gets it from the store. Then press
    **X** for the SD card or **A** for system memory:
-   - **SD card**: with a microSD Express card the whole game goes on the card. With any other card the
-     game runs from its copy in the library on the card, and only a small part goes in system memory.
+   - **SD card**: with a microSD Express card the whole game goes on the card. With any other card, and
+     for a .nup on any card, the game runs from its copy in the library on the card, and only a small part
+     is installed. A very big game run that way loads slowly: use **A** for it, or **Move to system
+     memory** on the HOME page later.
    - **System memory**: the whole game goes there.
 3. The first time, SeedSwap puts its kaiHEN plugin on the SD card and asks you to restart. Restart,
    start kaiHEN, open SeedSwap and do step 2 again.
