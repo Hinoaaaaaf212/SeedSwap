@@ -940,7 +940,7 @@ static bool al_find(FixModule *mods, int count, AlPlan *p, NsoImage **sdk_out, F
     NsoImage *main = NULL, *sdk = NULL;
     for (int i = 0; i < count; i++) {
         if (!strcmp(mods[i].name, "main")) main = mods[i].nso;
-        if (!strcmp(mods[i].name, "sdk")) sdk = mods[i].nso;
+        if (stage_is_sdk(mods[i].name)) sdk = mods[i].nso;
     }
     if (!main || !sdk) return not_placed(r, "the game has no main or no sdk module");
     if (nso_is32(sdk)) return not_placed(r, "not done for 32-bit games yet");
@@ -1678,7 +1678,7 @@ int fixes_apply(uint64_t program_id, const uint64_t *other_saves, int nother, bo
             main = modules[i].nso;
             main_i = i;
         }
-        if (!strcmp(modules[i].name, "sdk")) {
+        if (stage_is_sdk(modules[i].name)) {
             sdk = modules[i].nso;
             sdk_i = i;
         }
@@ -1819,7 +1819,7 @@ bool fixes_language(FixModule *mods, int count, uint32_t languages, FixRecord *r
     bool elsewhere = false;
     for (int i = 0; i < count; i++) {
         if (!strcmp(mods[i].name, "main")) main = mods[i].nso;
-        if (!strcmp(mods[i].name, "sdk")) {
+        if (stage_is_sdk(mods[i].name)) {
             sdk = mods[i].nso;
             sdk_i = i;
         } else if (fixes_defined(mods[i].nso, LANG_DESIRED) > 0) elsewhere = true;
@@ -1973,7 +1973,7 @@ static uint32_t hf_entry(const NsoImage *sdk, uint64_t fn, uint32_t *ret) {
 
 static bool hf_imports_any(FixModule *mods, int count, const char *name, bool prefix) {
     for (int i = 0; i < count; i++) {
-        if (!strcmp(mods[i].name, "sdk")) continue;
+        if (stage_is_sdk(mods[i].name)) continue;
         Mod m;
         if (!mod_open(mods[i].nso, &m)) continue;
         size_t len = strlen(name);
@@ -2096,7 +2096,7 @@ int fixes_host_sdk_with(uint64_t program_id, FixModule *mods, int count, unsigne
     int sdk_i = -1;
     for (int i = 0; i < count; i++) {
         if (!strcmp(mods[i].name, "main")) main = mods[i].nso;
-        if (!strcmp(mods[i].name, "sdk")) {
+        if (stage_is_sdk(mods[i].name)) {
             sdk = mods[i].nso;
             sdk_i = i;
         }

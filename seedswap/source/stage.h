@@ -28,6 +28,7 @@ typedef struct {
 
 bool stage_exefs(Nca *program, uint64_t program_id, StageExefs *out, char *err, size_t errn);
 void stage_missing_code(const bool have[4], const char *what, char *err, size_t errn);
+bool stage_is_sdk(const char *name);
 void stage_exefs_free(StageExefs *x);
 StageFile *stage_file(StageExefs *x, const char *name);
 

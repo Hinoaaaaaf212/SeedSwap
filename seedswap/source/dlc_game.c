@@ -201,7 +201,7 @@ static int image_mounts_add_ons(const char *exefs, VfsFile *rf, const uint8_t ro
     verdict = 0;
     for (int i = 0; i < x->count && verdict == 0; i++) {
         const char *n = x->entries[i].name;
-        if (!strcmp(n, "sdk") || !strcmp(n, "rtld")) continue;
+        if (stage_is_sdk(n) || !strcmp(n, "rtld")) continue;
         uint8_t *data = NULL;
         size_t size = 0;
         int index;
@@ -246,7 +246,7 @@ static bool patch_image(const char *src, const char *part, const int *indices, i
     size_t want = x->size < HEADER_MAX ? (size_t)x->size : HEADER_MAX;
     if (x->size < 0x10 || !read_at(f, 0, x->header, want) ||
         (x->count = pfs0_parse(x->header, want, (uint64_t)x->size, x->entries, 64, &x->header_size)) < 0 ||
-        !load_entry(f, x, "main", &main_file, &main_size, &mi) || !load_entry(f, x, "sdk", &sdk_file, &sdk_size, &si)) {
+        !load_entry(f, x, "main", &main_file, &main_size, &mi) || (!load_entry(f, x, "sdk", &sdk_file, &sdk_size, &si) && !load_entry(f, x, "nnSdk", &sdk_file, &sdk_size, &si))) {
         snprintf(err, errn, "%s is not a game image SeedSwap can read (no main or sdk).", src);
         goto out;
     }

@@ -893,9 +893,9 @@ bool nup_exefs(Nup *n, const NupTitle *t, uint64_t program_id, StageExefs *out, 
         f->size = (size_t)size;
         have[1] |= !strcmp(name, "main");
         have[2] |= !strcmp(name, "rtld");
-        have[3] |= !strcmp(name, "sdk");
+        have[3] |= stage_is_sdk(name);
     }
-    if (ok && (!have[0] || !have[1] || !have[2] || !have[3])) {
+    if (ok && (!have[0] || !have[1])) {
         stage_missing_code(have, "The game's code folder in the .nup", why, sizeof(why));
         ok = false;
     }

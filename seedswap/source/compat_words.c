@@ -709,7 +709,7 @@ bool cw_apply(FixModule *mods, int count, const CompatWords *cw, FixRecord *r, u
     for (int i = 0; i < count; i++) {
         bool defined = fixes_defined(mods[i].nso, "nnosInitialize") > 0;
         if (!strcmp(mods[i].name, "main")) main = mods[i].nso;
-        if (!strcmp(mods[i].name, "sdk")) {
+        if (stage_is_sdk(mods[i].name)) {
             sdk = mods[i].nso;
             sdk_i = i;
         } else if (defined) elsewhere = true;

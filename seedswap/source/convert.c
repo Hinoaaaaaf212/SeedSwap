@@ -1015,7 +1015,7 @@ static bool convert_run_impl(Library *L, const ConvertPlan *plan, int program, b
     } else {
         auto_logo = !fixes_imports(main_nso, "_ZN2nn2oe17FinishStartupLogoEv");
         for (int i = 0; auto_logo && i < nmods; i++)
-            if (strcmp(mods[i].name, "sdk") != 0 && fixes_imports(mods[i].nso, "_ZN2nn2oe17FinishStartupLogoEv"))
+            if (!stage_is_sdk(mods[i].name) && fixes_imports(mods[i].nso, "_ZN2nn2oe17FinishStartupLogoEv"))
                 auto_logo = false;
     }
     CompatWords words;

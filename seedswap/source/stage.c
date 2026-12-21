@@ -75,10 +75,12 @@ static bool exefs_section(Nca *program, NcaSection *out, char *err, size_t errn)
 void stage_missing_code(const bool have[4], const char *what, char *err, size_t errn) {
     static const char *const NAMES[4] = {"main.npdm", "main", "rtld", "sdk"};
     char list[48] = "";
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < 2; i++)
         if (!have[i]) snprintf(list + strlen(list), sizeof(list) - strlen(list), "%s%s", list[0] ? ", " : "", NAMES[i]);
     snprintf(err, errn, "%s has no %s.", what, list);
 }
+
+bool stage_is_sdk(const char *name) { return !strcmp(name, "sdk") || !strcmp(name, "nnSdk"); }
 
 bool stage_exefs(Nca *program, uint64_t program_id, StageExefs *out, char *err, size_t errn) {
     memset(out, 0, sizeof(*out));
@@ -129,14 +131,14 @@ bool stage_exefs(Nca *program, uint64_t program_id, StageExefs *out, char *err, 
         f->size = (size_t)size;
         have[1] |= !strcmp(name, "main");
         have[2] |= !strcmp(name, "rtld");
-        have[3] |= !strcmp(name, "sdk");
+        have[3] |= stage_is_sdk(name);
     }
     free(t);
     if (!ok) {
         stage_exefs_free(out);
         return fail(err, errn, "A file in the game's code section is damaged or could not be read.");
     }
-    if (!have[0] || !have[1] || !have[2] || !have[3]) {
+    if (!have[0] || !have[1]) {
         stage_exefs_free(out);
         stage_missing_code(have, "The game's code section", err, errn);
         return false;
