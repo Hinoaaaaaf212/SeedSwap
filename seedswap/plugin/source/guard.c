@@ -149,6 +149,8 @@ static void slot(int i, int ncheck, int *cave, int *word) {
     *word = i < split ? i % 3 : i - split;
 }
 
+static uint32_t bne(uint64_t from, uint64_t to) { return imm19(0x54000001u, from, to); }
+
 static void assemble(Ag *ag, uint64_t vtable) {
     Ins ins[AG_MAX_CODE];
     const int n = check_code(ag, ins), ncheck = ag->ncaves - AG_SITES;
@@ -173,10 +175,64 @@ static void assemble(Ag *ag, uint64_t vtable) {
         const uint64_t c = ag->cave[i], s = ag->site[i];
         ag->code[i][0] = bl(c, target26(ag->original[i], s));
         ag->code[i][1] = bl(c + 4, caves[0]);
-        ag->code[i][2] = imm19(0x54000001u, c + 8, s + 4);
+        ag->code[i][2] = bne(c + 8, s + 4);
         ag->code[i][3] = b(c + 12, s + 8);
         ag->detour[i] = b(s, c);
     }
+}
+
+enum { SEEN_MAX = 32 };
+typedef struct {
+    uint64_t at, check;
+} Seen;
+
+static bool find_kept(Ag *ag, const AgOps *ops, uint64_t size, uint64_t vtable) {
+    static uint32_t page[PAGE / 4];
+    static Seen seen[AG_SITES][SEEN_MAX];
+    int nseen[AG_SITES] = {0};
+    const uint64_t end = ag->base + size - PAGE, mid = ag->site[0] & ~(uint64_t)(PAGE - 1);
+    const uint64_t from = mid > ag->base + WINDOW ? mid - WINDOW : ag->base;
+    for (uint64_t at = from; at < end && at <= mid + WINDOW; at += PAGE) {
+        if (ops->read(at, page, sizeof(page))) return false;
+        for (size_t i = 0; i + 4 <= PAGE / 4; i++) {
+            const uint64_t c = at + i * 4;
+            for (int k = 0; k < AG_SITES; k++) {
+                const uint64_t s = ag->site[k];
+                if (nseen[k] < SEEN_MAX && page[i] == bl(c, target26(ag->original[k], s)) &&
+                    (page[i + 1] & 0xfc000000u) == 0x94000000u && page[i + 2] == bne(c + 8, s + 4) &&
+                    page[i + 3] == b(c + 12, s + 8))
+                    seen[k][nseen[k]++] = (Seen){c, target26(page[i + 1], c + 4)};
+            }
+        }
+    }
+    for (int i = 0; i < nseen[0]; i++) {
+        const uint64_t check = seen[0][i].check;
+        ag->cave[0] = seen[0][i].at;
+        int have = 1;
+        for (int k = 1; k < AG_SITES; k++)
+            for (int j = 0; j < nseen[k]; j++)
+                if (seen[k][j].check == check) {
+                    ag->cave[k] = seen[k][j].at;
+                    have++;
+                    break;
+                }
+        if (have != AG_SITES) continue;
+        uint32_t now[AG_MAX_CAVES][4];
+        bool same = true;
+        uint64_t next = check;
+        for (int c = AG_SITES; c < ag->ncaves && same; c++) {
+            same = !(next & 3) && next >= ag->base && next + 16 <= end && !((next & (PAGE - 1)) > PAGE - 16) &&
+                   !ops->read(next, now[c], sizeof(now[c]));
+            ag->cave[c] = next;
+            if (same) next = target26(now[c][3], next + 12);
+        }
+        for (int c = 0; c < AG_SITES && same; c++) same = !ops->read(ag->cave[c], now[c], sizeof(now[c]));
+        if (!same) continue;
+        assemble(ag, vtable);
+        if (!memcmp(now, ag->code, (size_t)ag->ncaves * sizeof(now[0]))) return true;
+        memset(ag->code, 0, sizeof(ag->code));
+    }
+    return false;
 }
 
 static AgStatus locate(Ag *ag, const AgOps *ops, uint64_t base, uint64_t size) {
@@ -203,6 +259,10 @@ static AgStatus locate(Ag *ag, const AgOps *ops, uint64_t base, uint64_t size) {
     Ins ins[AG_MAX_CODE];
     ag->ncaves = AG_SITES + check_caves(check_code(ag, ins));
     memset(ag->code, 0, sizeof(ag->code));
+    if (find_kept(ag, ops, size, base + PLANS[p].vtable)) {
+        ag->caves_in = ag->reused = true;
+        return AG_OK;
+    }
     const AgStatus st = find_caves(ag, ops, size, ag->ncaves);
     if (st == AG_OK) assemble(ag, base + PLANS[p].vtable);
     return st;
@@ -229,7 +289,7 @@ AgStatus ag_on(Ag *ag, const AgOps *ops, uint64_t base, uint64_t size) {
         AgStatus st = locate(ag, ops, base, size);
         if (st != AG_OK) return st;
         int ids[AG_MAX_CAVES], done = 0;
-        for (; done < ag->ncaves && st == AG_OK; done++) {
+        for (; done < ag->ncaves && st == AG_OK && !ag->caves_in; done++) {
             uint32_t now[4];
             ids[done] = -1;
             if ((ag->result = ops->install(ag->cave[done], zero, ag->code[done], 16, true, &ids[done])))

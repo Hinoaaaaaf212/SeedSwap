@@ -338,6 +338,26 @@ static bool adopt(Sig *s, const SigOps *ops, int f, uint32_t word) {
     return true;
 }
 
+static bool find_kept(Sig *s, const SigOps *ops, uint8_t *buf, int f) {
+    const Program *p = &PROGRAMS[f];
+    uint8_t head[12];
+    for (int i = 0; i < 3; i++) put32(head + i * 4, p->op[i].word);
+    const uint64_t site = s->site[f] - s->base;
+    const uint64_t lo = site > REACH + 0x10000 ? (site - REACH) & ~(uint64_t)15 : 0x10000;
+    const uint64_t hi = site + REACH < s->size - 0x1000 ? site + REACH : s->size - 0x1000;
+    for (uint64_t off = lo; off < hi; off += CHUNK) {
+        const uint64_t end = off + CHUNK < hi ? off + CHUNK : hi;
+        if (ops->read(ops->ctx, s->base + off, buf, (size_t)(end - off))) return false;
+        for (uint64_t o = off; o + 16 <= end; o += 16)
+            if (!memcmp(buf + (o - off), head, sizeof(head)) &&
+                adopt(s, ops, f, imm26(p->entry, s->site[f], s->base + o))) {
+                s->reused |= 1u << f;
+                return true;
+            }
+    }
+    return false;
+}
+
 static bool like(const uint8_t *at, const Pattern *p) {
     return !memcmp(at, p->bytes, p->at) && !memcmp(at + p->at + 4, p->bytes + p->at + 4, p->len - p->at - 4);
 }
@@ -398,6 +418,7 @@ int sig_locate(Sig *s, const SigOps *ops, uint64_t base, uint64_t size) {
     }
     for (int f = 0; f < SIG_SITES; f++) {
         if (!PROGRAMS[f].op || !(s->found & (1u << f)) || (s->adopted & (1u << f))) continue;
+        if (find_kept(s, ops, buf, f)) continue;
         int rc = find_caves(s, ops, buf, f);
         if (rc == SIG_ERR_NO_CAVES) {
             s->found &= ~(1u << f);

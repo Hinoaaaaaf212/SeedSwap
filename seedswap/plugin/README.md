@@ -30,6 +30,10 @@ What it changes (found by bytes, `source/sig.c`):
 
 The last two signature patches and the applet guard run as small programs in unused gaps of FS's code.
 
+That code stays in FS when the plugin stops, because FS may still be running it. When kaiHEN starts again
+without a console restart, the plugin looks for it, checks every byte and uses it again. The gaps near these
+places are few, so new ones on every start would run out.
+
 When FS already has one of these patches byte for byte (from an earlier start of the plugin, say), the plugin
 counts it as on and doesn't write it again. It can't take those out, and it checks they're still there each
 time SeedSwap asks. Anything else in their place is left alone and the status file says so.

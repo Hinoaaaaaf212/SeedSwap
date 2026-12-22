@@ -33,7 +33,7 @@ typedef struct {
 } AgOps;
 
 typedef struct {
-    bool located, caves_in;
+    bool located, caves_in, reused;
     uint64_t base;
     uint64_t site[AG_SITES];
     uint32_t original[AG_SITES], detour[AG_SITES];

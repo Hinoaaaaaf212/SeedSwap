@@ -135,10 +135,11 @@ static void write_status(void) {
     const bool note = g_sig.note[0] && strcmp(g_sig.note, g_sig.why);
     snprintf(t, sizeof(t),
              "seedswap-sig %d\nfs process: %s\nstart: %s (0x%x)\nchoice: %s\nfound: 0x%x\non: 0x%x\n"
-             "already patched: 0x%x\ntext: 0x%lx +0x%lx\ncaves: %d\nro:dmnt: 0x%x\nresult: 0x%x\n%s%s%s%s"
+             "already patched: 0x%x\nkept code used again: 0x%x%s\ntext: 0x%lx +0x%lx\ncaves: %d\nro:dmnt: 0x%x\nresult: 0x%x\n%s%s%s%s"
              "applet guard: %s, %s, %d of 3 hooks (0x%x), %d system programs with mods left to LayeredFS\n",
              SIGCMD_VERSION, g_fs != INVALID_HANDLE ? "yes" : "not yet", g_start_step, g_start_result,
-             g_want ? "on" : "off", g_sig.found, g_sig.on, g_sig.adopted, (unsigned long)g_sig.base,
+             g_want ? "on" : "off", g_sig.found, g_sig.on, g_sig.adopted, g_sig.reused,
+             g_guard.reused ? ", applet guard" : "", (unsigned long)g_sig.base,
              (unsigned long)g_sig.size, g_sig.ncaves, g_ro_result, g_result, g_sig.why[0] ? g_sig.why : "",
              g_sig.why[0] ? "\n" : "", note ? g_sig.note : "", note ? "\n" : "",
              g_guard_want ? "on" : "off", g_guard_tried ? ag_name(g_guard_status) : "not tried", ag_installed(&g_guard),

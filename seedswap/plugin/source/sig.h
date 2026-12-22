@@ -42,6 +42,7 @@ typedef struct {
     uint32_t on;
     uint32_t staged;
     uint32_t adopted;
+    uint32_t reused;
     int site_id[SIG_SITES];
     int cave_id[SIG_MAX_CAVES];
     int result;
