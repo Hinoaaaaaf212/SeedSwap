@@ -388,12 +388,18 @@ Nup *nup_open(NupReadFn read, void *user, uint64_t size, char *err, size_t errn)
         x->record_offset = n->blob_off[i];
         x->record_size = n->blob_size[i];
         bool inner = false;
-        if (x->update && x->exefs == NUP_NONE && x->romfs == NUP_NONE && x->root < n->ndirs) {
+        if (x->update && x->root < n->ndirs) {
             uint32_t program = sub_dir(n, sub_dir(n, x->root, "program"), "1");
-            x->exefs = sub_dir(n, program, "exefs");
-            x->romfs = sub_dir(n, program, "romfs");
-            inner = x->exefs != NUP_NONE && x->romfs != NUP_NONE;
-            if (inner) x->title_id = 0x0400000000000000ull | (x->title_id & 0x00FFFFFFFFFFF000ull) | 1;
+            uint32_t emb_exefs = sub_dir(n, program, "exefs");
+            uint32_t emb_romfs = sub_dir(n, program, "romfs");
+            if (emb_exefs != NUP_NONE && emb_romfs != NUP_NONE &&
+                (x->exefs == NUP_NONE || x->exefs == emb_exefs)) {
+                x->exefs = emb_exefs;
+                x->romfs = emb_romfs;
+                inner = true;
+                if ((x->title_id >> 56) != 0x04)
+                    x->title_id = 0x0400000000000000ull | (x->title_id & 0x00FFFFFFFFFFF000ull) | 1;
+            }
         }
         bool no_code = !x->update && x->exefs == NUP_NONE;
         bool no_data = kind == 0 && !(x->title_id & 0x800) && x->romfs == NUP_NONE;
