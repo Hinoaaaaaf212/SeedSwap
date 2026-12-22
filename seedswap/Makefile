@@ -3,7 +3,7 @@ $(error "Please set DEVKITPRO in your environment")
 endif
 
 TARGET := seedswap
-VERSION := 1.12.0
+VERSION := 1.13.0
 ADD_TO_HOME := 1
 EDITION_HOSTS := 0
 BUILD := build
