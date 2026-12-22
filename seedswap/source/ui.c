@@ -12,6 +12,7 @@
 #include "mtp_install.h"
 #include "nsp.h"
 #include "nup.h"
+#include "nup_home.h"
 #include "nupkg.h"
 #include "titleinfo.h"
 #include "users.h"
@@ -956,15 +957,21 @@ static bool home_plan(HomeWhere w, HomeTarget *t) {
         t->files = nup ? HOME_FILES_LIBRARY : HOME_FILES_DUMP;
         return false;
     }
-    if (nup) {
-        t->where = U.home_where_ok[HOME_SD] ? HOME_SD : HOME_NAND;
-        t->stub_package = true;
-        return true;
+    if (U.home_where_ok[HOME_SD]) {
+        if (nup) t->files = HOME_FILES_LIBRARY;
+        return false;
     }
-    if (U.home_where_ok[HOME_SD]) return false;
     t->where = HOME_NAND;
-    t->files = HOME_FILES_STUB;
+    if (nup) t->stub_package = true;
+    else t->files = HOME_FILES_STUB;
     return true;
+}
+
+static bool home_nup_direct(void) {
+    if (!U.home_nup[0]) return false;
+    uint64_t app = U.home.app_id;
+    int gi = game_by_title(app);
+    return (gi < 0 || !game_has_files(&U.lib.games[gi])) && hosts_find(&U.lib.hs, app) < 0;
 }
 
 static const char *home_update_path(void) { return U.home_nup[0] || !U.home_update[0] ? NULL : U.home_update; }
@@ -1132,6 +1139,33 @@ static void home_add_ownhost(const HomeTarget *t) {
     else message(C_WARN, "On HOME, not ready", "%s is on HOME, but its files couldn't be switched in: %s\n\nChoose it in "
                  "Hosts (-) and switch the game in.", name, err);
 out:
+    plat_keep_awake(false);
+    home_stub_drop();
+    U.home_nup[0] = 0;
+}
+
+static void home_add_nup_installed(const HomeTarget *t0) {
+    HomeTarget t = *t0;
+    char err[400] = "", title[200], name[128] = "";
+    snprintf(name, sizeof(name), "%s", U.home.name);
+    snprintf(title, sizeof(title), "Adding %s to HOME", name);
+    begin_progress(title);
+    plat_keep_awake(true);
+    g_step_from = 0;
+    g_step_to = 1;
+    HomeInstall res;
+    NupHomeStyle style = {.name = U.hs_name, .name_typed = U.hs_name_typed, .publisher = U.hs_publisher,
+                          .icon = U.hs_icon, .icon_size = U.hs_icon_n, .lookup_id = U.hs_id,
+                          .store_languages = U.hs_store_languages};
+    bool ok = nup_home_install_file(&U.lib, U.home_nup, t.where, U.keys_path, &style, step_progress, &res, err,
+                                    sizeof(err));
+    char hidden[400] = "";
+    if (ok) hide_notice(&res, hidden, sizeof(hidden));
+    reload();
+    if (!ok) message(C_BAD, "Not added", "%s", err);
+    else message(C_ACCENT, "Added to HOME",
+                 "%s is on the HOME menu, all of it %s. %s\n\nIt has its own save there, "
+                 "separate from SeedSwap's.%s", res.name, home_where_name(res.where), home_start_note(), hidden);
     plat_keep_awake(false);
     home_stub_drop();
     U.home_nup[0] = 0;
@@ -1412,6 +1446,8 @@ static void run_action(void) {
             U.home_nup[0] = 0;
         } else if (home_plan(U.home_where, &t)) {
             home_add_ownhost(&t);
+        } else if (home_nup_direct()) {
+            home_add_nup_installed(&t);
         } else {
             home_add_full(&t);
         }
@@ -2757,7 +2793,8 @@ static void home_where_line(HomeWhere w, bool convert, char *out, size_t n) {
                  t.where == HOME_NAND ? ", with a small part in system memory" : "", fr);
     else
         snprintf(out, n, "%s: the whole game, %s%s.%s", name, size,
-                 t.files == HOME_FILES_LIBRARY && convert ? ", after it goes into the library" : "", fr);
+                 t.files == HOME_FILES_LIBRARY && convert && !home_nup_direct() ? ", after it goes into the library" : "",
+                 fr);
 }
 
 static void home_add_text(void) {
@@ -2770,9 +2807,12 @@ static void home_add_text(void) {
     if (in->signer[0]) snprintf(signer, sizeof(signer), " It starts with the signature of host %s.", in->signer);
     home_where_line(HOME_SD, convert, sd, sizeof(sd));
     home_where_line(HOME_NAND, convert, nand, sizeof(nand));
+    const char *wait = !convert ? ""
+                       : home_nup_direct() && U.home_where_ok[HOME_SD] ? " Converting a big .nup takes a while."
+                       : " Going into the library takes a while for a big game.";
     snprintf(U.dlg_body, sizeof(U.dlg_body), "Puts it on HOME with its own icon (%s). It starts only while kaiHEN is "
              "running, and keeps its own save.%s%s%s\n\n%s\n%s\nHide its update notice (Y): %s. Turn it on when this "
-             "isn't the newest update.", ver, signer, convert ? " Going into the library takes a while for a big game." : "",
+             "isn't the newest update.", ver, signer, wait,
              U.home_ours ? "\n\nSeedSwap added it before. Adding it again replaces that." : "", sd, nand,
              U.home_remove_prompt ? "on" : "off");
 }
@@ -2803,12 +2843,12 @@ static void home_choice_check(HomeWhere w, const NspInfo *dump) {
             vfs_stat(VFS_SD, romfs, NULL, &files);
         in->bytes += files;
         in->files_sd = false;
-        int64_t room = U.home_where_free[HOME_NAND] + home_where_reused(in->app_id, HOME_NAND);
-        if (U.home_where_free[HOME_NAND] >= 0 && room < in->bytes + HOME_SPARE) {
+        int64_t room = U.home_where_free[w] + home_where_reused(in->app_id, w);
+        if (U.home_where_free[w] >= 0 && room < in->bytes + HOME_SPARE) {
             char a[32], b[32];
             fmt_bytes(in->bytes, a, sizeof(a));
-            fmt_bytes(U.home_where_free[HOME_NAND], b, sizeof(b));
-            snprintf(why, wn, "The game needs %s in system memory; %s is free.", a, b);
+            fmt_bytes(U.home_where_free[w], b, sizeof(b));
+            snprintf(why, wn, "The game needs %s %s; %s is free.", a, home_where_name(w), b);
             ok = false;
         }
     }
