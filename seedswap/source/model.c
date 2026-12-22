@@ -1804,3 +1804,40 @@ bool lib_host_remove(Library *L, uint64_t id, char *err, size_t errn) {
     write_state(L, id);
     return true;
 }
+
+const char *lib_host_forget_blocker(const Library *L, int host) {
+    const Host *h = &L->hs.list[host];
+    if (L->journal_pending) return "The last switch didn't finish. Check the Log tab first.";
+    if (home_is_ours(h->id)) return "SeedSwap put this game on HOME. Remove it on the HOME page instead.";
+    if (h->overlay_present) return "A game is in this host. Switch the host back to itself first.";
+    if (!L->hs.ini) return "SeedSwap always keeps one host. Add another one first.";
+    return NULL;
+}
+
+bool lib_host_forget(Library *L, int host, char *err, size_t errn) {
+    uint64_t id = L->hs.list[host].id, run = L->hs.list[host].run;
+    const char *why = lib_host_forget_blocker(L, host);
+    if (why) {
+        snprintf(err, errn, "%s", why);
+        return false;
+    }
+    if (!lib_host_remove(L, id, err, errn)) return false;
+    if (L->hs.ini && hosts_find(&L->hs, id) >= 0) {
+        snprintf(err, errn, "Another list on the SD card still names this host.");
+        return false;
+    }
+    uint64_t ids[2] = {id, run};
+    for (int i = 0; i < (run != id ? 2 : 1); i++) {
+        char dir[SS_PATH_MAX + 20];
+        bool d = false;
+        snprintf(dir, sizeof(dir), "%s/%016llx", HOSTS_DIR, (unsigned long long)ids[i]);
+        if (vfs_stat(VFS_SD, dir, &d, NULL) != 0) continue;
+        if (vfs_rmtree(VFS_SD, dir) != 0) {
+            snprintf(err, errn, "It's no longer a host, but SD:%s couldn't be deleted: %s", dir, vfs_last_error());
+            app_log("ERROR host %016llx: %s", (unsigned long long)id, err);
+            return false;
+        }
+        app_log("host %016llx: SD:%s deleted", (unsigned long long)id, dir);
+    }
+    return true;
+}

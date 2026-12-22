@@ -137,6 +137,7 @@ static CodeInfo *info_add(Job *j) {
 
 static bool exefs_npdm(Nca *n, uint8_t **out, size_t *size, uint64_t *room);
 static bool find_donor(const uint8_t *game, size_t gn, uint64_t room, bool s1, Donor *d, char *why, size_t whyn);
+static void hosts_cant_sign(uint64_t gid, bool s1, char *out, size_t outn);
 static bool job_target(Job *j, const HomeTarget *t, char *err, size_t errn);
 
 static bool patches_ready(char *err, size_t errn) {
@@ -412,6 +413,7 @@ static bool job_open(const char *base_path, const char *update_path, const char 
                 if (!j->donor.npdm) {
                     if (!s2) app_log("HOME: %016llx: the dump's signature does not hold", (unsigned long long)it->program_id);
                     bool found = find_donor(npdm, nn, room, !s2, &j->donor, why, sizeof(why));
+                    if (found) hosts_cant_sign(npdm_program(npdm, nn), !s2, in->cant_sign, sizeof(in->cant_sign));
                     if (!found) {
                         free(npdm);
                         snprintf(err, errn, "%s", why);
@@ -1680,6 +1682,37 @@ static bool host_is_home_install(uint64_t id, const char *hex_dir) {
     bool ours = ini && ini_get(ini, "npdm_from", from, sizeof(from)) && !strcmp(from, "HOME install");
     free(ini);
     return ours;
+}
+
+static void hosts_cant_sign(uint64_t gid, bool s1, char *out, size_t outn) {
+    VfsEntry *ents = NULL;
+    int count = 0, more = 0;
+    out[0] = 0;
+    if (vfs_list(VFS_SD, HOSTS_DIR, &ents, &count) != 0) count = 0;
+    for (int i = 0; i < count; i++) {
+        uint64_t id;
+        if (!ents[i].is_dir || !hex_id(ents[i].name, &id) || (id >> 56) != (s1 ? 0x01 : 0x04)) continue;
+        if (edition_app(id) || host_is_home_install(id, ents[i].name)) continue;
+        char p[160], name[64] = "";
+        uint8_t *npdm = NULL;
+        size_t n = 0;
+        snprintf(p, sizeof(p), "%s/%s/main.npdm", HOSTS_DIR, ents[i].name);
+        bool left_out = read_blob(VFS_SD, p, 0x10000, (void **)&npdm, &n) && !npdm_acid_covers(npdm, n, gid);
+        free(npdm);
+        if (!left_out) continue;
+        snprintf(p, sizeof(p), "%s/%s/host.ini", HOSTS_DIR, ents[i].name);
+        char *ini = read_text(VFS_SD, p, 4096);
+        if (ini) ini_get(ini, "name", name, sizeof(name));
+        free(ini);
+        if (!name[0]) snprintf(name, sizeof(name), "%s", ents[i].name);
+        if (out[0]) {
+            more++;
+            continue;
+        }
+        snprintf(out, outn, "%s", name);
+    }
+    free(ents);
+    if (more) snprintf(out + strlen(out), outn - strlen(out), " and %d more", more);
 }
 
 static bool pick_donor(const uint8_t *game, size_t gn, uint64_t room, bool s1, bool editions, Donor *d, char *why,

@@ -48,7 +48,7 @@ typedef enum { DLG_NONE, DLG_CONFIRM, DLG_MESSAGE, DLG_PROGRESS, DLG_CHOOSE, DLG
                DLG_ICONS, DLG_HOME_PICK, DLG_HOME_ACTION, DLG_LINK } DlgKind;
 typedef enum {
     ACT_NONE, ACT_SWITCH, ACT_BACKUP, ACT_RESTORE, ACT_COMPAT, ACT_COMPAT_REVERT, ACT_DLC_ADD, ACT_DLC_REMOVE, ACT_CONVERT,
-    ACT_DELETE_DUMPS, ACT_SET_USER, ACT_ADD_HOST, ACT_MOVE, ACT_HOME_ADD, ACT_HOME_REMOVE, ACT_HOME_MOVE,
+    ACT_DELETE_DUMPS, ACT_SET_USER, ACT_ADD_HOST, ACT_REMOVE_HOST, ACT_MOVE, ACT_HOME_ADD, ACT_HOME_REMOVE, ACT_HOME_MOVE,
     ACT_HOME_CLEAN, ACT_HOME_DLC, ACT_HOME_UPDATE_PROMPT, ACT_HOME_RESTORE_LIST, ACT_HOME_REPAIR, ACT_MODS_APPLY,
     ACT_DELETE_GAME, ACT_ADOPT, ACT_LINK, ACT_MTP_STOP
 } Action;
@@ -745,6 +745,10 @@ static void draw_dialog(void) {
         }
         bx -= hint_w("B", "Close");
         hint(bx, by, "B", "Close");
+        if (U.host_row_count && !U.host_rows[U.host_sel].app) {
+            bx -= 28 + hint_w("X", "Remove");
+            hint(bx, by, "X", "Remove");
+        }
         bx -= 28 + hint_w("A", "Choose");
         hint(bx, by, "A", "Choose");
         return;
@@ -806,6 +810,7 @@ static void draw_dialog(void) {
                        : U.act == ACT_MTP_STOP ? "Stop"
                        : U.act == ACT_DELETE_DUMPS || U.act == ACT_DELETE_GAME || U.act == ACT_HOME_CLEAN ? "Delete"
                        : U.act == ACT_SET_USER ? "Choose"
+                       : U.act == ACT_REMOVE_HOST ? "Remove"
                        : U.act == ACT_ADD_HOST ? "Set up" : U.act == ACT_MOVE ? "Move"
                        : U.act == ACT_MODS_APPLY ? (mods_on(&U.mod_sets[U.act_arg])
                                                         ? (row_kaihen(U.act_arg) ? "Copy" : "Build in") : "Take off")
@@ -1725,6 +1730,15 @@ static void run_action(void) {
         }
         break;
     }
+    case ACT_REMOVE_HOST: {
+        char name[64];
+        snprintf(name, sizeof(name), "%s", L->hs.list[U.act_arg].name);
+        bool ok = lib_host_forget(L, U.act_arg, err, sizeof(err));
+        reload();
+        if (ok) message(C_ACCENT, "Host removed", "%s is no longer a host.", name);
+        else message(C_BAD, "Not removed", "%s", err);
+        break;
+    }
     case ACT_MOVE: {
         char name[128], host[64];
         snprintf(name, sizeof(name), "%s", L->games[U.act_arg].name);
@@ -2151,6 +2165,21 @@ static void add_host_confirm(int app) {
     snprintf(U.dlg_body, sizeof(U.dlg_body), "It still plays as itself until you put a game in it. No restart is "
              "needed.%s", a->edition ? " It has a Switch 2 Edition: hold R while you start it and open SeedSwap from "
              "there once, so SeedSwap knows which games it runs." : "");
+}
+
+static void remove_host_confirm(void) {
+    if (!U.host_row_count || U.host_rows[U.host_sel].app) return;
+    int i = U.host_rows[U.host_sel].i;
+    const char *why = lib_host_forget_blocker(&U.lib, i);
+    if (why) { message(C_WARN, "Can't remove it", "%s", why); return; }
+    U.act = ACT_REMOVE_HOST;
+    U.act_arg = i;
+    U.dlg = DLG_CONFIRM;
+    U.dlg_color = C_WARN;
+    snprintf(U.dlg_title, sizeof(U.dlg_title), "Remove this host?");
+    snprintf(U.dlg_body, sizeof(U.dlg_body), "%s\n\nSeedSwap forgets it and its signature, so it no longer signs games "
+             "you add to HOME. The game itself, its save and your library stay.\n\nTo add it again later, the game has to "
+             "be installed. If it's on a game card, the card has to be in.", U.lib.hs.list[i].name);
 }
 
 static void hosts_choose(void) {
@@ -2764,15 +2793,17 @@ static void home_add_text(void) {
     const HomeInstall *in = &U.home;
     int gi = game_by_title(in->app_id);
     bool convert = gi < 0 || !game_has_files(&U.lib.games[gi]);
-    char ver[48], signer[96] = "", sd[600], nand[600];
+    char ver[48], signer[300] = "", sd[600], nand[600];
     if (in->display_version[0]) snprintf(ver, sizeof(ver), "v%s", in->display_version);
     else snprintf(ver, sizeof(ver), "version %u", in->version);
-    if (in->signer[0]) snprintf(signer, sizeof(signer), " It starts with the signature of host %s.", in->signer);
+    if (in->signer[0])
+        snprintf(signer, sizeof(signer), "\n\nSigned by host: %s%s%s", in->signer,
+                 in->cant_sign[0] ? "\nCan't sign it: " : "", in->cant_sign);
     home_where_line(HOME_SD, convert, sd, sizeof(sd));
     home_where_line(HOME_NAND, convert, nand, sizeof(nand));
     snprintf(U.dlg_body, sizeof(U.dlg_body), "Puts it on HOME with its own icon (%s). It starts only while kaiHEN is "
              "running, and keeps its own save.%s%s%s\n\n%s\n%s\nHide its update notice (Y): %s. Turn it on when this "
-             "isn't the newest update.", ver, signer, convert ? " Going into the library takes a while for a big game." : "",
+             "isn't the newest update.", ver, convert ? " Going into the library takes a while for a big game." : "", signer,
              U.home_ours ? "\n\nSeedSwap added it before. Adding it again replaces that." : "", sd, nand,
              U.home_remove_prompt ? "on" : "off");
 }
@@ -3991,6 +4022,7 @@ bool ui_input(uint64_t b) {
         if (U.host_sel < U.host_top) U.host_top = U.host_sel;
         if (U.host_sel >= U.host_top + HOST_ROWS) U.host_top = U.host_sel - HOST_ROWS + 1;
         if (b & BTN_A) hosts_choose();
+        else if (b & BTN_X) remove_host_confirm();
         else if (b & BTN_B) U.dlg = DLG_NONE;
         return true;
     }
@@ -4096,7 +4128,7 @@ bool ui_input(uint64_t b) {
             U.home_remove_prompt = !U.home_remove_prompt;
             home_add_text();
         } else if (b & BTN_B) {
-            bool back = U.act == ACT_SET_USER, back_hosts = U.act == ACT_ADD_HOST;
+            bool back = U.act == ACT_SET_USER, back_hosts = U.act == ACT_ADD_HOST || U.act == ACT_REMOVE_HOST;
             int sel = U.host_sel, top = U.host_top;
             U.dlg = DLG_NONE;
             if (U.act == ACT_HOME_ADD) {

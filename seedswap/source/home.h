@@ -19,6 +19,7 @@ typedef struct {
     int code_infos;
     bool complete;
     char signer[64];
+    char cant_sign[96];
     int icon;
     HomeWhere where;
     bool files_sd;
