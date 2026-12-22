@@ -646,6 +646,16 @@ uint64_t plat_own_program(void) {
     return p ? strtoull(p, NULL, 16) : 0;
 }
 
+int apps_ids(uint64_t **out) {
+    AppEntry *apps = NULL;
+    int n = apps_list(&apps), cap = 0;
+    *out = NULL;
+    for (int i = 0; i < n; i++)
+        if (grow(out, &cap, i + 1, sizeof(**out))) (*out)[i] = apps[i].id;
+    free(apps);
+    return n;
+}
+
 int apps_list(AppEntry **list) {
     const char *a = getenv("SEEDSWAP_APPS");
     *list = NULL;

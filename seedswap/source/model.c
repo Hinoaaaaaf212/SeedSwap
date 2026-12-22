@@ -1804,3 +1804,95 @@ bool lib_host_remove(Library *L, uint64_t id, char *err, size_t errn) {
     write_state(L, id);
     return true;
 }
+
+const char *lib_host_forget_blocker(const Library *L, int host) {
+    const Host *h = &L->hs.list[host];
+    if (L->journal_pending) return "The last switch didn't finish. Check the Log tab first.";
+    if (home_is_ours(h->id)) return "SeedSwap put this game on HOME. Remove it on the HOME page instead.";
+    if (h->overlay_present) return "A game is in this host. Switch the host back to itself first.";
+    if (!L->hs.ini) return "SeedSwap always keeps one host. Add another one first.";
+    return NULL;
+}
+
+bool lib_host_forget(Library *L, int host, char *err, size_t errn) {
+    uint64_t id = L->hs.list[host].id, run = L->hs.list[host].run;
+    const char *why = lib_host_forget_blocker(L, host);
+    if (why) {
+        snprintf(err, errn, "%s", why);
+        return false;
+    }
+    if (!lib_host_remove(L, id, err, errn)) return false;
+    if (L->hs.ini && hosts_find(&L->hs, id) >= 0) {
+        snprintf(err, errn, "Another list on the SD card still names this host.");
+        return false;
+    }
+    uint64_t ids[2] = {id, run};
+    for (int i = 0; i < (run != id ? 2 : 1); i++) {
+        char dir[SS_PATH_MAX + 20];
+        bool d = false;
+        snprintf(dir, sizeof(dir), "%s/%016llx", HOSTS_DIR, (unsigned long long)ids[i]);
+        if (vfs_stat(VFS_SD, dir, &d, NULL) != 0) continue;
+        if (vfs_rmtree(VFS_SD, dir) != 0) {
+            snprintf(err, errn, "It's no longer a host, but SD:%s couldn't be deleted: %s", dir, vfs_last_error());
+            app_log("ERROR host %016llx: %s", (unsigned long long)id, err);
+            return false;
+        }
+        app_log("host %016llx: SD:%s deleted", (unsigned long long)id, dir);
+    }
+    return true;
+}
+
+static uint64_t *g_here;
+static int g_here_count = -1;
+
+void lib_console_refresh(void) {
+    free(g_here);
+    g_here_count = apps_ids(&g_here);
+}
+
+bool lib_host_gone(uint64_t id) {
+    if (g_here_count <= 0) return false;
+    for (int i = 0; i < g_here_count; i++)
+        if (((g_here[i] ^ id) & 0x00fffffffffff000ull) == 0) return false;
+    return true;
+}
+
+static bool host_holds_game(const Library *L, int host) {
+    if (L->hs.list[host].overlay_present) return true;
+    for (int i = 0; i < L->count; i++)
+        if (!L->games[i].builtin && L->games[i].host == host) return true;
+    return false;
+}
+
+int lib_hosts_drop_gone(Library *L, char *names, size_t n, bool *signature) {
+    int dropped = 0;
+    uint64_t *ids = calloc((size_t)L->hs.count + 1, sizeof(*ids));
+    names[0] = 0;
+    *signature = false;
+    lib_console_refresh();
+    if (ids && L->hs.ini && !L->journal_pending)
+        for (int i = 0; i < L->hs.count; i++)
+            if (lib_host_gone(L->hs.list[i].id)) ids[i] = L->hs.list[i].id;
+    for (int k = 0, count = L->hs.count; ids && k < count; k++) {
+        int i = ids[k] ? hosts_find(&L->hs, ids[k]) : -1;
+        if (i < 0 || home_is_ours(ids[k])) continue;
+        Host h = L->hs.list[i];
+        char err[300];
+        if (host_holds_game(L, i)) {
+            app_log("host %s: %s is not on the console; it stays because a game is in it", h.hex, h.name);
+            continue;
+        }
+        if (!lib_host_remove(L, h.id, err, sizeof(err))) {
+            app_log("ERROR host %s: %s", h.hex, err);
+            continue;
+        }
+        if (L->hs.ini && hosts_find(&L->hs, h.id) >= 0) continue;
+        app_log("host %s: %s is not on the console any more", h.hex, h.name);
+        size_t at = strlen(names);
+        snprintf(names + at, n - at, "%s%s", at ? ", " : "", h.name);
+        *signature |= h.npdm;
+        dropped++;
+    }
+    free(ids);
+    return dropped;
+}

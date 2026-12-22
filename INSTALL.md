@@ -46,7 +46,9 @@ Start kaiHEN every time you turn the console on.
    - To add all of a game's DLC at once, pick one of its DLC, press **A**, then **X**. Afterwards
      SeedSwap offers to delete the DLC dumps. Keep them if you'll update the game here later.
 4. In **Library**, press **-** and pick a host: Seedsow, or any installed game (pick it under the
-   hosts to add it). If the play user has no save in that game yet, start it from HOME once first.
+   hosts to add it). If the play user has no save in that game yet, start it from HOME once first. To
+   remove a host you no longer use, pick it there and press **X**. SeedSwap removes a host by itself
+   when its game is no longer on the console and no game is in it.
 5. Pick a game and press **A**. Then start the host from HOME, on the play user.
 
 Each game keeps its own save. A game in a host uses that host's save, so start the host only on the

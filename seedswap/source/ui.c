@@ -51,7 +51,7 @@ typedef enum { DLG_NONE, DLG_CONFIRM, DLG_MESSAGE, DLG_PROGRESS, DLG_CHOOSE, DLG
 typedef struct { int game; uint64_t home; } DlcPlace;
 typedef enum {
     ACT_NONE, ACT_SWITCH, ACT_BACKUP, ACT_RESTORE, ACT_COMPAT, ACT_COMPAT_REVERT, ACT_DLC_ADD, ACT_DLC_REMOVE, ACT_CONVERT,
-    ACT_DELETE_DUMPS, ACT_SET_USER, ACT_ADD_HOST, ACT_MOVE, ACT_HOME_ADD, ACT_HOME_REMOVE, ACT_HOME_MOVE,
+    ACT_DELETE_DUMPS, ACT_SET_USER, ACT_ADD_HOST, ACT_REMOVE_HOST, ACT_MOVE, ACT_HOME_ADD, ACT_HOME_REMOVE, ACT_HOME_MOVE,
     ACT_HOME_CLEAN, ACT_HOME_DLC, ACT_HOME_UPDATE_PROMPT, ACT_HOME_RESTORE_LIST, ACT_HOME_REPAIR, ACT_MODS_APPLY,
     ACT_DELETE_GAME, ACT_ADOPT, ACT_LINK, ACT_MTP_STOP
 } Action;
@@ -98,6 +98,7 @@ static struct {
     UpdateInfo update;
     int update_scroll;
     char updated[32];
+    bool start_pick;
     char keys_path[48];
     const char *title_keys;
     bool auto_compat;
@@ -473,14 +474,35 @@ static void open_hosts(void);
 Library *ui_library(void) { return &U.lib; }
 const char *ui_keys_path(void) { return U.keys_path; }
 
-void ui_init(void) {
-    memset(&U, 0, sizeof(U));
-    reload();
-    U.auto_compat = true;
+static void message(Color c, const char *title, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
+
+static void start_pick(void) {
+    U.start_pick = false;
     if (!U.lib.play_user_set) {
         U.tab = TAB_SAVES;
         open_users();
     } else if (!U.lib.host_chosen) open_hosts();
+}
+
+void ui_init(void) {
+    memset(&U, 0, sizeof(U));
+    reload();
+    U.auto_compat = true;
+    char names[400];
+    bool signature;
+    int dropped = lib_hosts_drop_gone(&U.lib, names, sizeof(names), &signature);
+    if (!dropped) {
+        start_pick();
+        return;
+    }
+    reload();
+    U.start_pick = true;
+    if (dropped == 1)
+        message(C_ACCENT, "Host removed", "%s is no longer on the console, so it's off the host list.%s", names,
+                signature ? " Add to HOME can still use its signature." : "");
+    else
+        message(C_ACCENT, "Hosts removed", "These are no longer on the console, so they're off the host list: %s.%s", names,
+                signature ? "\n\nAdd to HOME can still use their signatures." : "");
 }
 
 void ui_exit(void) {
@@ -494,7 +516,6 @@ void ui_exit(void) {
     update_free(&U.update);
 }
 
-static void message(Color c, const char *title, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
 #include <stdarg.h>
 static void message(Color c, const char *title, const char *fmt, ...) {
     U.dlg = DLG_MESSAGE;
@@ -520,7 +541,7 @@ static void host_line(int i, char *out, size_t n) {
                           : h->edition == EDITION_ASK   ? "  \xe2\x80\xa2  open SeedSwap from it once"
                           : h->edition == EDITION_STUCK ? "  \xe2\x80\xa2  this game never runs"
                                                         : "";
-    snprintf(out, n, "%s%s%s%s", game, edition,
+    snprintf(out, n, "%s%s%s%s%s", game, lib_host_gone(h->id) ? "  \xe2\x80\xa2  not on the console" : "", edition,
              !h->klfs ? (L->hs.klfs_on ? "  \xe2\x80\xa2  needs a newer kaiHEN" : "  \xe2\x80\xa2  needs kaiHEN's LayeredFS") : "",
              L->play_user_set && !h->user_save ? "  \xe2\x80\xa2  no save for the play user yet" : "");
 }
@@ -857,6 +878,10 @@ static void draw_dialog(void) {
         }
         bx -= hint_w("B", "Close");
         hint(bx, by, "B", "Close");
+        if (U.host_row_count && !U.host_rows[U.host_sel].app) {
+            bx -= 28 + hint_w("X", "Remove");
+            hint(bx, by, "X", "Remove");
+        }
         bx -= 28 + hint_w("A", "Choose");
         hint(bx, by, "A", "Choose");
         return;
@@ -919,6 +944,7 @@ static void draw_dialog(void) {
                        : U.act == ACT_MTP_STOP ? "Stop"
                        : U.act == ACT_DELETE_DUMPS || U.act == ACT_DELETE_GAME || U.act == ACT_HOME_CLEAN ? "Delete"
                        : U.act == ACT_SET_USER ? "Choose"
+                       : U.act == ACT_REMOVE_HOST ? "Remove"
                        : U.act == ACT_ADD_HOST ? "Set up" : U.act == ACT_MOVE ? "Move"
                        : U.act == ACT_MODS_APPLY ? (mods_on(&U.mod_sets[U.act_arg])
                                                         ? (row_kaihen(U.act_arg) ? "Copy" : "Build in") : "Take off")
@@ -1877,13 +1903,22 @@ static void run_action(void) {
             if (hi >= 0 && !L->hs.list[hi].npdm)
                 message(C_WARN, "Host added", "%s is a host now, but its permissions couldn't be read from the "
                         "console. If it's on a game card, put the card in. If it's archived, download it again. Then "
-                        "remove it in Hosts and add it again.", name);
+                        "close SeedSwap and open it again.", name);
             else
                 message(C_ACCENT, "Host added", "%s is a host now. If the play user has no save in it yet, start it once "
                         "first.", name);
         } else {
             message(C_BAD, "Not set up", "%s", err);
         }
+        break;
+    }
+    case ACT_REMOVE_HOST: {
+        char name[64];
+        snprintf(name, sizeof(name), "%s", L->hs.list[U.act_arg].name);
+        bool ok = lib_host_forget(L, U.act_arg, err, sizeof(err));
+        reload();
+        if (ok) message(C_ACCENT, "Host removed", "%s is no longer a host.", name);
+        else message(C_BAD, "Not removed", "%s", err);
         break;
     }
     case ACT_MOVE: {
@@ -2289,6 +2324,7 @@ static void open_hosts(void) {
     U.host_row_count = 0;
     free(U.apps);
     U.app_count = lib_host_candidates(L, &U.apps);
+    lib_console_refresh();
     if (grow(&U.host_rows, &U.host_row_cap, L->hs.count + (U.app_count > 0 ? U.app_count : 0), sizeof(HostRow))) {
         for (int i = 0; i < L->hs.count; i++) U.host_rows[U.host_row_count++] = (HostRow){false, i};
         for (int i = 0; i < U.app_count; i++) U.host_rows[U.host_row_count++] = (HostRow){true, i};
@@ -2312,6 +2348,21 @@ static void add_host_confirm(int app) {
     snprintf(U.dlg_body, sizeof(U.dlg_body), "It still plays as itself until you put a game in it. No restart is "
              "needed.%s", a->edition ? " It has a Switch 2 Edition: hold R while you start it and open SeedSwap from "
              "there once, so SeedSwap knows which games it runs." : "");
+}
+
+static void remove_host_confirm(void) {
+    if (!U.host_row_count || U.host_rows[U.host_sel].app) return;
+    int i = U.host_rows[U.host_sel].i;
+    const char *why = lib_host_forget_blocker(&U.lib, i);
+    if (why) { message(C_WARN, "Can't remove it", "%s", why); return; }
+    U.act = ACT_REMOVE_HOST;
+    U.act_arg = i;
+    U.dlg = DLG_CONFIRM;
+    U.dlg_color = C_WARN;
+    snprintf(U.dlg_title, sizeof(U.dlg_title), "Remove this host?");
+    snprintf(U.dlg_body, sizeof(U.dlg_body), "%s\n\nAfter this, Add to HOME can't use its signature. The game itself, "
+             "its save and your library stay.\n\nYou can add it again while the game is on the console. If it's on a game card, "
+             "put the card in first.", U.lib.hs.list[i].name);
 }
 
 static void hosts_choose(void) {
@@ -4217,7 +4268,10 @@ bool ui_input(uint64_t b) {
     if (U.tab == TAB_MTP && !mtp_install_busy() && mtp_install_take_changed()) reload();
     if (U.dlg == DLG_NONE && !mtp_install_busy() && usb_next()) return true;
     if (U.dlg == DLG_MESSAGE) {
-        if (b & (BTN_A | BTN_B)) U.dlg = DLG_NONE;
+        if (b & (BTN_A | BTN_B)) {
+            U.dlg = DLG_NONE;
+            if (U.start_pick) start_pick();
+        }
         return true;
     }
     if (U.dlg == DLG_CHOOSE) {
@@ -4275,6 +4329,7 @@ bool ui_input(uint64_t b) {
         if (U.host_sel < U.host_top) U.host_top = U.host_sel;
         if (U.host_sel >= U.host_top + HOST_ROWS) U.host_top = U.host_sel - HOST_ROWS + 1;
         if (b & BTN_A) hosts_choose();
+        else if (b & BTN_X) remove_host_confirm();
         else if (b & BTN_B) U.dlg = DLG_NONE;
         return true;
     }
@@ -4400,7 +4455,7 @@ bool ui_input(uint64_t b) {
             U.home_remove_prompt = !U.home_remove_prompt;
             home_add_text();
         } else if (b & BTN_B) {
-            bool back = U.act == ACT_SET_USER, back_hosts = U.act == ACT_ADD_HOST;
+            bool back = U.act == ACT_SET_USER, back_hosts = U.act == ACT_ADD_HOST || U.act == ACT_REMOVE_HOST;
             int sel = U.host_sel, top = U.host_top;
             U.dlg = DLG_NONE;
             if (U.act == ACT_HOME_ADD) {

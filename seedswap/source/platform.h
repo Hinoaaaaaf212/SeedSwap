@@ -86,6 +86,7 @@ bool user_name(const Uid *uid, char *out, size_t n);
 
 typedef struct { uint64_t id; char name[64]; int platform; uint64_t edition; } AppEntry;
 int apps_list(AppEntry **out);
+int apps_ids(uint64_t **out);
 uint64_t plat_own_program(void);
 const char *plat_program_path(void);
 

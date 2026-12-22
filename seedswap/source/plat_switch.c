@@ -844,6 +844,27 @@ int apps_list(AppEntry **out) {
     return n;
 }
 
+int apps_ids(uint64_t **out) {
+    *out = NULL;
+    if (R_FAILED(nsInitialize())) return -1;
+    NsApplicationRecord recs[32];
+    int n = 0, cap = 0;
+    bool ok = true;
+    for (s32 offset = 0; ok;) {
+        s32 got = 0;
+        ok = R_SUCCEEDED(nsListApplicationRecord(recs, 32, offset, &got)) && got >= 0 && got <= 32;
+        for (s32 i = 0; ok && i < got; i++)
+            if ((ok = grow(out, &cap, n + 1, sizeof(**out)))) (*out)[n++] = recs[i].application_id;
+        offset += got;
+        if (got < 32) break;
+    }
+    nsExit();
+    if (ok) return n;
+    free(*out);
+    *out = NULL;
+    return -1;
+}
+
 #define CMPTLDR_PROGRAM 0x0400000000000052ULL
 #define HEN_GET_LOADER_ROOT 23
 #define PATCHER_MAX (16u << 20)

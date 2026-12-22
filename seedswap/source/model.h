@@ -79,6 +79,11 @@ bool lib_game_files(const Library *L, int idx, char *exefs, size_t en, char *rom
 int lib_host_candidates(const Library *L, AppEntry **out);
 bool lib_host_add(Library *L, uint64_t id, const char *name, char *err, size_t errn);
 bool lib_host_remove(Library *L, uint64_t id, char *err, size_t errn);
+const char *lib_host_forget_blocker(const Library *L, int host);
+bool lib_host_forget(Library *L, int host, char *err, size_t errn);
+void lib_console_refresh(void);
+bool lib_host_gone(uint64_t id);
+int lib_hosts_drop_gone(Library *L, char *names, size_t n, bool *signature);
 const char *lib_move_blocker(const Library *L, int idx);
 bool lib_host_adds_settings(const Game *g, const Host *H, char *desc, size_t n);
 bool lib_move(Library *L, int idx, ProgressFn cb, char *err, size_t errn);
