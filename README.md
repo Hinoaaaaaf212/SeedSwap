@@ -44,6 +44,7 @@ All you need is **`seedswap.nro`** from the [latest release](../../releases/late
 - Puts a game on the HOME menu with its own icon, on the SD card or in system memory, with its DLC.
 - Puts a game on HOME straight from a computer over USB (`.nup`, `.nsp`, `.nsz`, `.xci`, `.xcz`).
 - Builds mods into a game (romfs, exefs and patch folders, as for Atmosphère).
+- Updates itself when you ask it to.
 
 ## Build it yourself
 

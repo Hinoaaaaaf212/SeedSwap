@@ -15,6 +15,7 @@
 #include "nup_home.h"
 #include "nupkg.h"
 #include "titleinfo.h"
+#include "update.h"
 #include "users.h"
 #include "util.h"
 
@@ -46,7 +47,7 @@ static const Color SEL_RING[] = {HEX(0x3ddc97), HEX(0x40d9c6), HEX(0x4cc3ff), HE
 enum { TAB_LIBRARY, TAB_CONVERT, TAB_HOME, TAB_SAVES, TAB_MODS, TAB_MTP, TAB_LOG, TAB_COUNT };
 static const char *TAB_NAMES[TAB_COUNT] = {"Library", "Convert", "HOME", "Saves", "Mods", "USB", "Log"};
 typedef enum { DLG_NONE, DLG_CONFIRM, DLG_MESSAGE, DLG_PROGRESS, DLG_CHOOSE, DLG_USERS, DLG_HOSTS, DLG_HOMESTYLE,
-               DLG_ICONS, DLG_HOME_PICK, DLG_HOME_ACTION, DLG_LINK, DLG_DLC_PICK } DlgKind;
+               DLG_ICONS, DLG_HOME_PICK, DLG_HOME_ACTION, DLG_LINK, DLG_DLC_PICK, DLG_UPDATE } DlgKind;
 typedef struct { int game; uint64_t home; } DlcPlace;
 typedef enum {
     ACT_NONE, ACT_SWITCH, ACT_BACKUP, ACT_RESTORE, ACT_COMPAT, ACT_COMPAT_REVERT, ACT_DLC_ADD, ACT_DLC_REMOVE, ACT_CONVERT,
@@ -73,6 +74,7 @@ typedef char PathText[320];
 #define RIGHT_X 730
 #define RIGHT_W 520
 #define INFO_H 38
+#define UPDATE_NOTES_LINES 13
 
 static struct {
     Library lib;
@@ -93,6 +95,9 @@ static struct {
     uint64_t prog_last;
     char *log;
     int log_lines, log_scroll;
+    UpdateInfo update;
+    int update_scroll;
+    char updated[32];
     char keys_path[48];
     const char *title_keys;
     bool auto_compat;
@@ -140,6 +145,7 @@ static struct {
     int64_t home_direct_bytes;
     bool home_ok[2];
     char home_why[2][400];
+    char home_what[2][400], home_free[2][48];
     HomeInstall home_info[2];
     bool vl_hidden;
     VfsEntry *icons;
@@ -485,6 +491,7 @@ void ui_exit(void) {
     img_free(&U.hs_dump_preview);
     free(U.icons);
     free(U.log);
+    update_free(&U.update);
 }
 
 static void message(Color c, const char *title, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
@@ -523,10 +530,64 @@ static bool dlc_place_has(const DlcPlace *p, uint64_t dlc);
 static const char *dlc_place_name(const DlcPlace *p);
 static bool home_broken(const HomeInstall *h);
 
+static int home_choice(HomeWhere w, Rect r, bool draw) {
+    bool ok = U.home_ok[w];
+    int in = r.w - 36, y = r.y + 14, lh = gfx_line_height(FONT_SMALL);
+    if (draw) {
+        gfx_round(r, 14, ok ? tint(C_ACCENT, 24) : C_PANEL2);
+        if (ok) gfx_round_outline(r, 14, 2, tint(C_ACCENT, 120));
+        int bw = button_glyph(r.x + 18, y, w == HOME_SD ? "X" : "A", ok ? C_TEXT : C_FAINT, C_DARK);
+        gfx_text(FONT_BODY_BOLD, r.x + 18 + bw + 12, y + (30 - gfx_line_height(FONT_BODY_BOLD)) / 2,
+                 ok ? C_ACCENT : C_FAINT, w == HOME_SD ? "SD card" : "System memory");
+        if (ok && U.home_free[w][0])
+            gfx_text(FONT_SMALL, r.x + r.w - 18 - gfx_text_width(FONT_SMALL, U.home_free[w]), y + (30 - lh) / 2, C_DIM,
+                     U.home_free[w]);
+    }
+    y += 40;
+    if (draw) gfx_text_wrap(FONT_SMALL, r.x + 18, y, in, 0, ok ? C_TEXT : C_WARN, U.home_what[w]);
+    return y + text_h(FONT_SMALL, in, U.home_what[w]) + 14 - r.y;
+}
+
+static int home_add_body(int x, int y, int w, bool draw) {
+    int top = y, half = (w - 16) / 2;
+    if (draw) gfx_text_wrap(FONT_SMALL, x, y, w, 0, C_DIM, U.dlg_body);
+    y += text_h(FONT_SMALL, w, U.dlg_body) + 14;
+    if (U.home_ours) {
+        const char *again = "SeedSwap added it before. Adding it again replaces that.";
+        if (draw) gfx_text_wrap(FONT_SMALL, x, y, w, 0, C_WARN, again);
+        y += text_h(FONT_SMALL, w, again) + 14;
+    }
+    Rect sd = {x, y, half, 0}, nand = {x + half + 16, y, half, 0};
+    int a = home_choice(HOME_SD, sd, false), b = home_choice(HOME_NAND, nand, false);
+    sd.h = nand.h = a > b ? a : b;
+    if (draw) {
+        home_choice(HOME_SD, sd, true);
+        home_choice(HOME_NAND, nand, true);
+    }
+    y += sd.h + 16;
+    if (draw) {
+        int lh = gfx_line_height(FONT_BODY);
+        bool on = U.home_remove_prompt;
+        const char *state = on ? "On" : "Off";
+        int bw = button_glyph(x + 18, y + 12, "Y", C_TEXT, C_DARK), pw = gfx_text_width(FONT_SMALL, state) + 22;
+        gfx_text(FONT_BODY, x + 18 + bw + 12, y, C_TEXT, "Hide its update notice");
+        gfx_text(FONT_SMALL, x + 18 + bw + 12, y + lh, C_DIM, "Turn it on when this isn't the newest update.");
+        pill(x + w - 18 - pw, y + 13, state, tint(on ? C_ACCENT : C_FAINT, 40), on ? C_ACCENT : C_DIM);
+    }
+    return y + 54 - top;
+}
+
+static int update_notes_h(void) {
+    int h = text_h(FONT_SMALL, 760 - 36 * 2 - 16, U.update.notes);
+    int most = UPDATE_NOTES_LINES * gfx_line_height(FONT_SMALL);
+    return h < most ? h : most;
+}
+
 static void draw_dialog(void) {
     if (U.dlg == DLG_NONE) return;
     gfx_fill((Rect){0, 0, SCREEN_W, SCREEN_H}, RGBA(0, 0, 0, 165));
-    int w = U.dlg == DLG_CONFIRM && U.act == ACT_HOME_ADD ? 880 : 760, pad = 36;
+    bool home_add = U.dlg == DLG_CONFIRM && U.act == ACT_HOME_ADD;
+    int w = home_add ? 880 : 760, pad = 36;
     int body_h = U.dlg == DLG_PROGRESS ? 96 : U.dlg == DLG_CHOOSE ? 58 * U.plan.count + 40
                : U.dlg == DLG_USERS ? user_pitch() * U.user_count + 40 + 66
                : U.dlg == DLG_HOSTS ? 58 * (U.host_row_count < HOST_ROWS ? U.host_row_count : HOST_ROWS) + 40
@@ -534,10 +595,12 @@ static void draw_dialog(void) {
                : U.dlg == DLG_ICONS ? 58 * (U.icon_count < HOST_ROWS ? U.icon_count : HOST_ROWS) + 40
                : U.dlg == DLG_HOME_PICK ? 58 * (U.home_pick_count < HOST_ROWS ? U.home_pick_count : HOST_ROWS) + 40
                : U.dlg == DLG_HOME_ACTION ? 58 * 7 + 40
+               : U.dlg == DLG_UPDATE ? update_notes_h() + 40
+               : home_add ? home_add_body(0, 0, w - pad * 2, false) + 16
                : U.dlg == DLG_LINK ? 58 * (U.link_rows < HOST_ROWS ? U.link_rows : HOST_ROWS) + 40
                : U.dlg == DLG_DLC_PICK ? 58 * (U.place_n < HOST_ROWS ? U.place_n : HOST_ROWS) + 40
                : text_h(FONT_BODY, w - pad * 2, U.dlg_body);
-    if (body_h > 400 && U.dlg != DLG_USERS && U.dlg != DLG_HOME_ACTION) body_h = 400;
+    if (body_h > 400 && U.dlg != DLG_USERS && U.dlg != DLG_HOME_ACTION && !home_add) body_h = 400;
     int h = pad + 44 + body_h + (U.dlg == DLG_PROGRESS ? 24 : 100);
     Rect r = {(SCREEN_W - w) / 2, (SCREEN_H - h) / 2, w, h};
     gfx_round((Rect){r.x - 1, r.y - 1, r.w + 2, r.h + 2}, 20, RGBA(255, 255, 255, 28));
@@ -748,6 +811,24 @@ static void draw_dialog(void) {
         hint(bx, by, "A", "Choose");
         return;
     }
+    if (U.dlg == DLG_UPDATE) {
+        char size[32], have[160];
+        fmt_bytes(U.update.size, size, sizeof(size));
+        snprintf(have, sizeof(have), "You have %s. The download is %s.", SEEDSWAP_VERSION, size);
+        gfx_text(FONT_SMALL, r.x + pad, y, C_DIM, have);
+        Rect box = {r.x + pad, y + 36, w - pad * 2 - 16, update_notes_h()};
+        int full = text_h(FONT_SMALL, box.w, U.update.notes), most = full > box.h ? full - box.h : 0;
+        if (U.update_scroll > most) U.update_scroll = most;
+        gfx_clip(box);
+        gfx_text_wrap(FONT_SMALL, box.x, box.y - U.update_scroll, box.w, 0, C_TEXT, U.update.notes);
+        gfx_unclip();
+        scrollbar((Rect){box.x + box.w + 8, box.y, 8, box.h}, U.update_scroll, full, box.h);
+        bx -= hint_w("B", "Not now");
+        hint(bx, by, "B", "Not now");
+        bx -= 28 + hint_w("A", "Update");
+        hint(bx, by, "A", "Update");
+        return;
+    }
     if (U.dlg == DLG_HOSTS) {
         const Library *L = &U.lib;
         gfx_text(FONT_SMALL, r.x + pad, y, C_DIM, "Your games run as the host. Pick one.");
@@ -824,7 +905,8 @@ static void draw_dialog(void) {
         }
         return;
     }
-    gfx_text_wrap(FONT_BODY, r.x + pad, y, w - pad * 2, body_h / gfx_line_height(FONT_BODY), C_DIM, U.dlg_body);
+    if (home_add) home_add_body(r.x + pad, y, w - pad * 2, true);
+    else gfx_text_wrap(FONT_BODY, r.x + pad, y, w - pad * 2, body_h / gfx_line_height(FONT_BODY), C_DIM, U.dlg_body);
     if (U.dlg == DLG_CONFIRM) {
         const char *ok = U.act == ACT_SWITCH ? "Switch" : U.act == ACT_RESTORE ? "Restore" : U.act == ACT_DLC_ADD ? "Add"
                        : U.act == ACT_DLC_REMOVE ? "Remove" : U.act == ACT_COMPAT_REVERT ? "Remove"
@@ -862,11 +944,6 @@ static void draw_dialog(void) {
             snprintf(all, sizeof(all), "Add all %d", U.dlc_all_n);
             bx -= 28 + hint_w("X", all);
             hint(bx, by, "X", all);
-        }
-        if (U.act == ACT_HOME_ADD) {
-            const char *lbl = U.home_remove_prompt ? "Hide notice: On" : "Hide notice: Off";
-            bx -= 28 + hint_w("Y", lbl);
-            hint(bx, by, "Y", lbl);
         }
         if (U.act == ACT_DELETE_GAME && U.del_saves_offer) {
             bx -= 28 + hint_w("X", "Delete with saves");
@@ -2732,6 +2809,50 @@ static bool https_progress(size_t bytes, size_t total, void *user) {
     return home_progress(total ? (float)bytes / (float)total : -1.0f, text);
 }
 
+static void update_ask(void) {
+    char err[400] = "";
+    if (U.updated[0]) {
+        message(C_ACCENT, "Already updated", "SeedSwap %s is on the SD card. Close SeedSwap and open it again to use it.",
+                U.updated);
+        return;
+    }
+    begin_progress("Checking for updates");
+    update_free(&U.update);
+    if (!update_check(&U.update, https_progress, "The newest version", err, sizeof(err))) {
+        app_log("update check: %s", err);
+        if (!strcmp(err, "Stopped.")) U.dlg = DLG_NONE;
+        else message(C_WARN, "Couldn't check for updates", "%s", err);
+        return;
+    }
+    app_log("update check: newest is %s", U.update.version);
+    if (update_compare(U.update.version, SEEDSWAP_VERSION) <= 0) {
+        message(C_ACCENT, "No update", "You have the newest version, %s.", SEEDSWAP_VERSION);
+        return;
+    }
+    U.update_scroll = 0;
+    U.dlg = DLG_UPDATE;
+    U.dlg_color = C_ACCENT;
+    snprintf(U.dlg_title, sizeof(U.dlg_title), "Update to SeedSwap %s?", U.update.version);
+}
+
+static void update_go(void) {
+    char err[600] = "", path[512];
+    update_path(path, sizeof(path));
+    begin_progress("Updating SeedSwap");
+    plat_keep_awake(true);
+    bool ok = update_install(&U.update, path, https_progress, "Downloading", home_progress, err, sizeof(err));
+    plat_keep_awake(false);
+    if (ok) {
+        snprintf(U.updated, sizeof(U.updated), "%s", U.update.version);
+        app_log("updated SD:%s from %s to %s", path, SEEDSWAP_VERSION, U.updated);
+        message(C_ACCENT, "Updated", "Close SeedSwap and open it again to use %s.\n\nThe old version is kept as "
+                "SD:%s.bak.", U.updated, path);
+    } else {
+        app_log("ERROR update to %s: %s", U.update.version, err);
+        message(C_BAD, "Not updated", "%s", err);
+    }
+}
+
 static void home_style_download(void) {
     char name[128] = "", store_name[128] = "", publisher[96] = "", nerr[200] = "", ierr[200] = "";
     bool only = U.hs_icon_only, get_name = !only && !U.hs_name_typed, got_name = false;
@@ -2845,27 +2966,27 @@ static int64_t home_where_reused(uint64_t app, HomeWhere w) {
     return 0;
 }
 
-static void home_where_line(HomeWhere w, bool convert, char *out, size_t n) {
+static void home_where_text(HomeWhere w, bool convert) {
     HomeTarget t;
     bool own = home_plan(w, &t);
-    const char *name = w == HOME_NAND ? "System memory (A)" : "SD card (X)";
-    char size[32], fr[48] = "";
+    char *what = U.home_what[w], *fr = U.home_free[w], size[32];
+    size_t n = sizeof(U.home_what[w]);
+    fr[0] = 0;
     if (!U.home_ok[w]) {
-        snprintf(out, n, "%s: %s", name, U.home_why[w]);
+        memcpy(what, U.home_why[w], n);
         return;
     }
-    fmt_bytes(U.home_info[w].bytes, size, sizeof(size));
     if (t.where == w && U.home_where_free[w] >= 0) {
-        char f[32];
-        fmt_bytes(U.home_where_free[w], f, sizeof(f));
-        snprintf(fr, sizeof(fr), " %s free.", f);
+        fmt_bytes(U.home_where_free[w], size, sizeof(size));
+        snprintf(fr, sizeof(U.home_free[w]), "%s free", size);
     }
+    fmt_bytes(U.home_info[w].bytes, size, sizeof(size));
     if (own)
-        snprintf(out, n, "%s: %s%s.%s", name, convert ? "goes into the library and runs from there" : "runs from the library",
-                 t.where == HOME_NAND ? ", with a small part in system memory" : "", fr);
+        snprintf(what, n, "%s%s", convert ? "Goes into the library and runs from there." : "Runs from the library.",
+                 t.where == HOME_NAND ? " A small part goes in system memory." : "");
     else
-        snprintf(out, n, "%s: the whole game, %s%s.%s", name, size,
-                 t.files == HOME_FILES_LIBRARY && convert && !U.home_direct[w] ? ", after it goes into the library" : "", fr);
+        snprintf(what, n, "The whole game, %s.%s", size,
+                 t.files == HOME_FILES_LIBRARY && convert && !U.home_direct[w] ? " It goes into the library first." : "");
 }
 
 static void home_add_text(void) {
@@ -2873,18 +2994,14 @@ static void home_add_text(void) {
     int gi = game_by_title(in->app_id);
     bool convert = gi < 0 || !game_has_files(&U.lib.games[gi]);
     bool direct = U.home_direct[HOME_SD] || U.home_direct[HOME_NAND];
-    char ver[48], signer[96] = "", sd[600], nand[600];
+    char ver[48], signer[96] = "";
     if (in->display_version[0]) snprintf(ver, sizeof(ver), "v%s", in->display_version);
-    else snprintf(ver, sizeof(ver), "version %u", in->version);
+    else snprintf(ver, sizeof(ver), "Version %u", in->version);
     if (in->signer[0]) snprintf(signer, sizeof(signer), " It starts with the signature of host %s.", in->signer);
-    home_where_line(HOME_SD, convert, sd, sizeof(sd));
-    home_where_line(HOME_NAND, convert, nand, sizeof(nand));
-    snprintf(U.dlg_body, sizeof(U.dlg_body), "Puts it on HOME with its own icon (%s). It starts only while kaiHEN is "
-             "running, and keeps its own save.%s%s%s\n\n%s\n%s\nHide its update notice (Y): %s. Turn it on when this "
-             "isn't the newest update.", ver, signer, direct ? " A big game takes a while."
-             : convert ? " Going into the library takes a while for a big game." : "",
-             U.home_ours ? "\n\nSeedSwap added it before. Adding it again replaces that." : "", sd, nand,
-             U.home_remove_prompt ? "on" : "off");
+    home_where_text(HOME_SD, convert);
+    home_where_text(HOME_NAND, convert);
+    snprintf(U.dlg_body, sizeof(U.dlg_body), "%s, with its own icon and save. It starts only while kaiHEN is running.%s%s",
+             ver, signer, direct || convert ? " A big game takes a while to add." : "");
 }
 
 static void home_where_probe(void) {
@@ -3827,8 +3944,8 @@ void ui_draw(void) {
     }
     case TAB_LOG: {
         draw_log();
-        Hint h[] = {{"Y", "Reload"}, {"LR", "Pages"}, {"+", "Exit"}};
-        draw_footer(h, 3);
+        Hint h[] = {{"X", "Check for updates"}, {"Y", "Reload"}, {"LR", "Pages"}, {"+", "Exit"}};
+        draw_footer(h, 4);
         break;
     }
     }
@@ -4202,6 +4319,14 @@ bool ui_input(uint64_t b) {
         } else if (b & BTN_B) U.dlg = DLG_NONE;
         return true;
     }
+    if (U.dlg == DLG_UPDATE) {
+        int dy = (b & BTN_DOWN ? 1 : 0) - (b & BTN_UP ? 1 : 0);
+        U.update_scroll += dy * 3 * gfx_line_height(FONT_SMALL);
+        if (U.update_scroll < 0) U.update_scroll = 0;
+        if (b & BTN_A) update_go();
+        else if (b & BTN_B) U.dlg = DLG_NONE;
+        return true;
+    }
     if (U.dlg == DLG_HOME_ACTION) {
         int dy = (b & BTN_DOWN ? 1 : 0) - (b & BTN_UP ? 1 : 0);
         if (dy) U.home_action_sel = (U.home_action_sel + dy + 7) % 7;
@@ -4338,6 +4463,7 @@ bool ui_input(uint64_t b) {
         U.log_scroll -= dy * 3;
         if (U.log_scroll < 0) U.log_scroll = 0;
         if (b & BTN_Y) load_log();
+        else if (b & BTN_X) update_ask();
         return true;
     }
     if (U.tab == TAB_MTP) return true;

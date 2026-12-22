@@ -87,6 +87,7 @@ bool user_name(const Uid *uid, char *out, size_t n);
 typedef struct { uint64_t id; char name[64]; int platform; uint64_t edition; } AppEntry;
 int apps_list(AppEntry **out);
 uint64_t plat_own_program(void);
+const char *plat_program_path(void);
 
 static inline uint64_t edition_program(uint64_t app, unsigned index) {
     return app >> 56 == 0x01 && index >= 1 && index <= 0x0f

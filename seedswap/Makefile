@@ -26,7 +26,7 @@ all: $(TARGET).nro
 $(BUILD):
 	mkdir -p $@
 
-SOURCES := main ui model util gfx nsp plat_switch font_data compat_game crypto dlcpkg dumpcheck users aoc dlc_game ncz pkg stage fixes compat_words convert mods hosts klfs home home_prebuild vfs_split wb nup nupkg titleinfo stand nup_stream nup_home
+SOURCES := main ui model util gfx nsp plat_switch font_data compat_game crypto dlcpkg dumpcheck users aoc dlc_game ncz pkg stage fixes compat_words convert mods hosts klfs home home_prebuild vfs_split wb nup nupkg titleinfo stand nup_stream nup_home update
 COMPAT := a64 nsofile cmpt compat
 HAZE_SOURCES := async_usb_server device_properties event_reactor haze ptp_object_database ptp_object_heap \
     ptp_responder_mtp_operations ptp_responder_ptp_operations ptp_responder usb_session threaded_file_transfer log

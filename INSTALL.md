@@ -128,7 +128,9 @@ A card that has an `SD:/seedswap/` folder from an older SeedSwap keeps everythin
 
 ## Updating
 
-- **New SeedSwap:** copy the new `seedswap.nro` to `SD:/switch/seedswap.nro`.
+- **New SeedSwap:** copy the new `seedswap.nro` to `SD:/switch/seedswap.nro`. Or open **Log** in SeedSwap
+  and press **X**. That needs internet on the console, so use a PC if you keep it offline. The old version
+  stays next to it as `seedswap.nro.bak`.
 - **From 1.1.0 or older:** SeedSwap no longer has a Seedsow save, loader or SmileBASIC command of its
   own. Start kaiHEN 20261201.1 with rushinz's seedsow-semi-untethered (update your Seedsow save with its
   uploader, as its README says) or with ns2jb. On its first start, SeedSwap deletes its old loader's

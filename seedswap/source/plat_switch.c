@@ -1821,7 +1821,7 @@ static bool https_once(const char *host, const char *path, bool public_dns, NetB
     if (R_FAILED(rc)) {
         snprintf(err, errn, "A secure connection to %s failed (0x%x).", host, (unsigned)rc);
     } else {
-        char req[2048];
+        char req[4096];
         int rl = snprintf(req, sizeof(req),
                           "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: " TITLEINFO_USER_AGENT "\r\nAccept: "
                           TITLEINFO_ACCEPT "\r\nAccept-Language: " TITLEINFO_ACCEPT_LANGUAGE
@@ -1894,7 +1894,7 @@ bool plat_https_get(const char *url, uint8_t **out, size_t *n, size_t max, Https
     *n = 0;
     if (errn) err[0] = 0;
     if (!net_up(err, errn)) return false;
-    char cur[1100], host[256], path[1100];
+    char cur[2048], host[256], path[2048];
     snprintf(cur, sizeof(cur), "%s", url);
     for (int hop = 0; hop < 8; hop++) {
         if (!split_url(cur, host, sizeof(host), path, sizeof(path))) {
@@ -1923,7 +1923,7 @@ bool plat_https_get(const char *url, uint8_t **out, size_t *n, size_t max, Https
         const char *headers = strstr((char *)raw.p, "\r\n") + 2;
         uint8_t *body = (uint8_t *)hend + 4;
         size_t blen = raw.n - (size_t)(body - raw.p);
-        char val[1100];
+        char val[2048];
         if (status >= 300 && status < 400 && header_value(headers, "Location", val, sizeof(val))) {
             if (val[0] == '/' && val[1] == '/') snprintf(cur, sizeof(cur), "https:%s", val);
             else if (val[0] == '/') snprintf(cur, sizeof(cur), "https://%s%s", host, val);
@@ -1975,6 +1975,13 @@ bool plat_https_get(const char *url, uint8_t **out, size_t *n, size_t max, Https
     }
     snprintf(err, errn, "Too many redirects from %s.", url);
     return false;
+}
+
+extern int __system_argc;
+extern char **__system_argv;
+
+const char *plat_program_path(void) {
+    return __system_argc > 0 && __system_argv && __system_argv[0] ? __system_argv[0] : "";
 }
 
 bool plat_keyboard(const char *guide, const char *initial, char *out, size_t outn) {
