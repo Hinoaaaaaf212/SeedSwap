@@ -55,6 +55,7 @@ typedef struct {
     int64_t bytes;
     int left_out;
     uint32_t needs;
+    bool beside;
 } HomeDlcInfo;
 int home_dlc_add(uint64_t app, const char *const *paths, int npaths, const char *keys_path, bool check_only,
                  ProgressFn cb, HomeDlcInfo *info, char *err, size_t errn);

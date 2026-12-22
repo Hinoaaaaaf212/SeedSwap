@@ -182,6 +182,37 @@ int nsp_scan(NspInfo **out, int *cap) {
 static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 static uint64_t rd64(const uint8_t *p) { return (uint64_t)rd32(p) | (uint64_t)rd32(p + 4) << 32; }
 
+typedef struct {
+    VfsFile *f;
+    uint64_t dirs, children, names, ndirs;
+} NupFolders;
+
+static uint32_t nup_folder(const NupFolders *t, uint32_t dir, const char *name) {
+    uint8_t d[0x18], c[4], e[0x18];
+    char s[16];
+    size_t got = 0, len = strlen(name);
+    if (dir >= t->ndirs || vfs_read(t->f, (int64_t)(t->dirs + 0x18ull * dir), d, sizeof(d), &got) || got != sizeof(d))
+        return NUP_NONE;
+    for (uint32_t k = 0; k < rd32(d + 12) && k < 64; k++) {
+        if (vfs_read(t->f, (int64_t)(t->children + 4 * ((uint64_t)rd32(d + 8) + k)), c, sizeof(c), &got) || got != sizeof(c))
+            return NUP_NONE;
+        if (rd32(c) >= t->ndirs) continue;
+        if (vfs_read(t->f, (int64_t)(t->dirs + 0x18ull * rd32(c)), e, sizeof(e), &got) || got != sizeof(e))
+            return NUP_NONE;
+        if (rd32(e + 4) != len || len > sizeof(s)) continue;
+        if (vfs_read(t->f, (int64_t)(t->names + rd32(e)), s, len, &got) == 0 && got == len && !memcmp(s, name, len))
+            return rd32(c);
+    }
+    return NUP_NONE;
+}
+
+static uint32_t nup_edition_code(const NupFolders *t, uint32_t root) {
+    uint32_t program = nup_folder(t, root, "program"), one = nup_folder(t, program, "1");
+    if (one == NUP_NONE) one = nup_folder(t, program, "program1");
+    if (one == NUP_NONE) one = nup_folder(t, root, "program1");
+    return nup_folder(t, one, "exefs");
+}
+
 bool nsp_inspect(NspInfo *n) {
     n->inspected = true;
     VfsFile *f = vfs_open(VFS_SD, n->path, false);
@@ -215,6 +246,14 @@ bool nsp_inspect(NspInfo *n) {
             snprintf(n->err, sizeof(n->err), "a .nup SeedSwap cannot read");
             return false;
         }
+        NupFolders folders = {.f = f};
+        const uint64_t ndirs = rd64(toc_hdr + 8), nfiles = rd64(toc_hdr + 0x10), names = rd64(toc_hdr + 0x18);
+        if (toc_off < 1ull << 62 && ndirs < 1u << 26 && nfiles < 1u << 26 && names < 1u << 30) {
+            folders.ndirs = ndirs;
+            folders.dirs = toc_off + 0x30 + recs_size;
+            folders.children = folders.dirs + 0x18 * ndirs + 0x50 * nfiles;
+            folders.names = toc_off + names;
+        }
         uint32_t newest = 0, addon_version = 0;
         uint64_t base_s2 = 0, base0 = 0, base_prog = 0, addon = 0, upd = 0;
         bool file_named = n->name[0] != 0;
@@ -224,6 +263,11 @@ bool nsp_inspect(NspInfo *n) {
             uint64_t tid = rd64(r), rec_at = rd64(r + 32);
             uint32_t exefs_dir = rd32(r + 12);
             uint32_t what = r[24], rec_size = rd32(r + 40);
+            uint32_t code = what < 2 ? nup_edition_code(&folders, rd32(r + 8)) : NUP_NONE;
+            if (code != NUP_NONE && (exefs_dir == NUP_NONE || exefs_dir == code)) {
+                exefs_dir = code;
+                tid = 0x0400000000000000ull | (tid & 0x00FFFFFFFFFFF000ull) | 1;
+            }
             bool rec_ok = rec_size >= 8 && rec_size <= 8u * 1024 * 1024 && rec_at <= (uint64_t)INT64_MAX &&
                           (n->size <= 0 || (rec_at <= (uint64_t)n->size && rec_size <= (uint64_t)n->size - rec_at));
             bool is_s2 = (tid >> 56) == 0x04;

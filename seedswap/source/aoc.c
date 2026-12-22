@@ -1124,6 +1124,48 @@ bool romfs_find(RomfsReadFn read, void *user, const uint8_t header[0x50], const 
     return ok;
 }
 
+int romfs_aoc_indices(RomfsReadFn read, void *user, const uint8_t header[0x50], int **out) {
+    Tables t;
+    *out = NULL;
+    if (!tables_read(read, user, header, &t)) return -1;
+    int64_t dir = find_dir(&t, AOC_DIRECTORY);
+    int n = 0, cap = 0;
+    if (dir >= 0) {
+        uint32_t at = rd32(t.dir_meta + dir + 12);
+        for (uint64_t guard = t.h[8] / FILE_FIXED + 1; at != NONE && guard && n >= 0; guard--) {
+            if ((uint64_t)at + FILE_FIXED > t.h[8]) break;
+            uint32_t length = rd32(t.file_meta + at + FILE_FIXED - 4);
+            const char *name = (const char *)t.file_meta + at + FILE_FIXED;
+            char want[16];
+            int index = 0;
+            bool good = length == 10 && (uint64_t)at + FILE_FIXED + length <= t.h[8];
+            for (int i = 0; good && i < 4; i++) {
+                good = name[i] >= '0' && name[i] <= '9';
+                index = 10 * index + (name[i] - '0');
+            }
+            if (good) aoc_image_name(index, want);
+            if (good && !memcmp(name, want, 10)) {
+                if (n == cap) {
+                    int *more = realloc(*out, (size_t)(cap = cap ? 2 * cap : 16) * sizeof(int));
+                    if (!more) {
+                        n = -1;
+                        break;
+                    }
+                    *out = more;
+                }
+                (*out)[n++] = index;
+            }
+            at = rd32(t.file_meta + at + 4);
+        }
+    }
+    tables_free(&t);
+    if (n < 0) {
+        free(*out);
+        *out = NULL;
+    }
+    return n;
+}
+
 long romfs_count_files(RomfsReadFn read, void *user, const uint8_t header[0x50]) {
     Tables t;
     if (!tables_read(read, user, header, &t)) return -1;

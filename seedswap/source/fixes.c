@@ -2219,3 +2219,60 @@ int fixes_host_sdk(uint64_t program_id, FixModule *mods, int count, unsigned ski
     }
     return fixes_host_sdk_with(program_id, mods, count, want & ~skip, hooks, nhooks, out, max, changed);
 }
+
+#define VERSION_ASK "_ZN2nn2oe17GetDisplayVersionEPNS0_14DisplayVersionE"
+
+bool fixes_version(FixModule *mods, int count, uint64_t program_id, const char *version, FixRecord *r,
+                   unsigned *changed) {
+    NsoImage *main = NULL, *sdk = NULL;
+    int sdk_i = -1;
+    bool elsewhere = false, asks = false;
+    for (int i = 0; i < count; i++) {
+        if (!strcmp(mods[i].name, "main")) main = mods[i].nso;
+        if (stage_is_sdk(mods[i].name)) {
+            sdk = mods[i].nso;
+            sdk_i = i;
+            continue;
+        }
+        elsewhere |= fixes_defined(mods[i].nso, VERSION_ASK) > 0;
+        asks |= fixes_imports(mods[i].nso, VERSION_ASK);
+    }
+    hf_record(r, FIX_VERSION, "The game gets its own version number, not the host's", main);
+    size_t len = strlen(version);
+    if (!len || len > 15) return not_placed(r, "the game's version number isn't known");
+    if (!main || !sdk) return not_placed(r, "the game has no main or sdk module");
+    if (nso_is32(main)) return not_placed(r, "32-bit games aren't handled yet");
+    if (!asks) return not_placed(r, "the game doesn't ask for its version number");
+    long long hook = fixes_defined(sdk, VERSION_ASK);
+    if (hook <= 0 || elsewhere) return not_placed(r, "nn::oe::GetDisplayVersion is not defined only in the sdk");
+    if ((hook & 3) || (uint64_t)hook + 8 > sdk->size[0])
+        return not_placed(r, "nn::oe::GetDisplayVersion is not in the sdk's code");
+    uint32_t ret, at = hf_entry(sdk, (uint64_t)hook, &ret), first = rd32(sdk->image + at), w[HOST_CHECK_WORDS + 6];
+    if (!hf_movable(first)) return not_placed(r, "nn::oe::GetDisplayVersion starts with an instruction the fix cannot move");
+    int k = host_check_words(w, program_id), cb = k - 1;
+    uint32_t cave = (sdk->size[0] + 15) & ~15u, code = (uint32_t)k + 6u, back_at = cave + 4u * (code - 1);
+    uint64_t end = (uint64_t)cave + 4u * code + 16u;
+    if (end > sdk->mem[1] || end > sdk->image_size) return not_placed(r, "the sdk has too few free bytes after its code");
+    if (!branch64_ok(at, cave) || !branch64_ok(back_at, at + 4u))
+        return not_placed(r, "the added code is out of a branch's reach");
+    uint32_t rel = 4u * (code - (uint32_t)k);
+    w[k++] = 0x10000009u | (rel >> 2) << 5;
+    w[k++] = 0xA9402929u;
+    w[k++] = 0xA9002809u;
+    w[k++] = ret;
+    w[cb] = 0xB4000009u | ((uint32_t)(k - cb) & 0x7FFFFu) << 5;
+    w[k++] = first;
+    w[k++] = branch64(back_at, at + 4u, false);
+    memset(sdk->image + sdk->size[0], 0, (size_t)(end - sdk->size[0]));
+    for (uint32_t i = 0; i < code; i++) wr32(sdk->image + cave + 4 * i, w[i]);
+    memcpy(sdk->image + cave + 4 * code, version, len);
+    sdk->size[0] = (uint32_t)end;
+    change(r, "sdk", at, first, branch64(at, cave, false), "nn::oe::GetDisplayVersion -> the game's own version");
+    wr32(sdk->image + at, r->changes[0].new_word);
+    r->cave_start = cave;
+    r->cave_size = (uint32_t)(end - cave);
+    r->status = FIX_APPLIED;
+    snprintf(r->note, sizeof(r->note), "%s; only in a host", version);
+    *changed |= 1u << sdk_i;
+    return true;
+}

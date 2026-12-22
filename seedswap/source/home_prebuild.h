@@ -11,6 +11,8 @@ typedef struct HomePrebuild HomePrebuild;
 
 HomePrebuild *home_prebuild_start(HomeWhere where, uint64_t program_id, uint64_t romfs_size, uint64_t code_image_size,
                                      char *err, size_t errn);
+uint64_t home_prebuild_code_room(uint64_t code_size);
+uint64_t home_prebuild_need(uint64_t romfs_size, uint64_t code_image_size);
 int home_prebuild_write(void *user, uint64_t off, const void *buf, size_t n);
 bool home_prebuild_finish_data(HomePrebuild *pb, char *err, size_t errn);
 void home_prebuild_destroy(HomePrebuild *pb, bool delete_placeholder);

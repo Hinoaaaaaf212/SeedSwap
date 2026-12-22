@@ -29,7 +29,8 @@ typedef struct {
     char display_version[32];
     char base_kind[8], update_kind[8];
     ConvertProgram programs[CONVERT_MAX_PROGRAMS];
-    int count;
+    int count, addons;
+    bool direct;
     int64_t sd_free;
 } ConvertPlan;
 
@@ -55,6 +56,8 @@ bool convert_plan_stream(const Library *L, NupStream *stream, ConvertPlan *plan,
 const char *convert_blocker(const Library *L, const ConvertPlan *plan, int program, bool allow_older);
 bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_older, const char *keys_path, ProgressFn cb,
                  ConvertResult *res, char *err, size_t errn);
+bool convert_run_direct(Library *L, const ConvertPlan *plan, int program, const char *keys_path, NupWriteFn write,
+                        void *user, ProgressFn cb, ConvertResult *res, char *err, size_t errn);
 bool convert_run_stream(Library *L, const ConvertPlan *plan, int program, bool allow_older, const char *keys_path,
                         NupStream *stream, NupWriteFn tee_write, void *tee_user, bool direct_home, ProgressFn cb,
                         ConvertResult *res, char *err, size_t errn);

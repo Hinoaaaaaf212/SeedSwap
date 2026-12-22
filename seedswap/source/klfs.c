@@ -178,6 +178,28 @@ bool klfs_hosts_remove(uint64_t id) {
     return ok;
 }
 
+static bool park_dlc_sdk(const char *dir, bool park, char *err, size_t errn) {
+    static const char *const NAMES[] = {"sdk", "nnSdk"};
+    char mark[176], folder[160];
+    bool d = false;
+    snprintf(mark, sizeof(mark), "%s/" KLFS_DLC_MARK, dir);
+    if (vfs_stat(VFS_SD, mark, &d, NULL) != 0) return true;
+    snprintf(folder, sizeof(folder), "%s/exefs", dir);
+    for (int i = 0; i < 2; i++) {
+        char own[176], aside[176];
+        snprintf(own, sizeof(own), "%s/%s", folder, NAMES[i]);
+        snprintf(aside, sizeof(aside), "%s/%s" KLFS_OWN_SUFFIX, dir, NAMES[i]);
+        const char *from = park ? own : aside, *to = park ? aside : own;
+        if (vfs_stat(VFS_SD, from, &d, NULL) != 0 || d) continue;
+        if ((!park && !mkdirs(VFS_SD, folder)) || vfs_rename(VFS_SD, from, to) != 0) {
+            snprintf(err, errn, "%s could not be renamed (%s).", from, vfs_last_error());
+            return false;
+        }
+        app_log("kaiHEN folder: %s -> %s", from, to);
+    }
+    return true;
+}
+
 bool klfs_park_own(const char *dir, bool park, char *err, size_t errn) {
     static const char *const NAMES[] = {"romfs", "exefs"};
     for (int i = 0; i < 2; i++) {
@@ -189,7 +211,10 @@ bool klfs_park_own(const char *dir, bool park, char *err, size_t errn) {
         if (park && i == 1) {
             char mark[176];
             snprintf(mark, sizeof(mark), "%s/" KLFS_NPDM_MARK, dir);
-            if (vfs_stat(VFS_SD, mark, &d, NULL) == 0 || stand_marked(dir)) continue;
+            if (vfs_stat(VFS_SD, mark, &d, NULL) == 0 || stand_marked(dir)) {
+                if (!park_dlc_sdk(dir, true, err, errn)) return false;
+                continue;
+            }
         }
         if (vfs_stat(VFS_SD, from, &d, NULL) != 0 || !d) continue;
         if (vfs_stat(VFS_SD, to, &d, NULL) == 0) {
@@ -202,5 +227,5 @@ bool klfs_park_own(const char *dir, bool park, char *err, size_t errn) {
         }
         app_log("kaiHEN folder: %s -> %s", from, to);
     }
-    return true;
+    return park || park_dlc_sdk(dir, false, err, errn);
 }

@@ -53,4 +53,5 @@ bool romfs_plan(RomfsReadFn read, void *user, const uint8_t header[0x50], uint64
 void romfs_plan_free(RomfsPlan *p);
 bool romfs_find(RomfsReadFn read, void *user, const uint8_t header[0x50], const char *path, uint64_t *offset,
                 uint64_t *size);
+int romfs_aoc_indices(RomfsReadFn read, void *user, const uint8_t header[0x50], int **out);
 long romfs_count_files(RomfsReadFn read, void *user, const uint8_t header[0x50]);

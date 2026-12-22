@@ -169,6 +169,19 @@ static bool consume_data(HomePrebuild *pb, const uint8_t *p, size_t n) {
     return !pb->failed;
 }
 
+uint64_t home_prebuild_code_room(uint64_t code_size) {
+    uint64_t grown = code_size < (144u << 20) / 4 ? code_size * 4 : 144u << 20;
+    return stage_image_size((size_t)(grown > code_size ? grown : code_size));
+}
+
+uint64_t home_prebuild_need(uint64_t romfs_size, uint64_t code_image_size) {
+    uint64_t code = 0;
+    NupkgTree t;
+    if (!nupkg_pfs_section_size((size_t)code_image_size, &code)) return UINT64_MAX;
+    nupkg_tree(romfs_size, &t);
+    return 0xc00 + code + t.total;
+}
+
 HomePrebuild *home_prebuild_start(HomeWhere where, uint64_t program_id, uint64_t romfs_size, uint64_t code_image_size,
                                   char *err, size_t errn) {
     if (!romfs_size) {

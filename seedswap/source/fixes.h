@@ -59,6 +59,9 @@ int fixes_host_sdk_with(uint64_t program_id, FixModule *mods, int count, unsigne
 #define FIX_LANGUAGE "language"
 bool fixes_language(FixModule *mods, int count, uint64_t program_id, uint32_t languages, FixRecord *r,
                     unsigned *changed);
+#define FIX_VERSION "version"
+bool fixes_version(FixModule *mods, int count, uint64_t program_id, const char *version, FixRecord *r,
+                   unsigned *changed);
 bool stage_is_sdk(const char *name);
 int fixes_language_pick(int console, uint32_t languages);
 uint64_t fixes_language_answer(const char *console_code, uint32_t languages);

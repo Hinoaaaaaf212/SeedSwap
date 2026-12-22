@@ -6,6 +6,7 @@
 #include <string.h>
 #include <strings.h>
 
+#include "klfs.h"
 #include "aoc.h"
 #include "compat/nsofile.h"
 #include "compat_game.h"
@@ -230,26 +231,12 @@ out:
     return verdict;
 }
 
-static bool patch_image(const char *src, const char *part, const int *indices, int count, uint8_t digest[32],
-                        int64_t *out_size_p, DlcResult *res, ProgressFn cb, float from, float to, char *err,
-                        size_t errn) {
+static bool patch_sdk(uint8_t *main_file, size_t main_size, uint8_t *sdk_file, size_t sdk_size, const int *indices,
+                      int count, uint8_t **new_sdk, size_t *new_size, DlcResult *res, ProgressFn cb, float from, float to,
+                      char *err, size_t errn) {
     bool ok = false;
-    Image *x = calloc(1, sizeof(Image));
-    VfsFile *f = vfs_open(VFS_SD, src, false), *o = NULL;
-    uint8_t *main_file = NULL, *sdk_file = NULL, *new_sdk = NULL, *buf = NULL;
-    size_t main_size = 0, sdk_size = 0, new_size = 0;
-    int mi = -1, si = -1;
     NsoImage main_nso = {0}, sdk_nso = {0};
     char why[200];
-    if (!x || !f) { snprintf(err, errn, "%s could not be opened.", src); goto out; }
-    x->size = vfs_size(f);
-    size_t want = x->size < HEADER_MAX ? (size_t)x->size : HEADER_MAX;
-    if (x->size < 0x10 || !read_at(f, 0, x->header, want) ||
-        (x->count = pfs0_parse(x->header, want, (uint64_t)x->size, x->entries, 64, &x->header_size)) < 0 ||
-        !load_entry(f, x, "main", &main_file, &main_size, &mi) || (!load_entry(f, x, "sdk", &sdk_file, &sdk_size, &si) && !load_entry(f, x, "nnSdk", &sdk_file, &sdk_size, &si))) {
-        snprintf(err, errn, "%s is not a game image SeedSwap can read (no main or sdk).", src);
-        goto out;
-    }
     if (cb) cb(from + 0.1f * (to - from), "Reading the game's code…");
     if (load_code(main_file, main_size, &main_nso, why, sizeof(why)) || nso_load(sdk_file, sdk_size, &sdk_nso, why, sizeof(why))) {
         snprintf(err, errn, "The game's code could not be loaded: %s", why);
@@ -266,14 +253,42 @@ static bool patch_image(const char *src, const char *part, const int *indices, i
     }
     res->changed = changed;
     snprintf(res->mount_name, sizeof(res->mount_name), "%s", s.mount_name);
-    if (nso_build(&sdk_nso, 1, &new_sdk, &new_size)) { snprintf(err, errn, "The new sdk could not be built."); goto out; }
+    if (nso_build(&sdk_nso, 1, new_sdk, new_size)) { snprintf(err, errn, "The new sdk could not be built."); goto out; }
     {
         NsoImage back = {0};
-        bool same = !nso_load(new_sdk, new_size, &back, why, sizeof(why)) && back.size[0] == sdk_nso.size[0] &&
+        bool same = !nso_load(*new_sdk, *new_size, &back, why, sizeof(why)) && back.size[0] == sdk_nso.size[0] &&
                     !memcmp(back.image, sdk_nso.image, back.image_size < sdk_nso.image_size ? back.image_size : sdk_nso.image_size);
         nso_free(&back);
         if (!same) { snprintf(err, errn, "The rebuilt sdk does not read back as intended."); goto out; }
     }
+    ok = true;
+out:
+    nso_free(&main_nso);
+    nso_free(&sdk_nso);
+    return ok;
+}
+
+static bool patch_image(const char *src, const char *part, const int *indices, int count, uint8_t digest[32],
+                        int64_t *out_size_p, DlcResult *res, ProgressFn cb, float from, float to, char *err,
+                        size_t errn) {
+    bool ok = false;
+    Image *x = calloc(1, sizeof(Image));
+    VfsFile *f = vfs_open(VFS_SD, src, false), *o = NULL;
+    uint8_t *main_file = NULL, *sdk_file = NULL, *new_sdk = NULL, *buf = NULL;
+    size_t main_size = 0, sdk_size = 0, new_size = 0;
+    int mi = -1, si = -1;
+    if (!x || !f) { snprintf(err, errn, "%s could not be opened.", src); goto out; }
+    x->size = vfs_size(f);
+    size_t want = x->size < HEADER_MAX ? (size_t)x->size : HEADER_MAX;
+    if (x->size < 0x10 || !read_at(f, 0, x->header, want) ||
+        (x->count = pfs0_parse(x->header, want, (uint64_t)x->size, x->entries, 64, &x->header_size)) < 0 ||
+        !load_entry(f, x, "main", &main_file, &main_size, &mi) || (!load_entry(f, x, "sdk", &sdk_file, &sdk_size, &si) && !load_entry(f, x, "nnSdk", &sdk_file, &sdk_size, &si))) {
+        snprintf(err, errn, "%s is not a game image SeedSwap can read (no main or sdk).", src);
+        goto out;
+    }
+    if (!patch_sdk(main_file, main_size, sdk_file, sdk_size, indices, count, &new_sdk, &new_size, res, cb, from, to, err,
+                   errn))
+        goto out;
     Pfs0Entry entries[64];
     uint64_t total = x->header_size;
     for (int i = 0; i < x->count; i++) {
@@ -347,8 +362,6 @@ out:
     if (!ok) vfs_delete(VFS_SD, part);
     if (o) vfs_close(o);
     if (f) vfs_close(f);
-    nso_free(&main_nso);
-    nso_free(&sdk_nso);
     free(main_file);
     free(sdk_file);
     free(new_sdk);
@@ -1239,4 +1252,469 @@ bool dlc_remove(const char *folder, const char *game_dir, char *err, size_t errn
     char e2[300];
     if (!dlc_none(folder, game_dir, &none, e2, sizeof(e2))) app_log("DLC: %s", e2);
     return true;
+}
+
+static void beside_image(const char *dir, const char *folder, int index, char *out, size_t n) {
+    char name[16];
+    aoc_image_name(index, name);
+    snprintf(out, n, "%s/%s/" AOC_DIRECTORY "/%s", dir, folder, name);
+}
+
+static int beside_index(uint64_t id, uint64_t program_id) {
+    const uint64_t low = 0x00FFFFFFFFFFFFFFull;
+    return (int)((int64_t)(id & low) - (int64_t)(((program_id & ~0xFFFull) + 0x1000) & low));
+}
+
+static char *beside_read(const char *dir) {
+    char path[300];
+    snprintf(path, sizeof(path), "%s/" KLFS_DLC_MARK, dir);
+    return read_text(VFS_SD, path, 256 * 1024);
+}
+
+static void drop_if_empty(const char *dir) {
+    VfsEntry *e = NULL;
+    int n = 0;
+    if (vfs_list(VFS_SD, dir, &e, &n) == 0 && !n) vfs_rmtree(VFS_SD, dir);
+    free(e);
+}
+
+static void beside_tidy(const char *dir) {
+    static const char *const FOLDERS[] = {"romfs/" AOC_DIRECTORY, "romfs", "exefs",
+                                          "romfs" KLFS_OWN_SUFFIX "/" AOC_DIRECTORY, "romfs" KLFS_OWN_SUFFIX,
+                                          "exefs" KLFS_OWN_SUFFIX};
+    char path[300];
+    for (int i = 0; i < 6; i++) {
+        snprintf(path, sizeof(path), "%s/%s", dir, FOLDERS[i]);
+        drop_if_empty(path);
+    }
+    drop_if_empty(dir);
+}
+
+static void beside_drop_images(const char *dir, uint64_t program_id, const char *list, const char *keep) {
+    int room = list ? count_ids(list) : 0;
+    uint64_t *ids = malloc(((size_t)room + 1) * sizeof(*ids));
+    int n = ids && list ? parse_ids(list, ids, room) : 0;
+    for (int i = 0; i < n; i++) {
+        char path[300], part[320];
+        if (keep && id_listed(keep, ids[i])) continue;
+        for (int k = 0; k < 2; k++) {
+            beside_image(dir, k ? "romfs" KLFS_OWN_SUFFIX : "romfs", beside_index(ids[i], program_id), path, sizeof(path));
+            snprintf(part, sizeof(part), "%s.part", path);
+            if (exists(part, NULL)) vfs_delete(VFS_SD, part);
+            if (exists(path, NULL)) vfs_delete(VFS_SD, path);
+        }
+    }
+    free(ids);
+}
+
+static bool file_sha(const char *path, uint8_t out[32]) {
+    VfsFile *f = vfs_open(VFS_SD, path, false);
+    bool ok = f && sha_region(f, 0, vfs_size(f), out, NULL, NULL, 0, 0, NULL);
+    if (f) vfs_close(f);
+    return ok;
+}
+
+static bool beside_sdk_ours(const char *mark, const char *path) {
+    uint8_t sha[32];
+    char have[80], hex[65];
+    if (!mark || !file_sha(path, sha)) return false;
+    hexs(sha, 32, hex);
+    return (ini_get(mark, "sdk_sha256", have, sizeof(have)) && !strcmp(have, hex)) ||
+           (ini_get(mark, "adding_sha256", have, sizeof(have)) && !strcmp(have, hex));
+}
+
+bool dlc_beside_has(const char *dir, uint64_t program_id, uint64_t dlc) {
+    char *mark = beside_read(dir), *list = mark ? ini_dup(mark, "dlc") : NULL;
+    bool has = false;
+    int room = list ? count_ids(list) : 0;
+    uint64_t *ids = malloc(((size_t)room + 1) * sizeof(*ids));
+    int n = ids && list ? parse_ids(list, ids, room) : 0;
+    for (int i = 0; i < n && !has; i++) has = dlc_same_id(ids[i], dlc, program_id);
+    free(ids);
+    free(list);
+    free(mark);
+    return has;
+}
+
+int dlc_beside_count(const char *dir) {
+    char *mark = beside_read(dir), *list = mark ? ini_dup(mark, "dlc") : NULL;
+    int n = list && list[0] ? count_ids(list) : 0;
+    free(list);
+    free(mark);
+    return n;
+}
+
+void dlc_beside_clear(const char *dir, uint64_t program_id) {
+    char *mark = beside_read(dir), path[300], name[32] = "sdk";
+    if (!mark) return;
+    char *list = ini_dup(mark, "dlc"), *adding = ini_dup(mark, "adding");
+    beside_drop_images(dir, program_id, list, NULL);
+    beside_drop_images(dir, program_id, adding, NULL);
+    ini_get(mark, "sdk", name, sizeof(name));
+    static const char *const SDK_AT[] = {"%s/exefs/%s", "%s/exefs" KLFS_OWN_SUFFIX "/%s", "%s/%s" KLFS_OWN_SUFFIX};
+    for (int k = 0; k < 3; k++) {
+        snprintf(path, sizeof(path), SDK_AT[k], dir, name);
+        if (!exists(path, NULL)) continue;
+        if (beside_sdk_ours(mark, path)) vfs_delete(VFS_SD, path);
+        else app_log("DLC: %s isn't SeedSwap's any more, so it stays", path);
+    }
+    snprintf(path, sizeof(path), "%s/exefs/%s.part", dir, name);
+    if (exists(path, NULL)) vfs_delete(VFS_SD, path);
+    snprintf(path, sizeof(path), "%s/" KLFS_DLC_MARK, dir);
+    vfs_delete(VFS_SD, path);
+    beside_tidy(dir);
+    app_log("DLC: taken out of %s", dir);
+    free(list);
+    free(adding);
+    free(mark);
+}
+
+void dlc_code_free(DlcCode *c) {
+    free(c->main);
+    free(c->sdk);
+    free(c->built);
+    memset(c, 0, sizeof(*c));
+}
+
+bool dlc_code_answers(DlcCode *c) {
+    NsoImage main_nso = {0}, sdk_nso = {0};
+    AocSites s;
+    char why[300];
+    bool ok = !load_code(c->main, c->main_size, &main_nso, why, sizeof(why)) &&
+              !nso_load(c->sdk, c->sdk_size, &sdk_nso, why, sizeof(why)) &&
+              aoc_locate(&sdk_nso, &main_nso, &s, why, sizeof(why)) &&
+              aoc_check(&sdk_nso, &s, c->built, c->nbuilt, why, sizeof(why));
+    nso_free(&main_nso);
+    nso_free(&sdk_nso);
+    return ok;
+}
+
+static bool beside_put(NewPack *p, const char *path, ProgressFn cb, float from, float to, char *err, size_t errn) {
+    char part[320];
+    snprintf(part, sizeof(part), "%s.part", path);
+    if (exists(part, NULL)) vfs_delete(VFS_SD, part);
+    bool made = vfs_create(VFS_SD, part, (int64_t)p->pkg.image_size) == 0, split = made && klfs_split(part);
+    if (!made || split) {
+        if (split) vfs_delete(VFS_SD, part);
+        if (split || p->pkg.image_size > 0xFFFFFFFFull)
+            snprintf(err, errn, "%s is over 4 GB, which a FAT32 SD card can't hold in one file. An exFAT card can.",
+                     p->name);
+        else snprintf(err, errn, "%s could not be created: %s", part, vfs_last_error());
+        return false;
+    }
+    float mid = from + 0.7f * (to - from);
+    Copying cp = {cb, p->name, from, mid};
+    VfsFile *f = vfs_open(VFS_SD, part, true), *src = p->pkg.image ? NULL : vfs_open(VFS_SD, p->path, false);
+    bool ok = f && (p->pkg.image || src);
+    if (!ok) snprintf(err, errn, "%s could not be opened: %s", f ? p->path : part, vfs_last_error());
+    if (ok && p->pkg.image) {
+        sha256(p->pkg.image, p->pkg.image_size, p->sha);
+        for (size_t at = 0; ok && at < p->pkg.image_size; at += CHUNK) {
+            size_t n = p->pkg.image_size - at < CHUNK ? p->pkg.image_size - at : CHUNK;
+            ok = vfs_write(f, (int64_t)at, p->pkg.image + at, n) == 0 && copy_progress(&cp, at + n, p->pkg.image_size);
+        }
+        if (!ok) snprintf(err, errn, "%s could not be written: %s", part, vfs_last_error());
+    } else if (ok && p->nup) {
+        nup_set_reader(p->nup, vfs_cb, src);
+        ok = nup_romfs_write(p->nup, p->nup_title, rf_write, f, 0, p->sha, copy_progress, &cp, err, errn);
+        nup_set_reader(p->nup, vfs_cb, NULL);
+    } else if (ok)
+        ok = dlcpkg_copy(&p->pkg, vfs_cb, src, rf_write, f, 0, p->sha, copy_progress, &cp, err, errn);
+    if (src) vfs_close(src);
+    if (ok && vfs_flush(f)) {
+        snprintf(err, errn, "%s could not be written: %s", part, vfs_last_error());
+        ok = false;
+    }
+    if (f) vfs_close(f);
+    uint8_t got[32];
+    bool cancelled = false;
+    if (ok && (f = vfs_open(VFS_SD, part, false))) {
+        ok = vfs_size(f) == (int64_t)p->pkg.image_size &&
+             sha_region(f, 0, (int64_t)p->pkg.image_size, got, cb, p->name, mid, to, &cancelled) &&
+             !memcmp(got, p->sha, 32);
+        vfs_close(f);
+        if (!ok) snprintf(err, errn, cancelled ? "Stopped." : "%s did not read back from the SD card as written.", part);
+    }
+    if (ok && vfs_rename(VFS_SD, part, path)) {
+        snprintf(err, errn, "%s could not be moved into place: %s", part, vfs_last_error());
+        ok = false;
+    }
+    if (!ok) vfs_delete(VFS_SD, part);
+    return ok;
+}
+
+static bool beside_sdk(const char *dir, const char *name, const uint8_t *sdk, size_t n, char *err, size_t errn) {
+    char path[300], part[320], folder[300];
+    snprintf(folder, sizeof(folder), "%s/exefs", dir);
+    snprintf(path, sizeof(path), "%s/%s", folder, name);
+    snprintf(part, sizeof(part), "%s.part", path);
+    if (exists(part, NULL)) vfs_delete(VFS_SD, part);
+    VfsFile *f = mkdirs(VFS_SD, folder) && vfs_create(VFS_SD, part, (int64_t)n) == 0 ? vfs_open(VFS_SD, part, true) : NULL;
+    bool ok = f != NULL;
+    for (size_t at = 0; ok && at < n; at += CHUNK) ok = vfs_write(f, (int64_t)at, sdk + at, n - at < CHUNK ? n - at : CHUNK) == 0;
+    ok = ok && vfs_flush(f) == 0;
+    if (f) vfs_close(f);
+    uint8_t want[32], got[32];
+    sha256(sdk, n, want);
+    ok = ok && file_sha(part, got) && !memcmp(want, got, 32);
+    if (ok && exists(path, NULL)) ok = vfs_delete(VFS_SD, path) == 0;
+    ok = ok && vfs_rename(VFS_SD, part, path) == 0;
+    if (!ok) {
+        snprintf(err, errn, "%s could not be written: %s", path, vfs_last_error());
+        vfs_delete(VFS_SD, part);
+    }
+    return ok;
+}
+
+static bool beside_write(const char *dir, const char *text) {
+    char path[300];
+    snprintf(path, sizeof(path), "%s/" KLFS_DLC_MARK, dir);
+    return mkdirs(VFS_SD, dir) && write_text(VFS_SD, path, text);
+}
+
+int dlc_beside_add(const char *dir, DlcCode *code, const char *const *paths, int npaths, const char *keys_path,
+                   uint64_t program_id, uint32_t version, bool check_only, ProgressFn cb, DlcBeside *out, char *err,
+                   size_t errn) {
+    memset(out, 0, sizeof(*out));
+    err[0] = 0;
+    int r = -1, np_cap = 0, npacks = 0, take = 0, count = 0, have_n = 0;
+    NewPack *np = NULL;
+    uint64_t *have = NULL;
+    int *indices = NULL;
+    uint8_t *new_sdk = NULL;
+    size_t new_size = 0;
+    bool started = false;
+    char *mark = beside_read(dir), *old = mark ? ini_dup(mark, "dlc") : NULL, *text = NULL, *adding = NULL, *all = NULL;
+    char sdk_path[300], hex[65];
+    char *keys = keys_read(keys_path);
+    snprintf(sdk_path, sizeof(sdk_path), "%s/exefs/%s", dir, code->sdk_name);
+    int room = old ? count_ids(old) : 0;
+    if (!(have = malloc(((size_t)room + 1) * sizeof(*have)))) {
+        snprintf(err, errn, "Not enough memory.");
+        goto out;
+    }
+    have_n = old ? parse_ids(old, have, room) : 0;
+    for (int k = 0; k < npaths; k++) {
+        const char *base = strrchr(paths[k], '/');
+        const char *file = base ? base + 1 : paths[k];
+        VfsFile *f = vfs_open(VFS_SD, paths[k], false);
+        if (!f) {
+            snprintf(err, errn, "%s could not be opened.", file);
+            goto out;
+        }
+        char why[300] = "";
+        bool is_nup = is_nup_file(f);
+        Nup *nup = is_nup ? nup_open(vfs_cb, f, (uint64_t)vfs_size(f), why, sizeof(why)) : NULL;
+        int subs = is_nup ? (nup ? nup_addon_count(nup) : 0) : 1;
+        if (is_nup && nup && !subs) snprintf(why, sizeof(why), "this .nup holds a game, not DLC.");
+        if (!is_nup && !keys) snprintf(why, sizeof(why), "prod.keys is needed for DLC (SD:/switch/prod.keys).");
+        if (why[0] || !grow_packs(&np, &np_cap, npacks + subs)) {
+            if (nup) nup_close(nup);
+            vfs_close(f);
+            snprintf(err, errn, "%s: %s", file, why[0] ? why : "not enough memory.");
+            goto out;
+        }
+        for (int a = 0; a < subs; a++) {
+            NewPack *p = &np[npacks++];
+            p->path = paths[k];
+            p->nup = nup;
+            p->owns_nup = nup && !a;
+            if (!(nup ? nup_pack_fill(nup, nup_addon(nup, a), p, why, sizeof(why))
+                      : dlcpkg_read(vfs_cb, f, (uint64_t)vfs_size(f), keys, &p->pkg, why, sizeof(why)))) {
+                vfs_close(f);
+                snprintf(err, errn, "%s: %s", file, why);
+                goto out;
+            }
+            p->index = beside_index(p->pkg.title_id, program_id);
+            const char *known = dlc_known_name(p->pkg.title_id);
+            if (known[0]) snprintf(p->name, sizeof(p->name), "%s", known);
+            else snprintf(p->name, sizeof(p->name), "add-on content %d", p->index);
+            if (!dlc_for_game(p->pkg.application_id, program_id) || p->index < 0 || p->index > AOC_MAX_INDEX) continue;
+            bool in = false;
+            for (int i = 0; i < have_n && !in; i++) in = dlc_same_id(have[i], p->pkg.title_id, program_id);
+            for (int i = 0; i < code->nbuilt && !in; i++) in = code->built[i] == p->index;
+            for (int i = 0; i < npacks - 1 && !in; i++)
+                in = np[i].take && dlc_same_id(np[i].pkg.title_id, p->pkg.title_id, program_id);
+            if (in) continue;
+            if (p->pkg.required_version > version) {
+                out->left_out++;
+                if (p->pkg.required_version > out->needs) out->needs = p->pkg.required_version;
+                continue;
+            }
+            char msg[420] = "";
+            DlcVerdict v = judge_new(&p->pkg, p->name, NULL, 0, paths, npaths, p->path, keys, msg, sizeof(msg));
+            if (v == DLC_REFUSE) {
+                vfs_close(f);
+                snprintf(err, errn, "%s", msg);
+                goto out;
+            }
+            if (v == DLC_WARN) {
+                app_log("DLC: %s", msg);
+                snprintf(out->warning, sizeof(out->warning), "%s", msg);
+            }
+            p->take = true;
+            take++;
+            out->bytes += (int64_t)p->pkg.image_size;
+        }
+        vfs_close(f);
+    }
+    if (!take) {
+        r = 0;
+        goto out;
+    }
+    static const char *const OTHERS[] = {"exefs.nsp", "exefs" KLFS_OWN_SUFFIX, "romfs" KLFS_OWN_SUFFIX,
+                                         "sdk" KLFS_OWN_SUFFIX, "nnSdk" KLFS_OWN_SUFFIX};
+    for (int k = 0; k < 5; k++) {
+        char path[300];
+        snprintf(path, sizeof(path), "%s/%s", dir, OTHERS[k]);
+        if (!exists(path, NULL)) continue;
+        snprintf(err, errn, k ? "Another game is switched into this one. Switch it back to itself first."
+                              : "SD:%s holds other code for this game. Switch it back or move it away first.", path);
+        goto out;
+    }
+    if (exists(sdk_path, NULL) && !beside_sdk_ours(mark, sdk_path)) {
+        snprintf(err, errn, "SD:%s is there already and isn't SeedSwap's. Move it away first.", sdk_path);
+        goto out;
+    }
+    for (int k = 0; k < npacks; k++) {
+        char path[300];
+        if (!np[k].take) continue;
+        beside_image(dir, "romfs", np[k].index, path, sizeof(path));
+        char *left = mark ? ini_dup(mark, "adding") : NULL;
+        bool ours = left && id_listed(left, np[k].pkg.title_id);
+        free(left);
+        if (exists(path, NULL) && !ours) {
+            snprintf(err, errn, "SD:%s is there already and isn't SeedSwap's. Move it away first.", path);
+            goto out;
+        }
+    }
+    int64_t space = vfs_free_space(VFS_SD);
+    if (space >= 0 && space < out->bytes + (int64_t)code->sdk_size + 64 * 1024 * 1024) {
+        char need[32], free_now[32];
+        fmt_bytes(out->bytes + (int64_t)code->sdk_size + 64 * 1024 * 1024, need, sizeof(need));
+        fmt_bytes(space, free_now, sizeof(free_now));
+        snprintf(err, errn, "The DLC needs %s on the SD card; %s is free.", need, free_now);
+        goto out;
+    }
+    indices = malloc(((size_t)code->nbuilt + (size_t)have_n + (size_t)take + 1) * sizeof(*indices));
+    all = calloc(1, 17 * ((size_t)have_n + (size_t)take) + 1);
+    adding = calloc(1, 17 * (size_t)take + 1);
+    if (!indices || !all || !adding) {
+        snprintf(err, errn, "Not enough memory.");
+        goto out;
+    }
+    for (int i = 0; i < code->nbuilt; i++) indices[count++] = code->built[i];
+    for (int i = 0; i < have_n; i++) {
+        sprintf(all + strlen(all), "%s%016llx", all[0] ? "," : "", (unsigned long long)have[i]);
+        indices[count++] = beside_index(have[i], program_id);
+    }
+    for (int k = 0; k < npacks; k++) {
+        if (!np[k].take) continue;
+        sprintf(all + strlen(all), "%s%016llx", all[0] ? "," : "", (unsigned long long)np[k].pkg.title_id);
+        sprintf(adding + strlen(adding), "%s%016llx", adding[0] ? "," : "", (unsigned long long)np[k].pkg.title_id);
+        indices[count++] = np[k].index;
+    }
+    DlcResult res;
+    memset(&res, 0, sizeof(res));
+    if (!patch_sdk(code->main, code->main_size, code->sdk, code->sdk_size, indices, count, &new_sdk, &new_size, &res, cb,
+                   0, 0.1f, err, errn))
+        goto out;
+    if (check_only) {
+        r = take;
+        goto out;
+    }
+    uint8_t sha[32];
+    sha256(new_sdk, new_size, sha);
+    hexs(sha, 32, hex);
+    text = strdup(mark ? mark : "");
+    ini_set(&text, "sdk", code->sdk_name);
+    ini_set(&text, "adding", adding);
+    ini_set(&text, "adding_sha256", hex);
+    if (mark) {
+        char *left = ini_dup(mark, "adding");
+        beside_drop_images(dir, program_id, left, old);
+        free(left);
+    }
+    started = true;
+    char folder[300];
+    snprintf(folder, sizeof(folder), "%s/romfs/" AOC_DIRECTORY, dir);
+    if (!text || !beside_write(dir, text) || !mkdirs(VFS_SD, folder)) {
+        snprintf(err, errn, "SD:%s could not be written: %s", dir, vfs_last_error());
+        goto out;
+    }
+    int64_t done = 0;
+    for (int k = 0; k < npacks; k++) {
+        char path[300];
+        if (!np[k].take) continue;
+        beside_image(dir, "romfs", np[k].index, path, sizeof(path));
+        float from = 0.1f + 0.85f * (float)((double)done / (double)(out->bytes ? out->bytes : 1));
+        done += (int64_t)np[k].pkg.image_size;
+        float to = 0.1f + 0.85f * (float)((double)done / (double)(out->bytes ? out->bytes : 1));
+        if (!beside_put(&np[k], path, cb, from, to, err, errn)) goto out;
+    }
+    if (cb && !cb(0.96f, "Adding the DLC to the game")) {
+        snprintf(err, errn, "Stopped.");
+        goto out;
+    }
+    if (!beside_sdk(dir, code->sdk_name, new_sdk, new_size, err, errn)) goto out;
+    ini_set(&text, "dlc", all);
+    ini_set(&text, "sdk_sha256", hex);
+    ini_set(&text, "adding", NULL);
+    ini_set(&text, "adding_sha256", NULL);
+    if (!beside_write(dir, text)) {
+        snprintf(err, errn, "SD:%s could not be written: %s", dir, vfs_last_error());
+        goto out;
+    }
+    app_log("DLC: %d add-on%s beside %016llx in %s (%d in all): %d sdk instructions, mount \"%s\", %lld bytes", take,
+            take == 1 ? "" : "s", (unsigned long long)program_id, dir, count, res.changed, res.mount_name,
+            (long long)out->bytes);
+    r = take;
+out:
+    if (r < 0 && started) {
+        beside_drop_images(dir, program_id, adding, NULL);
+        bool put_back = true;
+        if (have_n && !beside_sdk_ours(mark, sdk_path)) {
+            uint8_t *old_sdk = NULL, sha2[32];
+            size_t old_size = 0;
+            DlcResult res2;
+            char e2[300], hex2[65];
+            memset(&res2, 0, sizeof(res2));
+            put_back = patch_sdk(code->main, code->main_size, code->sdk, code->sdk_size, indices, count - take, &old_sdk,
+                                 &old_size, &res2, NULL, 0, 1, e2, sizeof(e2)) &&
+                       beside_sdk(dir, code->sdk_name, old_sdk, old_size, e2, sizeof(e2));
+            if (put_back) {
+                sha256(old_sdk, old_size, sha2);
+                hexs(sha2, 32, hex2);
+                ini_set(&mark, "sdk_sha256", hex2);
+            } else app_log("ERROR DLC: %s could not be put back: %s", sdk_path, e2);
+            free(old_sdk);
+        } else if (!have_n && exists(sdk_path, NULL)) vfs_delete(VFS_SD, sdk_path);
+        if (have_n && put_back) beside_write(dir, mark);
+        else {
+            char path[300];
+            if (have_n) dlc_beside_clear(dir, program_id);
+            snprintf(path, sizeof(path), "%s/" KLFS_DLC_MARK, dir);
+            if (exists(path, NULL)) vfs_delete(VFS_SD, path);
+            beside_tidy(dir);
+        }
+    }
+    for (int k = 0; np && k < npacks; k++) {
+        dlcpkg_free(&np[k].pkg);
+        if (np[k].owns_nup) nup_close(np[k].nup);
+    }
+    free(np);
+    if (keys) {
+        memset(keys, 0, strlen(keys));
+        free(keys);
+    }
+    free(have);
+    free(indices);
+    free(new_sdk);
+    free(mark);
+    free(old);
+    free(text);
+    free(adding);
+    free(all);
+    if (r < 0) app_log("DLC: not added beside %016llx: %s", (unsigned long long)program_id, err);
+    return r;
 }

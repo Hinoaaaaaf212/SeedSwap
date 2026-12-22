@@ -293,8 +293,7 @@ struct MtpJob {
         bool prebuild_disabled = vfs_stat(VFS_SD, no_prebuild_marker, NULL, NULL) == 0;
         if (!addon_count && !prebuild_disabled) {
             char pb_err[240] = "";
-            uint64_t code = plan.programs[0].code_image_size;
-            size_t code_capacity = stage_image_size((size_t)std::max(code, std::min<uint64_t>(code * 4, 144u << 20)));
+            uint64_t code_capacity = home_prebuild_code_room(plan.programs[0].code_image_size);
             prebuild = home_prebuild_start(where, plan.programs[0].program_id, plan.programs[0].romfs_size,
                                            code_capacity, pb_err, sizeof(pb_err));
             if (!prebuild) app_log("MTP: parallel HOME write unavailable: %s", pb_err);

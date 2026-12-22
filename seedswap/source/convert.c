@@ -192,6 +192,9 @@ bool convert_plan(const Library *L, const char *base_path, const char *update_pa
             dumps_close(&d);
             return false;
         }
+        char e2[200];
+        if (!nup_exefs_image_capacity(d.nup, t, &c->code_image_size, e2, sizeof(e2))) c->code_image_size = 0;
+        plan->addons = nup_addon_count(d.nup);
         c->library = library_index(L, c->program_id);
         c->relation = c->library >= 0 ? lib_version_relation(&L->games[c->library], (int64_t)t->version) : VER_UNKNOWN;
         plan->sd_free = vfs_free_space(VFS_SD);
@@ -314,7 +317,7 @@ const char *convert_blocker(const Library *L, const ConvertPlan *plan, int progr
             return why;
         }
     }
-    uint64_t need = c->romfs_size * (c->romfs_packed ? 2 : 1) + STAGE_EXEFS_PAD + 64ull * 1024 * 1024;
+    uint64_t need = (plan->direct ? 0 : c->romfs_size * (c->romfs_packed ? 2 : 1)) + STAGE_EXEFS_PAD + 64ull * 1024 * 1024;
     if (plan->sd_free >= 0 && (uint64_t)plan->sd_free < need) {
         snprintf(why, sizeof(why), "Not enough room on the SD card: the game needs %.2f GB while it is built, %.2f GB are "
                  "free.%s", (double)need / 1e9, (double)plan->sd_free / 1e9,
@@ -882,7 +885,7 @@ static bool convert_run_impl(Library *L, const ConvertPlan *plan, int program, b
     for (int i = 0; i < np; i++)
         if (progs[i].index == c->index) pi = i;
     const NupTitle *nt = d.nup ? nup_newest(d.nup) : NULL;
-    bool direct_romfs = direct_home && stream && tee_write && d.nup && nup_addon_count(d.nup) == 0;
+    bool direct_romfs = direct_home && tee_write && d.nup && nup_addon_count(d.nup) == 0;
     char id[24], gdir[160], folder[160], path[300], part_romfs[300], part_exefs[300];
     snprintf(id, sizeof(id), "%016llx", (unsigned long long)c->program_id);
     snprintf(gdir, sizeof(gdir), "%s/%s", GAMES_DIR, id);
@@ -922,7 +925,7 @@ static bool convert_run_impl(Library *L, const ConvertPlan *plan, int program, b
     RomfsResult rr = {0};
     bool romfs_done = false;
     StreamDlc stream_dlc = {0};
-    if (d.nup && stream) {
+    if (d.nup && (stream || direct_romfs)) {
         if (!mkdirs(VFS_SD, gdir)) {
             snprintf(err, errn, "%s could not be created (%s).", gdir, vfs_last_error());
             goto done;
@@ -1067,6 +1070,11 @@ static bool convert_run_impl(Library *L, const ConvertPlan *plan, int program, b
         if (!strcmp(fixes[i].id, "md2-cache-storage")) own |= FIX_HOST_CACHE1 | FIX_HOST_CACHE2;
         if (!strcmp(fixes[i].id, "auto-startup-logo")) own |= FIX_HOST_LOGO;
     }
+    FixRecord version_fix;
+    if (fixes_version(sdk_mods, nsdk_mods, c->program_id, have_ctl ? ctl.display_version : "", &version_fix, &changed))
+        app_log("convert %s: the game gets its own version number (%s)", id, version_fix.note);
+    else
+        app_log("convert %s: version number left to the host: %s", id, version_fix.reason);
     FixRecord host_fix[3];
     int nhost = fixes_host_sdk(c->program_id, sdk_mods, nsdk_mods, own, host_fix, 3, &changed);
     changed &= nmods < 32 ? (1u << nmods) - 1 : ~0u;
@@ -1415,6 +1423,11 @@ done:
 bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_older, const char *keys_path, ProgressFn cb,
                  ConvertResult *res, char *err, size_t errn) {
     return convert_run_impl(L, plan, program, allow_older, keys_path, NULL, NULL, NULL, false, cb, res, err, errn);
+}
+
+bool convert_run_direct(Library *L, const ConvertPlan *plan, int program, const char *keys_path, NupWriteFn write,
+                        void *user, ProgressFn cb, ConvertResult *res, char *err, size_t errn) {
+    return convert_run_impl(L, plan, program, false, keys_path, NULL, write, user, true, cb, res, err, errn);
 }
 
 bool convert_run_stream(Library *L, const ConvertPlan *plan, int program, bool allow_older, const char *keys_path,

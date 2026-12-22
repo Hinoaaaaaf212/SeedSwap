@@ -14,7 +14,7 @@ typedef struct {
     bool update;
     bool addon;
     bool merged_romfs;
-    uint32_t root, exefs, romfs;
+    uint32_t root, exefs, romfs, romfs_below;
     uint64_t record_offset;
     uint32_t record_size;
 } NupTitle;

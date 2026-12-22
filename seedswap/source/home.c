@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "home.h"
+#include "aoc.h"
+#include "dlc_game.h"
 #include "home_prebuild.h"
 #include "wb.h"
 #include "sigcmd.h"
@@ -544,6 +546,9 @@ static bool parse_install(const char *text, HomeInstall *out) {
         uint8_t k[16];
         if (!strncmp(l, "key=", 4) && unhex(l + 4, k, 16) && k[12] == META_AOC) out->dlc++;
     }
+    char dir[64];
+    klfs_dir(out->app_id, dir, sizeof(dir));
+    out->dlc += dlc_beside_count(dir);
     return out->app_id != 0;
 }
 
@@ -1013,6 +1018,7 @@ static bool undo(uint64_t app, const char *text, bool record, char *err, size_t 
     char sdir[64];
     klfs_dir(app, sdir, sizeof(sdir));
     stand_clear(sdir, "home");
+    dlc_beside_clear(sdir, app);
     char dir[SS_PATH_MAX + 32];
     kept_dir(app, dir, sizeof(dir));
     if (vfs_stat(VFS_SD, dir, NULL, NULL) == 0 && vfs_rmtree(VFS_SD, dir))
@@ -3001,6 +3007,11 @@ bool home_install(const char *base_path, const char *update_path, const char *ke
         goto close;
     }
     wrote = true;
+    {
+        char dir[64];
+        klfs_dir(app, dir, sizeof(dir));
+        dlc_beside_clear(dir, app);
+    }
     app_log("HOME: installing %016llx v%u %s: %d files, %lld bytes, %d with a title key", (unsigned long long)app,
             j->info.version, home_where_name(where), j->info.contents, (long long)j->info.bytes, j->info.converted);
     int64_t done = 0;
@@ -3346,7 +3357,9 @@ bool home_dlc_has(uint64_t app, uint64_t dlc) {
     for (int i = 0; b && i < nb && !has; i++) has = rd64(b + 24 * i) == dlc && b[24 * i + 12] == META_AOC;
     free(b);
     free(t);
-    return has;
+    char dir[64];
+    klfs_dir(app, dir, sizeof(dir));
+    return has || dlc_beside_has(dir, app, dlc);
 }
 
 typedef struct {
@@ -3461,6 +3474,230 @@ static bool dlc_pass(uint64_t app, uint32_t game, const char *const *paths, int 
     return ok;
 }
 
+typedef struct {
+    uint8_t id[16];
+    uint8_t *head;
+    size_t head_size;
+} Installed;
+
+static int installed_read(void *user, uint64_t off, void *buf, size_t n) {
+    const Installed *f = user;
+    uint8_t *out = buf;
+    if (off < f->head_size) {
+        size_t k = f->head_size - (size_t)off < n ? f->head_size - (size_t)off : n;
+        memcpy(out, f->head + off, k);
+        out += k;
+        off += k;
+        n -= k;
+    }
+    return n && home_content_read(f->id, (int64_t)(off - f->head_size), out, n) ? -1 : 0;
+}
+
+typedef struct {
+    Installed f;
+    Pkg *pkg;
+    Nca nca;
+} Opened;
+
+static void opened_close(Opened *o) {
+    if (o->pkg) {
+        nca_close(&o->nca);
+        pkg_close(o->pkg);
+    }
+    free(o->f.head);
+    memset(o, 0, sizeof(*o));
+}
+
+static bool opened_program(Opened *o, const uint8_t id[16], const char *keys) {
+    char name[48], e2[300];
+    int64_t size = 0;
+    memset(o, 0, sizeof(*o));
+    if (home_content_size(id, &size) || size < 0xc00) return false;
+    memcpy(o->f.id, id, 16);
+    hex(id, 16, name);
+    strcat(name, ".nca");
+    StagePfsFile f = {name, NULL, (size_t)size};
+    o->f.head_size = stage_pfs0_header(&f, 1, NULL);
+    if (!(o->f.head = malloc(o->f.head_size))) return false;
+    stage_pfs0_header(&f, 1, o->f.head);
+    o->pkg = pkg_open_loose(installed_read, &o->f, o->f.head_size + (uint64_t)size, keys, e2, sizeof(e2));
+    if (o->pkg && o->pkg->count && o->pkg->entries[0].nca && o->pkg->entries[0].content_type == NCA_PROGRAM &&
+        nca_open(o->pkg, 0, &o->nca, e2, sizeof(e2)))
+        return true;
+    if (o->pkg) pkg_close(o->pkg);
+    o->pkg = NULL;
+    opened_close(o);
+    return false;
+}
+
+static bool opened_file(Opened *o, const char *name, uint8_t **out, size_t *size) {
+    NcaSection s;
+    uint64_t at, sz;
+    if (!exefs_file(&o->nca, &s, name, &at, &sz, NULL, NULL) || sz < 0x100 || sz > 256u * 1024 * 1024) return false;
+    uint8_t *b = malloc((size_t)sz);
+    if (!b || !nca_section_read(&o->nca, &s, at, b, (size_t)sz)) {
+        free(b);
+        return false;
+    }
+    free(*out);
+    *out = b;
+    *size = (size_t)sz;
+    return true;
+}
+
+static bool opened_sdk(Opened *o, uint8_t **out, size_t *size, char name[8]) {
+    strcpy(name, "sdk");
+    if (opened_file(o, name, out, size)) return true;
+    strcpy(name, "nnSdk");
+    return opened_file(o, name, out, size);
+}
+
+typedef struct {
+    Nca *n;
+    NcaSection s;
+    uint64_t at, size;
+} InstalledRomfs;
+
+static int installed_romfs_read(void *user, uint64_t off, void *buf, size_t n) {
+    InstalledRomfs *r = user;
+    return off > r->size || n > r->size - off || !nca_section_read(r->n, &r->s, r->at + off, buf, n) ? -1 : 0;
+}
+
+static bool installed_code(uint64_t app, const char *ini, const char *keys, DlcCode *code, char *err, size_t errn) {
+    memset(code, 0, sizeof(*code));
+    uint64_t program = 0;
+    uint8_t id[16], best[16];
+    bool patch = false, ok = false;
+    for (const char *l = ini; l && *l; l = strchr(l, '\n') ? strchr(l, '\n') + 1 : NULL) {
+        Opened o;
+        if (strncmp(l, "content=", 8) || !unhex(l + 8, id, 16) || !opened_program(&o, id, keys)) continue;
+        NcaSection s;
+        bool is_patch = nca_section(&o.nca, 0, 0, &s) && s.encryption != 1 && s.encryption != 3;
+        uint64_t p = o.pkg->entries[0].program_id;
+        if (!program || p < program || (p == program && is_patch && !patch)) {
+            program = p;
+            patch = is_patch;
+            memcpy(best, id, 16);
+        }
+        opened_close(&o);
+    }
+    Opened o;
+    if (!program || !opened_program(&o, best, keys)) {
+        snprintf(err, errn, "The code of the installed game can't be read.");
+        return false;
+    }
+    if (!opened_file(&o, "main", &code->main, &code->main_size) ||
+        !opened_sdk(&o, &code->sdk, &code->sdk_size, code->sdk_name)) {
+        snprintf(err, errn, "The code of the installed game can't be read (no main or sdk).");
+        goto done;
+    }
+    InstalledRomfs r = {.n = &o.nca};
+    if (nca_section(&o.nca, 0, 0, &r.s) && !r.s.sparse && (r.s.encryption == 1 || r.s.encryption == 3) &&
+        !memcmp(r.s.fs + 8, "IVFC", 4)) {
+        uint32_t layers = rd32(r.s.fs + 0x14);
+        uint8_t header[0x50];
+        if (layers >= 2 && layers <= 7) {
+            const uint8_t *l = r.s.fs + 0x18 + 0x18 * (layers - 2);
+            r.at = rd64(l);
+            r.size = rd64(l + 8);
+            if (r.at <= r.s.end - r.s.start && r.size <= r.s.end - r.s.start - r.at &&
+                installed_romfs_read(&r, 0, header, sizeof(header)) == 0)
+                code->nbuilt = romfs_aoc_indices(installed_romfs_read, &r, header, &code->built);
+            else code->nbuilt = -1;
+        }
+    }
+    if (code->nbuilt < 0) {
+        snprintf(err, errn, "The files of the installed game can't be read.");
+        code->nbuilt = 0;
+        goto done;
+    }
+    if (code->nbuilt && !dlc_code_answers(code)) {
+        snprintf(err, errn, "The installed game holds DLC SeedSwap doesn't know. Add the game to HOME again first.");
+        goto done;
+    }
+    ok = true;
+    for (const char *l = ini; ok && l && *l; l = strchr(l, '\n') ? strchr(l, '\n') + 1 : NULL) {
+        Opened q;
+        if (strncmp(l, "content=", 8) || !unhex(l + 8, id, 16) || !memcmp(id, best, 16) || !opened_program(&q, id, keys))
+            continue;
+        uint8_t *sdk = NULL;
+        size_t n = 0;
+        char name[8];
+        if (q.pkg->entries[0].program_id != program && opened_sdk(&q, &sdk, &n, name) &&
+            (strcmp(name, code->sdk_name) || n != code->sdk_size || memcmp(sdk, code->sdk, n))) {
+            snprintf(err, errn, "This game is made of several programs with different code, so its DLC can't be added "
+                     "on HOME.");
+            ok = false;
+        }
+        free(sdk);
+        opened_close(&q);
+    }
+done:
+    opened_close(&o);
+    if (!ok) dlc_code_free(code);
+    if (ok) app_log("HOME: %016llx: code of program %016llx read, %d DLC built in", (unsigned long long)app,
+                    (unsigned long long)program, code->nbuilt);
+    return ok;
+}
+
+static int dlc_beside_wanted(uint64_t app, const char *ini, const char *const *paths, int npaths, const char *keys,
+                             char *err, size_t errn) {
+    if (app >> 56 != 0x04) return 0;
+    char dir[64], e2[300];
+    klfs_dir(app, dir, sizeof(dir));
+    bool want = dlc_beside_count(dir) > 0;
+    for (int d = 0; d < npaths && !want; d++) {
+        if (nup_is_name(paths[d])) {
+            want = true;
+            break;
+        }
+        VfsFile *f = vfs_open(VFS_SD, paths[d], false);
+        Pkg *p = f ? pkg_open(vfs_cb, f, (uint64_t)vfs_size(f), keys, e2, sizeof(e2)) : NULL;
+        for (int k = 0; p && !want && pkg_meta(p, META_AOC, k); k++) {
+            uint64_t other = pkg_meta(p, META_AOC, k)->other_id;
+            want = other != app && dlc_for_game(other, app);
+        }
+        if (p) pkg_close(p);
+        if (f) vfs_close(f);
+    }
+    if (!want) return 0;
+    int n = 0, real = 0;
+    uint8_t *k = ini_keys(ini, &n);
+    for (int i = 0; k && i < n; i++) real += k[16 * i + 12] == META_AOC;
+    free(k);
+    k = ini_records(ini, "beside=", &n);
+    for (int i = 0; k && i < n; i++) real += k[24 * i + 12] == META_AOC;
+    free(k);
+    if (real) {
+        snprintf(err, errn, "This game already has DLC installed the usual way, which would stop working next to this "
+                 "one.");
+        return -1;
+    }
+    if (!klfs_serves(app)) {
+        snprintf(err, errn, "This DLC runs through kaiHEN's LayeredFS, which isn't on. SD:/kaihen/layeredfs/status.txt "
+                 "may say why.");
+        return -1;
+    }
+    return 1;
+}
+
+static int dlc_add_beside(uint64_t app, const HomeInstall *in, const char *ini, const char *const *paths, int npaths,
+                          const char *keys_path, const char *keys, bool check_only, ProgressFn cb, HomeDlcInfo *info,
+                          char *err, size_t errn) {
+    DlcCode code;
+    DlcBeside b;
+    char dir[64];
+    klfs_dir(app, dir, sizeof(dir));
+    if (!installed_code(app, ini, keys, &code, err, errn)) return -1;
+    int r = dlc_beside_add(dir, &code, paths, npaths, keys_path, app, in->version, check_only, cb, &b, err, errn);
+    dlc_code_free(&code);
+    info->bytes = b.bytes;
+    info->left_out = b.left_out;
+    info->needs = b.needs;
+    info->beside = true;
+    return r;
+}
+
 int home_dlc_add(uint64_t app, const char *const *paths, int npaths, const char *keys_path, bool check_only,
                  ProgressFn cb, HomeDlcInfo *info, char *err, size_t errn) {
     app &= ~0xfffull;
@@ -3498,6 +3735,12 @@ int home_dlc_add(uint64_t app, const char *const *paths, int npaths, const char 
     if (!keys) snprintf(err, errn, "prod.keys is needed for DLC (SD:/switch/prod.keys).");
     else if (!listed || !skip) snprintf(err, errn, "Not enough memory.");
     if (err[0] || !open_where(in.where, err, errn)) goto out;
+    int beside = dlc_beside_wanted(app, t, paths, npaths, keys, err, errn);
+    if (beside) {
+        if (beside > 0)
+            r = dlc_add_beside(app, &in, t, paths, npaths, keys_path, keys, check_only, cb, info, err, errn);
+        goto close;
+    }
     if (!dlc_pass(app, in.version, paths, npaths, keys, skip, ns, false, &p, info, NULL, NULL, NULL, err, errn))
         goto close;
     info->bytes = p.bytes;

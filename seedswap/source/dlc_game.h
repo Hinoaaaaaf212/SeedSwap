@@ -40,3 +40,26 @@ bool dlc_add_many_stream(const char *const *nsp_paths, int npaths, const char *k
                          DlcResult *out, char *err, size_t errn);
 bool dlc_remove(const char *folder, const char *game_dir, char *err, size_t errn);
 bool dlc_none(const char *folder, const char *game_dir, bool *done, char *err, size_t errn);
+
+typedef struct {
+    uint8_t *main, *sdk;
+    size_t main_size, sdk_size;
+    char sdk_name[8];
+    int *built, nbuilt;
+} DlcCode;
+
+typedef struct {
+    int64_t bytes;
+    int left_out;
+    uint32_t needs;
+    char warning[420];
+} DlcBeside;
+
+void dlc_code_free(DlcCode *c);
+bool dlc_code_answers(DlcCode *c);
+bool dlc_beside_has(const char *dir, uint64_t program_id, uint64_t dlc);
+int dlc_beside_count(const char *dir);
+void dlc_beside_clear(const char *dir, uint64_t program_id);
+int dlc_beside_add(const char *dir, DlcCode *code, const char *const *paths, int npaths, const char *keys_path,
+                   uint64_t program_id, uint32_t version, bool check_only, ProgressFn cb, DlcBeside *out, char *err,
+                   size_t errn);

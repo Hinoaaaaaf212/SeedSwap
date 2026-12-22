@@ -5,6 +5,7 @@
 #define KLFS_CONTENTS "/kaihen/contents"
 #define KLFS_FILES_WARN 12000
 #define KLFS_OWN_SUFFIX ".host"
+#define KLFS_DLC_MARK "dlc.seedswap"
 #define KLFS_NPDM_MARK "exefs.seedswap"
 
 bool klfs_covers(uint64_t program);
