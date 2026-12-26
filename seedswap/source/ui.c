@@ -3207,7 +3207,9 @@ static bool find_base_dump(const NspInfo *n, const NspInfo **base_out) {
         if (o == n && n->kind != NSP_UPDATE) continue;
         progress_cb(-1, o->name[0] ? o->name : o->file);
         for (int app_idx = 0; app_idx < APP_PICK_MAX; app_idx++) {
-            if (!convert_plan(&U.lib, o->path, NULL, U.keys_path, app_idx, &U.plan, err, sizeof(err))) break;
+            /* A failure for one application (e.g. no program in its
+               CNMT) does not rule out later applications in this dump. */
+            if (!convert_plan(&U.lib, o->path, NULL, U.keys_path, app_idx, &U.plan, err, sizeof(err))) continue;
             if (U.plan.app_id == nsp_base_id(n->title_id)) {
                 *base_out = o;
                 U.dlg = DLG_NONE;
@@ -3755,7 +3757,10 @@ static int home_update_for_app(int app_idx, char *err, size_t errn) {
     if (U.home_nup[0] || app_idx < 0 || app_idx >= U.app_pick_n || !U.app_rows[app_idx].title_id) return 0;
     char per_app[320];
     int pr = update_path_for_app(U.app_rows[app_idx].title_id, per_app, sizeof(per_app), err, errn);
-    if (pr > 0 && strcmp(per_app, U.home_base)) {
+    if (pr > 0) {
+        /* Any readable match is authoritative, including an embedded
+           patch in the base itself: don't fall through to the stale
+           paired update, which may be unreadable. */
         snprintf(U.home_update, sizeof(U.home_update), "%s", per_app);
         return 1;
     }
@@ -3893,10 +3898,12 @@ static void home_all_run(void) {
             snprintf(body + strlen(body), sizeof(body) - strlen(body), "%sSystem memory needs %s; %s is free.",
                      body[0] ? "\n" : "", need, free_txt);
         }
+        bool usb = U.home_all_usb;
         U.app_pick_usb = false;
         U.home_all_usb = false;
         message(C_WARN, "Not enough free space", "All %d games do not fit:\n%s\n\nNothing was added. Pick the games "
                 "individually, or free up space first.", U.home_queue_n, body);
+        if (usb) usb_kept();
         return;
     }
     U.home_results[0] = 0;
