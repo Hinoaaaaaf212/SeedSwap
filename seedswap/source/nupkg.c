@@ -755,6 +755,10 @@ bool nupkg_build_reader(NupReadFn read, void *user, uint64_t size, const char *n
         goto done;
     }
     snprintf(out_path, outn, "%s/%016llx.nsp", NUPKG_DIR, (unsigned long long)app_id);
+    if (!mkdirs(VFS_SD, NUPKG_DIR)) {
+        snprintf(err, errn, "%s cannot be written (%s).", out_path, vfs_last_error());
+        goto done;
+    }
     if (have_self) {
         snprintf(sidecar_path, sizeof(sidecar_path), "%s.codeinfo", out_path);
         if (vfs_stat(VFS_SD, sidecar_path, NULL, NULL) == 0) vfs_delete(VFS_SD, sidecar_path);
@@ -764,7 +768,7 @@ bool nupkg_build_reader(NupReadFn read, void *user, uint64_t size, const char *n
         }
     }
     if (vfs_stat(VFS_SD, out_path, NULL, NULL) == 0) vfs_delete(VFS_SD, out_path);
-    if (!mkdirs(VFS_SD, NUPKG_DIR) || vfs_create(VFS_SD, out_path, total) != 0 || !(out = vfs_open(VFS_SD, out_path, true))) {
+    if (vfs_create(VFS_SD, out_path, total) != 0 || !(out = vfs_open(VFS_SD, out_path, true))) {
         snprintf(err, errn, "%s cannot be written (%s).", out_path, vfs_last_error());
         goto done;
     }
