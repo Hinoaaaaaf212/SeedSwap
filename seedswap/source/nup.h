@@ -58,7 +58,7 @@ void nup_field_text(NupField field, char *out, size_t outn);
 NupField nup_preferred_name(NupField list);
 NupField nup_localized(NupField list, const char *tag, size_t len, const char *alias);
 bool nup_exefs(Nup *n, const NupTitle *t, uint64_t program_id, StageExefs *out, char *err, size_t errn);
-bool nup_exefs_image_capacity(const Nup *n, const NupTitle *t, uint64_t *size, char *err, size_t errn);
+bool nup_exefs_image_capacity(Nup *n, const NupTitle *t, uint64_t *size, char *err, size_t errn);
 uint32_t nup_name_hash(uint32_t parent, const uint8_t *name, size_t len);
 uint32_t nup_hash_count(uint32_t entries);
 bool nup_romfs_size(Nup *n, const NupTitle *t, uint64_t *size, char *err, size_t errn);

@@ -147,6 +147,35 @@ static NupStreamSpan *find_span(NupStream *s, uint64_t off, size_t n) {
     return NULL;
 }
 
+/* How far past read_pos the stream data is already safely held in the TOC cache or in spans.
+ * Small alignment gaps between cached spans are crossed as well; their bytes go into the history
+ * buffer when dropped so they remain readable if anything asks for them later. */
+#define NUP_STREAM_GAP_MAX 4096u
+
+static uint64_t cached_frontier_locked(NupStream *s) {
+    uint64_t at = s->read_pos, limit = s->write_pos;
+    bool progressed = true;
+    while (progressed && at < limit) {
+        progressed = false;
+        if (s->toc_data && at < s->toc_filled) {
+            uint64_t to = s->toc_filled < limit ? s->toc_filled : limit;
+            at = to;
+            progressed = true;
+            continue;
+        }
+        uint64_t best = at;
+        for (size_t i = 0; i < s->span_count; i++) {
+            NupStreamSpan *sp = &s->spans[i];
+            uint64_t end = sp->off + sp->filled;
+            if (end <= at || end > limit) continue;
+            uint64_t start = sp->off > at ? sp->off : at;
+            if (start - at <= NUP_STREAM_GAP_MAX && end > best) best = end;
+        }
+        if (best > at) { at = best; progressed = true; }
+    }
+    return at;
+}
+
 static void drop_locked(NupStream *s, uint64_t to) {
     uint64_t take = to - s->read_pos;
     s->ring_head = (s->ring_head + (size_t)take) % NUP_STREAM_RING_SIZE;
@@ -222,6 +251,16 @@ static void history_push(NupStream *s, uint64_t off, const void *buf, size_t n) 
     s->history_len += n;
 }
 
+static void history_drop_locked(NupStream *s, uint64_t to) {
+    uint64_t from = s->read_pos, take = to - from;
+    if (!take) return;
+    size_t at = (size_t)(from % NUP_STREAM_RING_SIZE);
+    size_t first = take < NUP_STREAM_RING_SIZE - at ? (size_t)take : NUP_STREAM_RING_SIZE - at;
+    history_push(s, from, s->ring + at, first);
+    if (take > first) history_push(s, from + first, s->ring, (size_t)(take - first));
+    drop_locked(s, to);
+}
+
 int nup_stream_read(void *user, uint64_t off, void *buf, size_t n) {
     NupStream *s = user;
     if (!s || off + n > s->size) return -1;
@@ -245,11 +284,22 @@ int nup_stream_read(void *user, uint64_t off, void *buf, size_t n) {
         }
     }
     if (sp) {
-        if (sp->filled != sp->size)
-            app_log("MTP stream: waiting span off=%llu filled=%llu size=%llu read=%llu write=%llu",
-                    (unsigned long long)sp->off, (unsigned long long)sp->filled, (unsigned long long)sp->size,
-                    (unsigned long long)s->read_pos, (unsigned long long)s->write_pos);
-        while (sp->filled != sp->size && !s->failed) {
+        /* A caller may only need a prefix of a cached span (e.g. the NSO header when sizing the HOME
+         * prebuild). Wait for just that prefix, then release the ring bytes it occupied so the transport
+         * can keep filling later spans; the full span remains available in sp->data for the converter. */
+        uint64_t need = off + n - sp->off;
+        if (sp->filled < need)
+            app_log("MTP stream: waiting span off=%llu filled=%llu need=%llu size=%llu read=%llu write=%llu",
+                    (unsigned long long)sp->off, (unsigned long long)sp->filled, (unsigned long long)need,
+                    (unsigned long long)sp->size, (unsigned long long)s->read_pos, (unsigned long long)s->write_pos);
+        while (sp->filled < need && !s->failed) {
+            /* While waiting for a later span, release ring bytes already copied into the TOC cache or earlier
+             * spans, otherwise a small ring can stall before the transport reaches this span. */
+            uint64_t frontier = cached_frontier_locked(s);
+            if (frontier > s->read_pos && frontier <= s->write_pos) {
+                history_drop_locked(s, frontier);
+                wake(s);
+            }
             if (s->ring_used == NUP_STREAM_RING_SIZE && sp->off + sp->filled >= s->write_pos) {
                 fail_locked(s, "The .nup keeps part of its code too far from the rest to install it while it arrives. "
                                "Copy it to the SD card and convert it there.");
@@ -257,8 +307,11 @@ int nup_stream_read(void *user, uint64_t off, void *buf, size_t n) {
             }
             condvarWait(&s->cv, &s->mutex);
         }
-        if (sp->filled == sp->size) {
+        if (sp->filled >= need) {
             memcpy(buf, sp->data + (off - sp->off), n);
+            uint64_t consumed = sp->off + need;
+            if (consumed > s->read_pos) drop_locked(s, consumed);
+            wake(s);
             mutexUnlock(&s->mutex);
             return 0;
         }
