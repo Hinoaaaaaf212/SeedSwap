@@ -57,8 +57,13 @@ static const char *base_name(const char *path) {
     return s ? s + 1 : path;
 }
 
+static bool g_update_mismatch;
+
+bool convert_update_mismatch(void) { return g_update_mismatch; }
+
 static bool dumps_open(const char *base_path, const char *update_path, const char *keys_path, int app_idx, Dumps *d,
                        char *err, size_t errn) {
+    g_update_mismatch = false;
     memset(d, 0, sizeof(*d));
     d->app_idx = app_idx;
     if (nup_is_name(base_path)) {
@@ -142,6 +147,7 @@ static bool dumps_open(const char *base_path, const char *update_path, const cha
         bool belongs = false;
         for (int k = 0; pkg_meta(d->update, META_PATCH, k); k++) belongs |= pkg_meta(d->update, META_PATCH, k)->other_id == app->title_id;
         if (!belongs) {
+            g_update_mismatch = true;
             pkg_describe(d->update, what, sizeof(what));
             snprintf(err, errn, "The update does not belong to the base game: %s holds %s, but the game is %016llx.",
                      base_name(update_path && update_path[0] ? update_path : base_path), what,

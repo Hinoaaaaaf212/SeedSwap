@@ -53,6 +53,10 @@ typedef struct NupStream NupStream;
 
 bool convert_plan(const Library *L, const char *base_path, const char *update_path, const char *keys_path, int app_idx,
                   ConvertPlan *plan, char *err, size_t errn);
+/* True when the most recent dumps_open() failed only because the update
+   holds no patch for the selected application (so a base-only retry is
+   safe); false for every other failure. */
+bool convert_update_mismatch(void);
 bool convert_plan_stream(const Library *L, NupStream *stream, ConvertPlan *plan, char *err, size_t errn);
 const char *convert_blocker(const Library *L, const ConvertPlan *plan, int program, bool allow_older);
 bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_older, const char *keys_path, ProgressFn cb,

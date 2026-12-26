@@ -1991,6 +1991,9 @@ static void run_action(void) {
         int n_successes = U.conv_success_n;
         char queue_failures[sizeof(U.conv_failures)], queue_successes[sizeof(U.conv_successes)];
         bool had_queue_failures = conv_queue_finish(queue_failures, sizeof(queue_failures), queue_successes, sizeof(queue_successes));
+        /* A truncated picker means games in this dump were never offered;
+           deleting its dumps would destroy them. */
+        bool truncated = U.app_pick_total > U.app_pick_n && U.app_pick_n > 1 && !strcmp(U.app_base, U.plan.base_path);
         char head[600], extra[sizeof(U.conv_failures) + sizeof(U.conv_successes) + 1024] = "", place[64] = "";
         if (n_successes > 1) {
             snprintf(head, sizeof(head), "%d games are in the library.", n_successes);
@@ -2013,6 +2016,10 @@ static void run_action(void) {
                      size, res.seconds / 60, res.seconds % 60, active ? when_text() : "Switch to it in the Library.");
             snprintf(U.dlg_title, sizeof(U.dlg_title), "%s %s", res.replaced ? "Updated:" : "Converted:", res.name);
         }
+        if (truncated)
+            snprintf(extra + strlen(extra), sizeof(extra) - strlen(extra),
+                     "\n\nOnly the first %d of %d games in this dump were picked; the rest were not converted.",
+                     U.app_pick_n, U.app_pick_total);
         U.del_bytes = 0;
         U.del_dlc = false;
         U.del_n = 0;
@@ -2025,8 +2032,8 @@ static void run_action(void) {
         int ndel = U.del_n;
         char freed[32];
         fmt_bytes(U.del_bytes, freed, sizeof(freed));
-        if (!ndel || had_queue_failures) {
-            message(had_queue_failures ? C_WARN : C_ACCENT, U.dlg_title, "%s\n\n%s", head, extra);
+        if (!ndel || had_queue_failures || truncated) {
+            message(had_queue_failures || truncated ? C_WARN : C_ACCENT, U.dlg_title, "%s\n\n%s", head, extra);
             break;
         }
         U.dlg = DLG_CONFIRM;
@@ -2863,12 +2870,20 @@ static int pkg_patch_for_app(const char *path, uint64_t app_id, uint32_t *versio
     return r;
 }
 
+/* Only dumps that could plausibly hold a patch for another application
+   are opened when matching updates; an unreadable base or DLC dump must
+   not abort the search. */
+static bool update_candidate(const NspInfo *o) {
+    return o->kind == NSP_UPDATE || o->with_update || title_unknown(o) || !strcmp(o->container, ".xci") ||
+           !strcmp(o->container, ".xcz");
+}
+
 static bool plan_newer_update(const NspInfo *base, int app_idx, char *err, size_t errn) {
     static ConvertPlan alt;
     for (int i = 0; i < U.nsp_count; i++) {
         NspInfo *o = &U.nsps[i];
         if (o != base && !o->inspected) nsp_inspect(o);
-        if (o == base || !o->ok || nup_is_name(o->path) || !strcmp(o->path, base->path)) continue;
+        if (o == base || !o->ok || !update_candidate(o) || nup_is_name(o->path) || !strcmp(o->path, base->path)) continue;
         if (U.plan.has_update && !strcmp(o->path, U.plan.update_path)) continue;
         uint32_t pv;
         char pe[400];
@@ -2952,7 +2967,7 @@ static int update_path_for_app(uint64_t app_id, char *out, size_t outn, char *er
     for (int i = 0; i < U.nsp_count; i++) {
         NspInfo *o = &U.nsps[i];
         if (!o->inspected) nsp_inspect(o);
-        if (!o->ok || nup_is_name(o->path)) continue;
+        if (!o->ok || !update_candidate(o) || nup_is_name(o->path)) continue;
         uint32_t v;
         char pe[400];
         int pr = pkg_patch_for_app(o->path, app_id, &v, pe, sizeof(pe));
@@ -3013,7 +3028,7 @@ static void convert_queue_next(void) {
     begin_progress("Reading the dumps");
     bool ok = !upd_unreadable &&
               convert_plan(&U.lib, U.app_base, upd, U.keys_path, app_idx, &U.plan, err, sizeof(err));
-    if (!ok && !upd_unreadable && upd && !strncmp(err, "The update does not belong to the base game", 43)) {
+    if (!ok && !upd_unreadable && upd && convert_update_mismatch()) {
         app_log("convert: application %d update %s does not belong; retrying base only", app_idx, upd);
         ok = convert_plan(&U.lib, U.app_base, NULL, U.keys_path, app_idx, &U.plan, err, sizeof(err));
     }
@@ -3048,7 +3063,10 @@ static bool find_base_dump(const NspInfo *n, const NspInfo **base_out) {
     for (int i = 0; i < U.nsp_count; i++) {
         NspInfo *o = &U.nsps[i];
         if (o != n && !o->inspected) nsp_inspect(o);
-        if (!title_unknown(o)) continue;
+        /* The selected dump itself may be self-contained: an update-kind
+           dump holding base CNMTs too is its own base. */
+        if (o != n && !title_unknown(o)) continue;
+        if (o == n && n->kind != NSP_UPDATE) continue;
         progress_cb(-1, o->name[0] ? o->name : o->file);
         for (int app_idx = 0; app_idx < APP_PICK_MAX; app_idx++) {
             if (!convert_plan(&U.lib, o->path, NULL, U.keys_path, app_idx, &U.plan, err, sizeof(err))) break;
@@ -3684,6 +3702,9 @@ static void home_all_run(void) {
     char usb_updates[APP_PICK_MAX][320];
     int usb_updates_n = 0;
     int64_t sum_sd = 0, sum_nand = 0;
+    /* A USB batch keeps the destination the user picked for the file, as
+       usb_game_resume() does for a single game; no SD-first fallback. */
+    HomeWhere usb_where = U.app_pick_usb_item.where == HOME_NAND ? HOME_NAND : HOME_SD;
     home_where_probe();
     for (int qi = 0; qi < U.home_queue_n; qi++) {
         const NspInfo *n = home_base_nsp();
@@ -3692,12 +3713,15 @@ static void home_all_run(void) {
         char ue[400];
         if (home_update_for_app(app_idx, ue, sizeof(ue)) < 0)
             app_log("HOME: %s", ue);
-        for (int w = HOME_SD; w <= HOME_NAND; w++) home_choice_check((HomeWhere)w, n, app_idx);
+        for (HomeWhere w = HOME_SD; w <= HOME_NAND; w++) {
+            if (U.home_all_usb && w != usb_where) continue;
+            home_choice_check(w, n, app_idx);
+        }
         /* Count by where home_plan() actually sends this app: an SD-ok
            app whose plan redirects to a NAND stub costs system memory,
            not SD space. */
-        HomeWhere w = U.home_ok[HOME_SD] ? HOME_SD : U.home_ok[HOME_NAND] ? HOME_NAND : HOME_SD;
-        if (!U.home_ok[HOME_SD] && !U.home_ok[HOME_NAND]) continue;
+        HomeWhere w = U.home_all_usb ? usb_where : U.home_ok[HOME_SD] ? HOME_SD : U.home_ok[HOME_NAND] ? HOME_NAND : HOME_SD;
+        if (!U.home_ok[w]) continue;
         HomeTarget t;
         HomeWhere target = home_plan(w, &t) ? t.where : w;
         if (target == HOME_SD) sum_sd += U.home_info[w].bytes;
@@ -3705,19 +3729,11 @@ static void home_all_run(void) {
     }
     app_log("HOME: bundle of %d games needs %lld bytes on SD and %lld on system memory", U.home_queue_n,
             (long long)sum_sd, (long long)sum_nand);
+    /* Informational only: per-app home_choice_check() below re-probes free
+       space, so games that fit stay installed and only the ones that do
+       not are reported. */
     bool space_warn = (U.home_where_free[HOME_SD] >= 0 && sum_sd > U.home_where_free[HOME_SD]) ||
                       (U.home_where_free[HOME_NAND] >= 0 && sum_nand > U.home_where_free[HOME_NAND]);
-    if (space_warn) {
-        U.app_pick_usb = false;
-        U.home_all_usb = false;
-        char a[32], b[32];
-        fmt_bytes(sum_sd, a, sizeof(a));
-        fmt_bytes(sum_nand, b, sizeof(b));
-        message(C_WARN, "Not enough free space",
-                "These games need %s on the SD card and %s in system memory, more than is free. "
-                "Free some space and try again.", a, b);
-        return;
-    }
     U.home_results[0] = 0;
     int n_ok = 0;
     for (int qi = 0; qi < U.home_queue_n; qi++) {
@@ -3739,15 +3755,29 @@ static void home_all_run(void) {
             if (!seen && usb_updates_n < APP_PICK_MAX)
                 snprintf(usb_updates[usb_updates_n++], sizeof(usb_updates[0]), "%s", U.home_update);
         }
-        for (int w = HOME_SD; w <= HOME_NAND; w++) home_choice_check((HomeWhere)w, n, app_idx);
-        if (!U.home_ok[HOME_SD] && !U.home_ok[HOME_NAND]) {
+        for (HomeWhere w = HOME_SD; w <= HOME_NAND; w++) {
+            if (U.home_all_usb && w != usb_where) continue;
+            home_choice_check(w, n, app_idx);
+        }
+        HomeWhere w;
+        if (U.home_all_usb) {
+            if (!U.home_ok[usb_where]) {
+                char name[128], line[260];
+                snprintf(name, sizeof(name), "%s", app_idx < U.app_pick_n && U.app_rows[app_idx].name[0] ? U.app_rows[app_idx].name : "Game");
+                snprintf(line, sizeof(line), "%s: not added (%s).\n", name, U.home_why[usb_where]);
+                list_append(U.home_results, sizeof(U.home_results), line);
+                continue;
+            }
+            w = usb_where;
+        } else if (!U.home_ok[HOME_SD] && !U.home_ok[HOME_NAND]) {
             char name[128], line[260];
             snprintf(name, sizeof(name), "%s", app_idx < U.app_pick_n && U.app_rows[app_idx].name[0] ? U.app_rows[app_idx].name : "Game");
             snprintf(line, sizeof(line), "%s: not added (%s).\n", name, U.home_why[HOME_SD]);
             list_append(U.home_results, sizeof(U.home_results), line);
             continue;
+        } else {
+            w = U.home_ok[HOME_SD] ? HOME_SD : HOME_NAND;
         }
-        HomeWhere w = U.home_ok[HOME_SD] ? HOME_SD : HOME_NAND;
         char name[128];
         snprintf(name, sizeof(name), "%s", U.home_info[w].name[0] ? U.home_info[w].name
                     : app_idx < U.app_pick_n && U.app_rows[app_idx].name[0] ? U.app_rows[app_idx].name : "Game");
@@ -3778,8 +3808,15 @@ static void home_all_run(void) {
         else snprintf(line, sizeof(line), "%s: not added.\n", name);
         list_append(U.home_results, sizeof(U.home_results), line);
     }
+    bool truncated = U.app_pick_total > U.app_pick_n;
+    if (truncated) {
+        char line[200];
+        snprintf(line, sizeof(line), "%d game(s) in this dump beyond the first %d were not installed.\n",
+                 U.app_pick_total - U.app_pick_n, U.app_pick_n);
+        list_append(U.home_results, sizeof(U.home_results), line);
+    }
     if (U.home_all_usb) {
-        if (n_ok == U.home_queue_n) {
+        if (n_ok == U.home_queue_n && !truncated) {
             usb_delete(U.app_pick_usb_item.path);
             for (int k = 0; k < usb_updates_n; k++)
                 if (strcmp(usb_updates[k], U.app_pick_usb_item.path) && usb_drop(usb_updates[k])) usb_delete(usb_updates[k]);
@@ -3793,7 +3830,8 @@ static void home_all_run(void) {
         U.home_all_usb = false;
         return;
     }
-    message(n_ok == U.home_queue_n ? C_ACCENT : n_ok ? C_WARN : C_BAD, n_ok == U.home_queue_n ? "Added to HOME" : "Some games not added",
+    bool all_done = n_ok == U.home_queue_n && !truncated;
+    message(all_done ? C_ACCENT : n_ok ? C_WARN : C_BAD, all_done ? "Added to HOME" : "Some games not added",
             "%s%s", U.home_results, space_warn ? "Not enough free space for all of them; the ones that fit are on HOME." : "");
 }
 
