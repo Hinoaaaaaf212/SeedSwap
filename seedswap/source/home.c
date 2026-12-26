@@ -2375,8 +2375,13 @@ static bool program_rebuild(Job *j, int index, Nca *n, uint8_t h[0xc00], const D
         use_pb = false;
     }
     if (pb && !use_pb) {
-        snprintf(err, errn, "The prewritten HOME data is not usable; the install was stopped rather than using more storage.");
-        goto out;
+        if (!j->t.romfs || !j->t.romfs[0]) {
+            snprintf(err, errn, "The prewritten HOME data is not usable; the install was stopped rather than using more storage.");
+            goto out;
+        }
+        /* A library copy exists: discard the prewritten data and recompute the IVFC hashes from romfs.bin
+         * instead of failing the install. */
+        app_log("HOME: %s: the prewritten data is not usable; falling back to the library copy", n->e->name);
     }
     if (!use_pb && j->t.files == HOME_FILES_LIBRARY && !src.f) {
         if (!(src.f = vfs_open(VFS_SD, j->t.romfs, false))) {

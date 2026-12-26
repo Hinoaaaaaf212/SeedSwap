@@ -906,7 +906,61 @@ static int file_read(Nup *n, const uint8_t *e, uint8_t *out) {
     return r;
 }
 
-bool nup_exefs_image_capacity(const Nup *n, const NupTitle *t, uint64_t *size, char *err, size_t errn) {
+/* Read just the NSO header (first 0x100 bytes) of a file record, without unpacking the whole blob. */
+static bool file_head(Nup *n, const uint8_t *e, uint8_t out[0x100]) {
+    uint64_t size = rd64(e + 8), src = rd64(e + 16), stored = rd64(e + 24);
+    if (size < 0x100) return false;
+    if (e[0x40] == CODEC_RAW) return n->read(n->user, src, out, 0x100);
+    if (!n->zin && !(n->zin = malloc(ZIN))) return false;
+    if (e[0x40] == CODEC_ZSTD) {
+        if (!dctx_ready(n)) return false;
+        ZSTD_DCtx_reset(n->dctx, ZSTD_reset_session_only);
+        ZSTD_inBuffer in = {n->zin, 0, 0};
+        uint64_t in_at = 0, out_at = 0;
+        while (out_at < 0x100) {
+            if (in.pos == in.size) {
+                if (in_at == stored) return false;
+                size_t len = stored - in_at < ZIN ? (size_t)(stored - in_at) : ZIN;
+                if (!n->read(n->user, src + in_at, n->zin, len)) return false;
+                in_at += len;
+                in.size = len;
+                in.pos = 0;
+            }
+            ZSTD_outBuffer ob = {out, 0x100 - (size_t)out_at, 0};
+            size_t r = ZSTD_decompressStream(n->dctx, &ob, &in);
+            if (ZSTD_isError(r)) return false;
+            out_at += ob.pos;
+            if (!ob.pos && !r) return false;
+        }
+        return true;
+    }
+    if (e[0x40] == CODEC_LZ4B) {
+        uint8_t h[LZ4B_HEAD];
+        if (stored < LZ4B_HEAD || !n->read(n->user, src, h, sizeof(h))) return false;
+        uint64_t blocks, at, len, raw;
+        uint32_t shift;
+        if (!lz4b_head(h, size, stored, &blocks, &shift) || (1u << shift) > CHUNK || blocks > ZIN / 8) return false;
+        if (!n->read(n->user, src + LZ4B_HEAD, n->zin, (size_t)((blocks + 1) * 8))) return false;
+        uint8_t *tmp = malloc(1u << shift);
+        if (!tmp) return false;
+        uint64_t out_at = 0;
+        for (uint64_t i = 0; out_at < 0x100 && i < blocks; i++) {
+            if (!lz4b_block(n->zin, i, blocks, size, stored, shift, &at, &len, &raw) || len > ZIN ||
+                !n->read(n->user, src + at, n->zin, (size_t)len) || !lz4b_unpack_block(n->zin, len, tmp, raw)) {
+                free(tmp);
+                return false;
+            }
+            size_t take = 0x100 - (size_t)out_at < raw ? (size_t)(0x100 - out_at) : (size_t)raw;
+            memcpy(out + out_at, tmp, take);
+            out_at += take;
+        }
+        free(tmp);
+        return out_at == 0x100;
+    }
+    return false;
+}
+
+bool nup_exefs_image_capacity(Nup *n, const NupTitle *t, uint64_t *size, char *err, size_t errn) {
     if (!n || !t || t->exefs == NUP_NONE) return fail(err, errn, "This part of the .nup has no code.");
     const uint8_t *d = dir_at(n, t->exefs);
     uint64_t total = 0, names = 0;
@@ -917,7 +971,23 @@ bool nup_exefs_image_capacity(const Nup *n, const NupTitle *t, uint64_t *size, c
         if (v < n->ndirs) return fail(err, errn, "The game's code folder in the .nup is unexpected.");
         const uint8_t *e = file_at(n, v - n->ndirs);
         uint64_t file_size = rd64(e + 8), name_len = rd32(e + 4);
-        if (!name_len || name_len >= 32 || file_size > STAGE_EXEFS_MAX || file_size > STAGE_EXEFS_MAX - total)
+        if (!name_len || name_len >= 32 || file_size > STAGE_EXEFS_MAX)
+            return fail(err, errn, "The game's code folder in the .nup is too large.");
+        /* nso_build() writes a changed Switch 2 ZBIC NSO with every segment stored uncompressed (there is no
+         * ZBIC compressor), so the converted code image can be far larger than the NSO in the .nup. Count that
+         * worst case here so the HOME prebuild reserves enough code capacity. */
+        if (file_size >= 0x100) {
+            uint8_t hdr[0x100];
+            if (file_head(n, e, hdr) && !memcmp(hdr, "NSO0", 4)) {
+                uint32_t flags = rd32(hdr + 0x0c);
+                if ((flags & 0x80) && (flags & 7)) {
+                    uint64_t worst = 0x100ull + rd32(hdr + 0x2c);
+                    for (int i = 0; i < 3; i++) worst += rd32(hdr + 0x18 + 0x10 * i);
+                    if (worst > file_size) file_size = worst;
+                }
+            }
+        }
+        if (file_size > STAGE_EXEFS_MAX || file_size > STAGE_EXEFS_MAX - total)
             return fail(err, errn, "The game's code folder in the .nup is too large.");
         total += file_size;
         names += name_len + 1;
