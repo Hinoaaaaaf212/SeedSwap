@@ -3423,6 +3423,7 @@ static void home_update_for_app(int app_idx) {
 
 static void home_offer_go_app(const NspInfo *n, int app_idx) {
     U.home_app_idx = app_idx;
+    if (app_idx >= 0 && app_idx < U.app_pick_n) U.hs_id = U.app_rows[app_idx].title_id & ~0xfffull;
     home_update_for_app(app_idx);
     for (int w = HOME_SD; w <= HOME_NAND; w++) home_choice_check((HomeWhere)w, n, app_idx);
     U.dlg = DLG_NONE;
@@ -3465,12 +3466,12 @@ static void home_add_dispatch(HomeWhere w) {
 }
 
 static void home_all_run(void) {
-    const NspInfo *n = &U.nsps[U.sel[TAB_CONVERT]];
     char usb_updates[APP_PICK_MAX][320];
     int usb_updates_n = 0;
     int64_t sum_sd = 0, sum_nand = 0;
     bool any_sd = false;
     for (int qi = 0; qi < U.home_queue_n; qi++) {
+        const NspInfo *n = &U.nsps[U.sel[TAB_CONVERT]];
         int app_idx = U.home_queue[qi];
         U.home_app_idx = app_idx;
         home_update_for_app(app_idx);
@@ -3489,6 +3490,7 @@ static void home_all_run(void) {
     U.home_results[0] = 0;
     int n_ok = 0;
     for (int qi = 0; qi < U.home_queue_n; qi++) {
+        const NspInfo *n = &U.nsps[U.sel[TAB_CONVERT]];
         int app_idx = U.home_queue[qi];
         U.home_app_idx = app_idx;
         home_update_for_app(app_idx);

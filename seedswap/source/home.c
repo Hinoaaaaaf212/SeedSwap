@@ -2778,11 +2778,11 @@ static bool job_base_only(Job *j, const char *base_path, const char *keys_path, 
     int n = j->console_n, cap = j->console_cap;
     uint8_t (*c)[24] = j->console;
     bool *keep = j->keep;
+    int app_idx = j->app_idx;
     j->console = NULL;
     j->keep = NULL;
     j->console_n = j->console_cap = 0;
     job_close(j);
-    int app_idx = j->app_idx;
     bool ok = job_open(base_path, NULL, keys_path, app_idx, j, err, errn) && job_target(j, &t, err, errn);
     free(j->console);
     free(j->keep);
