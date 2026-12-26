@@ -910,7 +910,7 @@ static int file_read(Nup *n, const uint8_t *e, uint8_t *out) {
 static bool file_head(Nup *n, const uint8_t *e, uint8_t out[0x100]) {
     uint64_t size = rd64(e + 8), src = rd64(e + 16), stored = rd64(e + 24);
     if (size < 0x100) return false;
-    if (e[0x40] == CODEC_RAW) return n->read(n->user, src, out, 0x100);
+    if (e[0x40] == CODEC_RAW) return n->read(n->user, src, out, 0x100) == 0;
     if (!n->zin && !(n->zin = malloc(ZIN))) return false;
     if (e[0x40] == CODEC_ZSTD) {
         if (!dctx_ready(n)) return false;
@@ -921,7 +921,7 @@ static bool file_head(Nup *n, const uint8_t *e, uint8_t out[0x100]) {
             if (in.pos == in.size) {
                 if (in_at == stored) return false;
                 size_t len = stored - in_at < ZIN ? (size_t)(stored - in_at) : ZIN;
-                if (!n->read(n->user, src + in_at, n->zin, len)) return false;
+                if (n->read(n->user, src + in_at, n->zin, len)) return false;
                 in_at += len;
                 in.size = len;
                 in.pos = 0;
@@ -936,17 +936,17 @@ static bool file_head(Nup *n, const uint8_t *e, uint8_t out[0x100]) {
     }
     if (e[0x40] == CODEC_LZ4B) {
         uint8_t h[LZ4B_HEAD];
-        if (stored < LZ4B_HEAD || !n->read(n->user, src, h, sizeof(h))) return false;
+        if (stored < LZ4B_HEAD || n->read(n->user, src, h, sizeof(h))) return false;
         uint64_t blocks, at, len, raw;
         uint32_t shift;
         if (!lz4b_head(h, size, stored, &blocks, &shift) || (1u << shift) > CHUNK || blocks > ZIN / 8) return false;
-        if (!n->read(n->user, src + LZ4B_HEAD, n->zin, (size_t)((blocks + 1) * 8))) return false;
+        if (n->read(n->user, src + LZ4B_HEAD, n->zin, (size_t)((blocks + 1) * 8))) return false;
         uint8_t *tmp = malloc(1u << shift);
         if (!tmp) return false;
         uint64_t out_at = 0;
         for (uint64_t i = 0; out_at < 0x100 && i < blocks; i++) {
             if (!lz4b_block(n->zin, i, blocks, size, stored, shift, &at, &len, &raw) || len > ZIN ||
-                !n->read(n->user, src + at, n->zin, (size_t)len) || !lz4b_unpack_block(n->zin, len, tmp, raw)) {
+                n->read(n->user, src + at, n->zin, (size_t)len) || !lz4b_unpack_block(n->zin, len, tmp, raw)) {
                 free(tmp);
                 return false;
             }
