@@ -232,6 +232,22 @@ static bool dump_update_only(const NspInfo *o) {
            strcmp(o->container, ".xcz");
 }
 
+/* True only when the dump at path is inspected as update-only, so deleting
+   it after a USB install cannot destroy a base game it holds. Unknown or
+   unreadable dumps are kept. */
+static bool path_update_only(const char *path) {
+    if (!path || !path[0]) return false;
+    for (int i = 0; i < U.nsp_count; i++) {
+        if (!strcmp(U.nsps[i].path, path)) {
+            NspInfo *o = &U.nsps[i];
+            bool only = !o->inspected ? nsp_inspect(o) && dump_update_only(o) : dump_update_only(o);
+            if (!only) app_log("USB: %s may hold a base game; keeping it", path);
+            return only;
+        }
+    }
+    return false;
+}
+
 static void conv_used_update_add(const char *path) {
     if (!path || !path[0]) return;
     for (int i = 0; i < U.conv_used_updates_n; i++)
@@ -3091,6 +3107,20 @@ static bool app_pick_maybe(int ctx, const char *base_path, const char *update_pa
 
 static void convert_queue_next(void);
 
+/* B on a picker or confirm for a queued app skips that app instead of
+   abandoning the queue: record it as not converted and move on, so the
+   final summary reports every queued app. */
+static void conv_queue_skip(void) {
+    if (!U.conv_queue_active || U.conv_queue_i == 0) return;
+    int app_idx = U.conv_queue[U.conv_queue_i - 1];
+    uint64_t id = app_idx >= 0 && app_idx < U.app_pick_n ? U.app_rows[app_idx].title_id : 0;
+    char line[220];
+    snprintf(line, sizeof(line), "%016llX: skipped by user\n", (unsigned long long)id);
+    list_append(U.conv_failures, sizeof(U.conv_failures), line);
+    app_log("convert: application %016llX skipped by user", (unsigned long long)id);
+    convert_queue_next();
+}
+
 static void convert_queue_next(void) {
     if (!U.conv_queue_active || U.conv_queue_i >= U.conv_queue_n) {
         conv_queue_summary();
@@ -3113,7 +3143,7 @@ static void convert_queue_next(void) {
     }
     begin_progress("Reading the dumps");
     bool ok = convert_plan(&U.lib, U.app_base, upd, U.keys_path, app_idx, &U.plan, err, sizeof(err));
-    if (!ok && upd && (convert_update_mismatch() || convert_update_unreadable())) {
+    if (!ok && upd && convert_update_mismatch()) {
         app_log("convert: application %d update %s could not be used; retrying base only", app_idx, upd);
         ok = convert_plan(&U.lib, U.app_base, NULL, U.keys_path, app_idx, &U.plan, err, sizeof(err));
     }
@@ -3914,7 +3944,9 @@ static void home_all_run(void) {
         if (n_ok == U.home_queue_n && !truncated) {
             usb_delete(U.app_pick_usb_item.path);
             for (int k = 0; k < usb_updates_n; k++)
-                if (strcmp(usb_updates[k], U.app_pick_usb_item.path) && usb_drop(usb_updates[k])) usb_delete(usb_updates[k]);
+                if (strcmp(usb_updates[k], U.app_pick_usb_item.path) && path_update_only(usb_updates[k]) &&
+                    usb_drop(usb_updates[k]))
+                    usb_delete(usb_updates[k]);
             reload();
             message(C_ACCENT, "Added to HOME", "%s", U.home_results);
         } else {
@@ -4890,7 +4922,7 @@ static void usb_game_resume(void) {
         return;
     }
     usb_delete(it->path);
-    if (update[0] && usb_drop(update)) usb_delete(update);
+    if (update[0] && path_update_only(update) && usb_drop(update)) usb_delete(update);
     U.app_pick_usb = false;
     reload();
 }
@@ -5058,7 +5090,7 @@ bool ui_input(uint64_t b) {
         if (b & BTN_A) {
             U.dlg = DLG_NONE;
             convert_confirm(U.choose_sel);
-        } else if (b & BTN_B) { U.dlg = DLG_NONE; conv_queue_summary(); }
+        } else if (b & BTN_B) { U.dlg = DLG_NONE; conv_queue_skip(); }
         return true;
     }
     if (U.dlg == DLG_APP_PICK) {
@@ -5262,7 +5294,7 @@ bool ui_input(uint64_t b) {
                 U.home_nup[0] = 0;
             }
             U.act = ACT_NONE;
-            if (was_convert) conv_queue_summary();
+            if (was_convert) conv_queue_skip();
             if (back) open_users_at(U.users[U.user_sel].hex);
             if (back_hosts) { open_hosts(); U.host_sel = sel; U.host_top = top; }
         }
