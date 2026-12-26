@@ -116,7 +116,7 @@ static struct {
     bool allow_older;
     int home_app_idx;
     AppPickRow app_rows[APP_PICK_MAX];
-    int app_pick_n, app_sel, app_top, app_pick_ctx;
+    int app_pick_n, app_sel, app_top, app_pick_ctx, app_pick_total;
     char app_base[320], app_update[320];
     bool app_pick_usb;
     UsbItem app_pick_usb_item;
@@ -135,7 +135,8 @@ static struct {
     bool home_ours;
     char home_stub[96];
     char home_nup[320];
-    int hs_nsp, hs_sel;
+    int hs_nsp, hs_sel, hs_pick_app;
+    bool home_style_first;
     bool hs_icon_only;
     uint64_t hs_id;
     uint64_t hs_app;
@@ -213,6 +214,8 @@ static void list_append(char *dst, size_t n, const char *line) {
     strncat(dst, line, n - used - 1);
 }
 
+static void conv_queue_summary(void);
+
 static void conv_queue_clear(void) {
     U.conv_queue_active = false;
     U.conv_queue_i = 0;
@@ -235,6 +238,19 @@ static bool conv_queue_finish(char *failures, size_t failures_n, char *successes
     if (successes_n) snprintf(successes, successes_n, "%s", U.conv_successes);
     conv_queue_clear();
     return had;
+}
+
+/* Report whatever a cancelled or finished queue recorded, then clear it. */
+static void conv_queue_summary(void) {
+    if (!U.conv_queue_active && !U.conv_failures[0] && !U.conv_successes[0]) return;
+    char failures[sizeof(U.conv_failures)], successes[sizeof(U.conv_successes)];
+    bool had_failures = conv_queue_finish(failures, sizeof(failures), successes, sizeof(successes));
+    if (successes[0] && had_failures)
+        message(C_WARN, "Some games converted", "Converted:\n%s\n\nSome games not converted:\n%s", successes, failures);
+    else if (had_failures)
+        message(C_WARN, "Some games not converted", "%s", failures);
+    else if (successes[0])
+        message(C_ACCENT, "Converted", "%s", successes);
 }
 
 static int hs_rows(void) { return U.hs_icon_only ? 3 : 4; }
@@ -735,7 +751,10 @@ static void draw_dialog(void) {
             char title[160], sub[200];
             if (!i) {
                 snprintf(title, sizeof(title), "All games (%d)", U.app_pick_n);
-                snprintf(sub, sizeof(sub), "Install each game separately");
+                if (U.app_pick_total > U.app_pick_n)
+                    snprintf(sub, sizeof(sub), "First %d of %d games in this dump", U.app_pick_n, U.app_pick_total);
+                else
+                    snprintf(sub, sizeof(sub), "Install each game separately");
             } else {
                 const AppPickRow *a = &U.app_rows[i - 1];
                 snprintf(title, sizeof(title), "%s", a->name[0] ? a->name : "Game");
@@ -2815,28 +2834,36 @@ static int app_pick_read(void *user, uint64_t off, void *buf, size_t n);
 
 /* A dump can hold patches for several applications, but nsp_inspect records
    only one title ID, so match updates by opening the package and checking
-   its META_PATCH entries for this application. */
-static bool pkg_patch_for_app(const char *path, uint64_t app_id, uint32_t *version) {
-    if (!path || !path[0] || !app_id || !U.keys_path[0] || nup_is_name(path)) return false;
+   its META_PATCH entries for this application. Returns 1 if a patch for the
+   application is present, 0 if the package opened and has none, and -1 if
+   the package could not be read at all (err is set): an unreadable update
+   must not be mistaken for one that simply does not belong. */
+static int pkg_patch_for_app(const char *path, uint64_t app_id, uint32_t *version, char *err, size_t errn) {
+    if (!path || !path[0] || !app_id || !U.keys_path[0] || nup_is_name(path)) return 0;
     char *keys = keys_read(U.keys_path);
-    if (!keys) return false;
+    if (!keys) {
+        if (errn) snprintf(err, errn, "prod.keys is missing: %s cannot be read.", path);
+        return -1;
+    }
     VfsFile *f = vfs_open(VFS_SD, path, false);
     if (!f) {
+        if (errn) snprintf(err, errn, "%s cannot be opened (%s).", path, vfs_last_error());
         memset(keys, 0, strlen(keys));
         free(keys);
-        return false;
+        return -1;
     }
     char e[300];
     Pkg *p = pkg_open(app_pick_read, f, (uint64_t)vfs_size(f), keys, e, sizeof(e));
-    bool found = p && pkg_patch_version(p, app_id, version);
+    int r = p ? (pkg_patch_version(p, app_id, version) ? 1 : 0) : -1;
+    if (!p && errn) snprintf(err, errn, "%s: %s", path, e);
     if (p) pkg_close(p);
     vfs_close(f);
     memset(keys, 0, strlen(keys));
     free(keys);
-    return found;
+    return r;
 }
 
-static void plan_newer_update(const NspInfo *base, int app_idx) {
+static bool plan_newer_update(const NspInfo *base, int app_idx, char *err, size_t errn) {
     static ConvertPlan alt;
     for (int i = 0; i < U.nsp_count; i++) {
         NspInfo *o = &U.nsps[i];
@@ -2844,7 +2871,14 @@ static void plan_newer_update(const NspInfo *base, int app_idx) {
         if (o == base || !o->ok || nup_is_name(o->path) || !strcmp(o->path, base->path)) continue;
         if (U.plan.has_update && !strcmp(o->path, U.plan.update_path)) continue;
         uint32_t pv;
-        if (!pkg_patch_for_app(o->path, U.plan.app_id, &pv)) continue;
+        char pe[400];
+        int pr = pkg_patch_for_app(o->path, U.plan.app_id, &pv, pe, sizeof(pe));
+        if (pr < 0) {
+            app_log("convert: update %s could not be read: %s", o->path, pe);
+            if (errn) snprintf(err, errn, "An update dump could not be read, so the best update was not used: %s", pe);
+            return false;
+        }
+        if (!pr) continue;
         if (U.plan.has_update && pv <= U.plan.update_version) continue;
         char e[400];
         progress_cb(-1, "Looking at another update on the card");
@@ -2852,6 +2886,7 @@ static void plan_newer_update(const NspInfo *base, int app_idx) {
             (!U.plan.has_update || alt.update_version > U.plan.update_version))
             U.plan = alt;
     }
+    return true;
 }
 
 static int app_pick_read(void *user, uint64_t off, void *buf, size_t n) {
@@ -2860,6 +2895,7 @@ static int app_pick_read(void *user, uint64_t off, void *buf, size_t n) {
 }
 
 static int app_scan(const char *base_path, const char *update_path, AppPickRow *rows, int max) {
+    U.app_pick_total = 0;
     char *keys = keys_read(U.keys_path);
     if (!keys) return 0;
     VfsFile *bf = vfs_open(VFS_SD, base_path, false);
@@ -2878,6 +2914,9 @@ static int app_scan(const char *base_path, const char *update_path, AppPickRow *
         if (bf) vfs_close(bf);
         return 0;
     }
+    int total = 0;
+    while (pkg_meta(base, META_APPLICATION, total)) total++;
+    U.app_pick_total = total;
     PkgAppInfo infos[APP_PICK_MAX];
     int n = pkg_apps(base, infos, max);
     for (int i = 0; i < n; i++) {
@@ -2903,9 +2942,11 @@ static int app_scan(const char *base_path, const char *update_path, AppPickRow *
     return n;
 }
 
-static bool update_path_for_app(uint64_t app_id, char *out, size_t outn) {
+/* Returns 1 with the newest matching update in out, 0 if none matches, and
+   -1 if a dump that might match could not be read (err is set). */
+static int update_path_for_app(uint64_t app_id, char *out, size_t outn, char *err, size_t errn) {
     out[0] = 0;
-    if (!app_id) return false;
+    if (!app_id) return 0;
     uint32_t best = 0;
     bool have = false;
     for (int i = 0; i < U.nsp_count; i++) {
@@ -2913,18 +2954,26 @@ static bool update_path_for_app(uint64_t app_id, char *out, size_t outn) {
         if (!o->inspected) nsp_inspect(o);
         if (!o->ok || nup_is_name(o->path)) continue;
         uint32_t v;
-        if (!pkg_patch_for_app(o->path, app_id, &v)) continue;
+        char pe[400];
+        int pr = pkg_patch_for_app(o->path, app_id, &v, pe, sizeof(pe));
+        if (pr < 0) {
+            if (errn) snprintf(err, errn, "An update dump could not be read: %s", pe);
+            return -1;
+        }
+        if (!pr) continue;
         if (!have || v > best) {
             best = v;
             have = true;
             snprintf(out, outn, "%s", o->path);
         }
     }
-    return have;
+    return have ? 1 : 0;
 }
 
 static bool app_pick_maybe(int ctx, const char *base_path, const char *update_path) {
     U.app_pick_n = app_scan(base_path, update_path, U.app_rows, APP_PICK_MAX);
+    if (U.app_pick_total > U.app_pick_n)
+        app_log("dump holds %d applications; only the first %d can be picked", U.app_pick_total, U.app_pick_n);
     if (U.app_pick_n <= 1) return false;
     snprintf(U.app_base, sizeof(U.app_base), "%s", base_path);
     snprintf(U.app_update, sizeof(U.app_update), "%s", update_path ? update_path : "");
@@ -2933,7 +2982,10 @@ static bool app_pick_maybe(int ctx, const char *base_path, const char *update_pa
     U.app_top = 0;
     U.dlg = DLG_APP_PICK;
     U.dlg_color = C_ACCENT;
-    snprintf(U.dlg_title, sizeof(U.dlg_title), "Which game?");
+    if (U.app_pick_total > U.app_pick_n)
+        snprintf(U.dlg_title, sizeof(U.dlg_title), "Which game? (first %d of %d)", U.app_pick_n, U.app_pick_total);
+    else
+        snprintf(U.dlg_title, sizeof(U.dlg_title), "Which game?");
     return true;
 }
 
@@ -2941,14 +2993,7 @@ static void convert_queue_next(void);
 
 static void convert_queue_next(void) {
     if (!U.conv_queue_active || U.conv_queue_i >= U.conv_queue_n) {
-        char failures[sizeof(U.conv_failures)], successes[sizeof(U.conv_successes)];
-        bool had_failures = conv_queue_finish(failures, sizeof(failures), successes, sizeof(successes));
-        if (successes[0] && had_failures)
-            message(C_WARN, "Some games converted", "Converted:\n%s\n\nSome games not converted:\n%s", successes, failures);
-        else if (had_failures)
-            message(C_WARN, "Some games not converted", "%s", failures);
-        else if (successes[0])
-            message(C_ACCENT, "Converted", "%s", successes);
+        conv_queue_summary();
         return;
     }
     if (U.conv_queue_i == 0) U.conv_used_updates_n = 0;
@@ -2956,21 +3001,23 @@ static void convert_queue_next(void) {
     const NspInfo *base_nsp = NULL;
     for (int i = 0; i < U.nsp_count; i++)
         if (!strcmp(U.nsps[i].path, U.app_base)) { base_nsp = &U.nsps[i]; break; }
-    char err[400];
+    char err[400] = "";
     const char *upd = U.app_update[0] ? U.app_update : NULL;
+    bool upd_unreadable = false;
     if (app_idx < U.app_pick_n) {
         char per_app[320];
-        if (update_path_for_app(U.app_rows[app_idx].title_id, per_app, sizeof(per_app))) upd = per_app;
+        int pr = update_path_for_app(U.app_rows[app_idx].title_id, per_app, sizeof(per_app), err, sizeof(err));
+        if (pr < 0) upd_unreadable = true;
+        else if (pr > 0) upd = per_app;
     }
     begin_progress("Reading the dumps");
-    bool ok = convert_plan(&U.lib, U.app_base, upd, U.keys_path, app_idx, &U.plan, err, sizeof(err));
-    if (!ok && upd) {
-        char first_err[sizeof(err)];
-        snprintf(first_err, sizeof(first_err), "%s", err);
-        app_log("convert: application %d update %s failed (%s); retrying base only", app_idx, upd, first_err);
+    bool ok = !upd_unreadable &&
+              convert_plan(&U.lib, U.app_base, upd, U.keys_path, app_idx, &U.plan, err, sizeof(err));
+    if (!ok && !upd_unreadable && upd && !strncmp(err, "The update does not belong to the base game", 43)) {
+        app_log("convert: application %d update %s does not belong; retrying base only", app_idx, upd);
         ok = convert_plan(&U.lib, U.app_base, NULL, U.keys_path, app_idx, &U.plan, err, sizeof(err));
     }
-    if (ok && base_nsp) plan_newer_update(base_nsp, app_idx);
+    if (ok && base_nsp) ok = plan_newer_update(base_nsp, app_idx, err, sizeof(err));
     U.dlg = DLG_NONE;
     if (!ok) {
         char line[220];
@@ -2989,6 +3036,31 @@ static void convert_queue_next(void) {
         return;
     }
     convert_confirm(0);
+}
+
+/* The selected dump is an update whose base nsp_inspect could not pair by
+   title ID (update-first multi-app dumps record only one title ID). Open
+   each unknown-title dump and check every META_APPLICATION it holds, so a
+   base holding several applications is found regardless of cnmt count. */
+static bool find_base_dump(const NspInfo *n, const NspInfo **base_out) {
+    char err[400];
+    begin_progress("Looking for the base game");
+    for (int i = 0; i < U.nsp_count; i++) {
+        NspInfo *o = &U.nsps[i];
+        if (o != n && !o->inspected) nsp_inspect(o);
+        if (!title_unknown(o)) continue;
+        progress_cb(-1, o->name[0] ? o->name : o->file);
+        for (int app_idx = 0; app_idx < APP_PICK_MAX; app_idx++) {
+            if (!convert_plan(&U.lib, o->path, NULL, U.keys_path, app_idx, &U.plan, err, sizeof(err))) break;
+            if (U.plan.app_id == nsp_base_id(n->title_id)) {
+                *base_out = o;
+                U.dlg = DLG_NONE;
+                return true;
+            }
+        }
+    }
+    U.dlg = DLG_NONE;
+    return false;
 }
 
 static void convert_dumps(const NspInfo *n) {
@@ -3012,28 +3084,9 @@ static void convert_dumps(const NspInfo *n) {
         return;
     }
     const NspInfo *base, *update;
-    bool found_base = false;
     char err[400];
-    if (!pick_dumps(n, &base, &update) && n->cnmts >= 2) {
-        base = n;
-        update = NULL;
-    } else if (!base) {
-        begin_progress("Looking for the base game");
-        for (int i = 0; i < U.nsp_count && !found_base; i++) {
-            NspInfo *o = &U.nsps[i];
-            if (o != n && !o->inspected) nsp_inspect(o);
-            if (!title_unknown(o)) continue;
-            progress_cb(-1, o->name[0] ? o->name : o->file);
-            for (int app_idx = 0; app_idx < APP_PICK_MAX && !found_base; app_idx++) {
-                if (!convert_plan(&U.lib, o->path, NULL, U.keys_path, app_idx, &U.plan, err, sizeof(err))) break;
-                if (U.plan.app_id == nsp_base_id(n->title_id)) {
-                    base = o;
-                    found_base = true;
-                }
-            }
-        }
-        U.dlg = DLG_NONE;
-        if (!found_base) {
+    if (!pick_dumps(n, &base, &update)) {
+        if (!U.keys_path[0] || !find_base_dump(n, &base)) {
             message(C_WARN, "Base game needed", "%s is an update. Put the base game's dump (%016llX) on the SD card "
                     "too.", n->name, (unsigned long long)nsp_base_id(n->title_id));
             return;
@@ -3045,7 +3098,8 @@ static void convert_dumps(const NspInfo *n) {
     U.conv_used_updates_n = 0;
     if (app_pick_maybe(APP_PICK_CONVERT, base->path, update ? update->path : NULL)) return;
     bool ok = convert_plan(&U.lib, base->path, update ? update->path : NULL, U.keys_path, 0, &U.plan, err, sizeof(err));
-    if (ok && (!base->title_id || !strcmp(U.plan.update_path, U.plan.base_path))) plan_newer_update(base, 0);
+    if (ok && (!base->title_id || !strcmp(U.plan.update_path, U.plan.base_path)))
+        ok = plan_newer_update(base, 0, err, sizeof(err));
     U.dlg = DLG_NONE;
     if (!ok) {
         message(C_BAD, "The dump cannot be used", "%s", err);
@@ -3141,7 +3195,10 @@ static void home_style_show(void) {
     snprintf(U.dlg_title, sizeof(U.dlg_title), "%s on HOME", U.hs_dump_name);
 }
 
-static void home_style_open(int nsp) {
+/* app_idx >= 0 opens the style dialog for the application the picker
+   selected, so the downloaded name/icon are fetched for that application
+   and not for whichever title nsp_inspect happened to record first. */
+static void home_style_open(int nsp, int app_idx) {
     const NspInfo *n = &U.nsps[nsp];
     hs_icon_clear();
     img_free(&U.hs_dump_preview);
@@ -3150,7 +3207,8 @@ static void home_style_open(int nsp) {
     U.hs_app = 0;
     U.hs_sel = 0;
     U.hs_icon_only = !nup_is_name(n->path);
-    U.hs_id = n->title_id & ~0xfffull;
+    U.hs_pick_app = app_idx >= 0 && app_idx < U.app_pick_n ? app_idx : -1;
+    U.hs_id = U.hs_pick_app >= 0 ? U.app_rows[U.hs_pick_app].title_id & ~0xfffull : n->title_id & ~0xfffull;
     U.hs_name[0] = U.hs_publisher[0] = U.hs_status[0] = 0;
     U.hs_name_typed = false;
     U.hs_store_languages = 0;
@@ -3465,7 +3523,8 @@ static void home_offer(void) {
         message(C_WARN, "Not a game", "Only a base game (with or without its update) can go on HOME.");
         return;
     }
-    home_style_open(U.sel[TAB_CONVERT]);
+    U.home_style_first = true;
+    home_offer_go();
 }
 
 static void home_offer_go(void) {
@@ -3475,6 +3534,10 @@ static void home_offer_go(void) {
     char err[400];
     home_stub_drop();
     U.home_nup[0] = 0;
+    if (nup_is_name(n->path) && U.home_style_first) {
+        home_style_open(U.sel[TAB_CONVERT], -1);
+        return;
+    }
     if (nup_is_name(n->path)) {
         snprintf(U.home_nup, sizeof(U.home_nup), "%s", n->path);
         begin_progress("Reading the dump");
@@ -3489,12 +3552,11 @@ static void home_offer_go(void) {
         }
         base_path = U.home_stub;
     } else if (!pick_dumps(n, &base, &update)) {
-        if (n->cnmts < 2) {
+        if (!U.keys_path[0] || !find_base_dump(n, &base)) {
             message(C_WARN, "Base game needed", "%s is an update. Put the base game's dump on the SD card too.", n->name);
             return;
         }
-        base = n;
-        update = NULL;
+        update = n;
         base_path = base->path;
     } else base_path = base->path;
     begin_progress("Reading the dumps");
@@ -3504,20 +3566,49 @@ static void home_offer_go(void) {
     home_where_probe();
     home_direct_probe();
     U.app_pick_n = 0;
+    U.app_pick_total = 0;
+    /* The picker runs before any style is fetched, so a downloaded
+       name/icon can only ever belong to the application actually chosen. */
     if (!nup_is_name(base_path) && U.keys_path[0] &&
-        app_pick_maybe(APP_PICK_HOME, base_path, update ? update->path : NULL)) return;
+        app_pick_maybe(APP_PICK_HOME, base_path, update ? update->path : NULL)) {
+        if (U.home_style_first) {
+            hs_icon_clear();
+            U.hs_id = 0;
+            U.hs_name[0] = U.hs_publisher[0] = U.hs_status[0] = 0;
+            U.hs_name_typed = false;
+            U.hs_store_languages = 0;
+        }
+        return;
+    }
+    if (U.home_style_first) {
+        home_style_open(U.sel[TAB_CONVERT], -1);
+        return;
+    }
     home_offer_go_app(n, 0);
 }
 
-static void home_update_for_app(int app_idx) {
-    if (U.home_nup[0] || app_idx < 0 || app_idx >= U.app_pick_n || !U.app_rows[app_idx].title_id) return;
+/* Returns 1 if an update is in place for this application, 0 if none
+   applies, and -1 if a dump that might match could not be read (err set). */
+static int home_update_for_app(int app_idx, char *err, size_t errn) {
+    if (U.home_nup[0] || app_idx < 0 || app_idx >= U.app_pick_n || !U.app_rows[app_idx].title_id) return 0;
     char per_app[320];
-    if (update_path_for_app(U.app_rows[app_idx].title_id, per_app, sizeof(per_app)) && strcmp(per_app, U.home_base)) {
+    int pr = update_path_for_app(U.app_rows[app_idx].title_id, per_app, sizeof(per_app), err, errn);
+    if (pr < 0) return -1;
+    if (pr > 0 && strcmp(per_app, U.home_base)) {
         snprintf(U.home_update, sizeof(U.home_update), "%s", per_app);
-    } else if (U.home_update[0] && strcmp(U.home_update, U.home_base)) {
-        uint32_t v;
-        if (!pkg_patch_for_app(U.home_update, U.app_rows[app_idx].title_id, &v)) U.home_update[0] = 0;
+        return 1;
     }
+    if (U.home_update[0] && strcmp(U.home_update, U.home_base)) {
+        uint32_t v;
+        char pe[400];
+        int r = pkg_patch_for_app(U.home_update, U.app_rows[app_idx].title_id, &v, pe, sizeof(pe));
+        if (r < 0) {
+            if (errn) snprintf(err, errn, "An update dump could not be read: %s", pe);
+            return -1;
+        }
+        if (!r) U.home_update[0] = 0;
+    }
+    return pr > 0 ? 1 : 0;
 }
 
 /* The style fetched for the dump's first/best title belongs to that
@@ -3534,9 +3625,13 @@ static void home_style_for_app(int app_idx) {
 }
 
 static void home_offer_go_app(const NspInfo *n, int app_idx) {
+    char err[400];
     U.home_app_idx = app_idx;
     home_style_for_app(app_idx);
-    home_update_for_app(app_idx);
+    if (home_update_for_app(app_idx, err, sizeof(err)) < 0) {
+        message(C_BAD, "Can't add to HOME", "%s", err);
+        return;
+    }
     for (int w = HOME_SD; w <= HOME_NAND; w++) home_choice_check((HomeWhere)w, n, app_idx);
     U.dlg = DLG_NONE;
     if (!U.home_ok[HOME_SD] && !U.home_ok[HOME_NAND]) {
@@ -3594,17 +3689,35 @@ static void home_all_run(void) {
         const NspInfo *n = home_base_nsp();
         int app_idx = U.home_queue[qi];
         U.home_app_idx = app_idx;
-        home_update_for_app(app_idx);
+        char ue[400];
+        if (home_update_for_app(app_idx, ue, sizeof(ue)) < 0)
+            app_log("HOME: %s", ue);
         for (int w = HOME_SD; w <= HOME_NAND; w++) home_choice_check((HomeWhere)w, n, app_idx);
-        if (U.home_ok[HOME_SD]) sum_sd += U.home_info[HOME_SD].bytes;
-        else if (U.home_ok[HOME_NAND]) sum_nand += U.home_info[HOME_NAND].bytes;
+        /* Count by where home_plan() actually sends this app: an SD-ok
+           app whose plan redirects to a NAND stub costs system memory,
+           not SD space. */
+        HomeWhere w = U.home_ok[HOME_SD] ? HOME_SD : U.home_ok[HOME_NAND] ? HOME_NAND : HOME_SD;
+        if (!U.home_ok[HOME_SD] && !U.home_ok[HOME_NAND]) continue;
+        HomeTarget t;
+        HomeWhere target = home_plan(w, &t) ? t.where : w;
+        if (target == HOME_SD) sum_sd += U.home_info[w].bytes;
+        else sum_nand += U.home_info[w].bytes;
     }
     app_log("HOME: bundle of %d games needs %lld bytes on SD and %lld on system memory", U.home_queue_n,
             (long long)sum_sd, (long long)sum_nand);
     bool space_warn = (U.home_where_free[HOME_SD] >= 0 && sum_sd > U.home_where_free[HOME_SD]) ||
                       (U.home_where_free[HOME_NAND] >= 0 && sum_nand > U.home_where_free[HOME_NAND]);
-    if (space_warn)
-        app_log("HOME: bundle needs %lld bytes on SD and %lld on system memory, more than is free; each game is checked against fresh free space before it is added", (long long)sum_sd, (long long)sum_nand);
+    if (space_warn) {
+        U.app_pick_usb = false;
+        U.home_all_usb = false;
+        char a[32], b[32];
+        fmt_bytes(sum_sd, a, sizeof(a));
+        fmt_bytes(sum_nand, b, sizeof(b));
+        message(C_WARN, "Not enough free space",
+                "These games need %s on the SD card and %s in system memory, more than is free. "
+                "Free some space and try again.", a, b);
+        return;
+    }
     U.home_results[0] = 0;
     int n_ok = 0;
     for (int qi = 0; qi < U.home_queue_n; qi++) {
@@ -3612,7 +3725,14 @@ static void home_all_run(void) {
         int app_idx = U.home_queue[qi];
         U.home_app_idx = app_idx;
         home_where_probe();
-        home_update_for_app(app_idx);
+        char ue[400];
+        if (home_update_for_app(app_idx, ue, sizeof(ue)) < 0) {
+            char name[128], line[260];
+            snprintf(name, sizeof(name), "%s", app_idx < U.app_pick_n && U.app_rows[app_idx].name[0] ? U.app_rows[app_idx].name : "Game");
+            snprintf(line, sizeof(line), "%s: not added (%s).\n", name, ue);
+            list_append(U.home_results, sizeof(U.home_results), line);
+            continue;
+        }
         if (U.home_update[0] && strcmp(U.home_update, U.home_base)) {
             bool seen = false;
             for (int k = 0; k < usb_updates_n; k++) seen |= !strcmp(usb_updates[k], U.home_update);
@@ -3735,6 +3855,10 @@ static void app_pick_choose(void) {
         return;
     }
     U.home_app_idx = sel - 1;
+    if (U.home_style_first && !usb) {
+        home_style_open(U.sel[TAB_CONVERT], sel - 1);
+        return;
+    }
     home_offer_go_app(&U.nsps[U.sel[TAB_CONVERT]], sel - 1);
     if (usb) usb_game_resume();
 }
@@ -4590,6 +4714,7 @@ static void usb_game(int idx, const UsbItem *it) {
     U.hs_store_languages = 0;
     U.sel[TAB_CONVERT] = idx;
     U.app_pick_usb = true;
+    U.home_style_first = false;
     U.app_pick_usb_item = *it;
     home_offer_go();
     if (U.dlg == DLG_APP_PICK) return;
@@ -4799,7 +4924,7 @@ bool ui_input(uint64_t b) {
         if (b & BTN_A) {
             U.dlg = DLG_NONE;
             convert_confirm(U.choose_sel);
-        } else if (b & BTN_B) { U.dlg = DLG_NONE; conv_queue_clear(); }
+        } else if (b & BTN_B) { U.dlg = DLG_NONE; conv_queue_summary(); }
         return true;
     }
     if (U.dlg == DLG_APP_PICK) {
@@ -4835,7 +4960,11 @@ bool ui_input(uint64_t b) {
                 }
                 U.dlg = DLG_NONE;
                 U.sel[TAB_CONVERT] = U.hs_nsp;
-                home_offer_go();
+                if (nup_is_name(U.nsps[U.hs_nsp].path)) {
+                    U.home_style_first = false;
+                    home_offer_go();
+                } else
+                    home_offer_go_app(&U.nsps[U.hs_nsp], U.hs_pick_app >= 0 ? U.hs_pick_app : 0);
             }
         } else if (b & BTN_X) {
             if (row == 1) {
@@ -4999,7 +5128,7 @@ bool ui_input(uint64_t b) {
                 U.home_nup[0] = 0;
             }
             U.act = ACT_NONE;
-            if (was_convert) conv_queue_clear();
+            if (was_convert) conv_queue_summary();
             if (back) open_users_at(U.users[U.user_sel].hex);
             if (back_hosts) { open_hosts(); U.host_sel = sel; U.host_top = top; }
         }
