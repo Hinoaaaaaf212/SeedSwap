@@ -214,6 +214,7 @@ static void list_append(char *dst, size_t n, const char *line) {
     strncat(dst, line, n - used - 1);
 }
 
+static void message(Color c, const char *title, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
 static void conv_queue_summary(void);
 
 static void conv_queue_clear(void) {
@@ -584,8 +585,6 @@ static void open_hosts(void);
 
 Library *ui_library(void) { return &U.lib; }
 const char *ui_keys_path(void) { return U.keys_path; }
-
-static void message(Color c, const char *title, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
 
 static void start_pick(void) {
     U.start_pick = false;
