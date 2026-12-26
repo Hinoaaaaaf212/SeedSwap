@@ -75,6 +75,7 @@ typedef struct {
     bool plain;
     bool program;
     bool donor_sig;
+    bool self_sig;
     uint64_t program_id;
 } Item;
 
@@ -112,6 +113,8 @@ typedef struct {
     int info_count, info_cap;
     HomeInstall info;
     Donor donor;
+    uint8_t self_info[0x1a4];
+    bool self_info_set;
     uint8_t *fitted_npdm;
     size_t fitted_npdm_n;
     bool device_save;
@@ -343,6 +346,24 @@ static bool job_open(const char *base_path, const char *update_path, const char 
         job_close(j);
         return false;
     }
+    /* A <stub>.codeinfo sidecar written by nupkg_build_reader from a .nup's
+       own signed FsCodeInfo. Verification happens per program in the plain
+       loop; an absent, short, or unsigned sidecar leaves the donor flow. */
+    {
+        char sidecar[352];
+        int64_t sidecar_size = -1;
+        if (snprintf(sidecar, sizeof(sidecar), "%s.codeinfo", base_path) > 0 &&
+            vfs_stat(VFS_SD, sidecar, NULL, &sidecar_size) == 0 && sidecar_size == (int64_t)sizeof(j->self_info)) {
+            VfsFile *f = vfs_open(VFS_SD, sidecar, false);
+            size_t got = 0;
+            if (f && !vfs_read(f, 0, j->self_info, sizeof(j->self_info), &got) && got == sizeof(j->self_info) &&
+                j->self_info[0x1a0] == 1) {
+                j->self_info_set = true;
+                app_log("HOME: own codeinfo found beside %s", base_path);
+            }
+            if (f) vfs_close(f);
+        }
+    }
     Pkg *base = j->pkg[0], *upd = j->pkg[1] ? j->pkg[1] : base;
     const PkgMeta *app = pkg_meta(base, META_APPLICATION, 0), *patch = NULL;
     if (!app) {
@@ -409,7 +430,13 @@ static bool job_open(const char *base_path, const char *update_path, const char 
                 job_close(j);
                 return false;
             }
-            if (s2 || (read && !own_sig)) {
+            if (j->self_info_set && read && npdm_code_info_ok(npdm, nn, j->self_info, sizeof(j->self_info))) {
+                it->donor_sig = true;
+                it->self_sig = true;
+                if (!in->signer[0]) snprintf(in->signer, sizeof(in->signer), "the game's own codeinfo");
+                app_log("HOME: %016llx: signed from its own codeinfo, no donor needed",
+                        (unsigned long long)it->program_id);
+            } else if (s2 || (read && !own_sig)) {
                 it->donor_sig = true;
                 if (!j->donor.npdm) {
                     if (!s2) app_log("HOME: %016llx: the dump's signature does not hold", (unsigned long long)it->program_id);
@@ -2138,13 +2165,17 @@ static int ph_write(void *placeholder, uint64_t off, const void *buf, size_t n) 
 
 static bool header_finish(Job *j, const Item *it, const Nca *n, uint8_t h[0xc00], bool changed, bool signed_by_donor,
                           uint8_t enc[0xc00]) {
+    /* A self-signed item is marked from the game's own codeinfo, exactly
+       as a donor-signed one is from the donor's. */
+    const uint8_t *signed_info = it->self_sig && j->self_info_set ? j->self_info : j->donor.info;
+    const char *signed_name = it->self_sig && j->self_info_set ? "the game's own codeinfo" : j->donor.name;
     CodeInfo *ci = it->plain && h[0x205] == NCA_PROGRAM ? info_add(j) : NULL;
     if (ci) {
         ci->program = rd64(h + 0x210);
         memset(ci->entry, 0, sizeof(ci->entry));
         fsha256(h + 0x200, 0x200, ci->entry);
         if (signed_by_donor)
-            memcpy(ci->entry + 0x20, j->donor.info, 0x1a4);
+            memcpy(ci->entry + 0x20, signed_info, 0x1a4);
         else
             fsha256(h + 0x200, 0x200, ci->entry + 0x20 + 0x180);
     }
@@ -2153,10 +2184,10 @@ static bool header_finish(Job *j, const Item *it, const Nca *n, uint8_t h[0xc00]
         uint32_t size = 0x100;
         uint8_t hash[32], now[32];
         if (signed_by_donor) {
-            sig = j->donor.info;
+            sig = signed_info;
             for (int k = 0x100; k < 0x180; k++)
-                if (j->donor.info[k]) size = 0x180;
-            memcpy(hash, j->donor.info + 0x180, 32);
+                if (signed_info[k]) size = 0x180;
+            memcpy(hash, signed_info + 0x180, 32);
         } else {
             fsha256(n->header + 0x200, 0x200, hash);
         }
@@ -2164,7 +2195,7 @@ static bool header_finish(Job *j, const Item *it, const Nca *n, uint8_t h[0xc00]
         if (size != 0x100 || memcmp(hash, now, 32) || memcmp(sig, h + 0x100, 0x100)) {
             mark_header(h, sig, size, hash);
             app_log("HOME: %s: header marked for the plugin (%s signature, 0x%x bytes)", n->e->name,
-                    signed_by_donor ? j->donor.name : "the dump's", size);
+                    signed_by_donor ? signed_name : "the dump's", size);
         }
     }
     if (it->plain) {
@@ -2548,7 +2579,14 @@ static bool install_item(Job *j, int index, ProgressFn cb, int64_t *done, bool *
     if (control & CONTROL_CLIPS) app_log("HOME: %s: control data had video clips off; now on", n.e->name);
     if (control & CONTROL_ACD) app_log("HOME: %s: control data cleared stale ACD/multi-program fields", n.e->name);
     bool signed_by_donor = false;
-    if (it->plain && h[0x205] == NCA_PROGRAM && j->donor.npdm && it->donor_sig) {
+    if (it->plain && h[0x205] == NCA_PROGRAM && it->donor_sig) {
+        if (it->self_sig && j->self_info_set) {
+            /* The game's own ACID stays as dumped: only the ACI0
+               program-ID mask may have changed, outside the signed region.
+               header_finish marks the header from its own codeinfo. */
+            signed_by_donor = true;
+            app_log("HOME: %s: main.npdm keeps its own signed ACID", n.e->name);
+        } else if (j->donor.npdm) {
         if (!j->stand_game && exefs_npdm(&n, &j->stand_game, &j->stand_game_n, NULL)) {
             j->stand_slots = nca_module_slots(&n);
             if (j->t.files == HOME_FILES_LIBRARY) j->stand_slots |= exefs_module_slots(j->t.exefs);
@@ -2561,6 +2599,7 @@ static bool install_item(Job *j, int index, ProgressFn cb, int64_t *done, bool *
         }
         signed_by_donor = true;
         if (r) app_log("HOME: %s: main.npdm carries %s's signed ACID", n.e->name, j->donor.name);
+        }
     }
     if (h[0x205] == NCA_PROGRAM && j->t.files != HOME_FILES_DUMP) {
         bool ok = program_rebuild(j, index, &n, h, &ds, signed_by_donor, cb, done, stopped, err, errn);

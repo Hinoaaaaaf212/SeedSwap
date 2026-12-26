@@ -20,6 +20,18 @@ The build includes `plugin/seedswap-sig.nso`, SeedSwap's kaiHEN plugin for games
 (`plugin/README.md`). To build that too, run `bash plugin/build.sh` here first, with the same image
 tagged `ounce-devkit`. It downloads libkaihen from kaiHEN's 20261201.1 release and gives the same bytes.
 
+## .nup installs signed from their own codeinfo
+
+When a `.nup` was dumped by KaiDump, its package meta may carry TLV `0x000B`
+(`NUP_TLV_CODEINFO`): the raw `FsCodeInfo` returned by the fsp-ldr code-filesystem
+open, emitted only when signed. `nupkg_build_reader()` verifies it with
+`npdm_code_info_ok()` against the staged `main.npdm` and, if it checks out,
+keeps it beside the stub as `<stub>.codeinfo`. `home_install()` then signs
+from the game's own ACID and codeinfo instead of borrowing a donor host:
+only the ACI0 program-ID mask at `aci+0x10` may change, and `header_finish()`
+marks the rebuilt header from the stored signature/hash. An absent, unsigned,
+or unverifiable codeinfo falls back to the donor flow unchanged.
+
 SeedSwap is GPL-2.0-only (`../LICENSE`), apart from the third-party files listed below.
 
 - `source/`: the app. It reads a dump's keys from the user's `SD:/switch/prod.keys`; no keys are in
