@@ -2865,6 +2865,23 @@ static bool base_capable(const NspInfo *o) {
 
 static int app_pick_read(void *user, uint64_t off, void *buf, size_t n);
 
+/* Results of pkg_patch_for_app() are cached per (path, application) for
+   the duration of one picker/queue, so a batch does not re-open every
+   update candidate for every application. Cleared at each picker, queue
+   and single-dump entry point; a full cache just re-opens, never guesses. */
+#define PATCH_CACHE_MAX 128
+typedef struct {
+    char path[320];
+    uint64_t app_id;
+    int result;
+    uint32_t version;
+    char err[400];
+} PatchCacheEntry;
+static PatchCacheEntry patch_cache[PATCH_CACHE_MAX];
+static int patch_cache_n;
+
+static void patch_cache_clear(void) { patch_cache_n = 0; }
+
 /* A dump can hold patches for several applications, but nsp_inspect records
    only one title ID, so match updates by opening the package and checking
    its META_PATCH entries for this application. Returns 1 if a patch for the
@@ -2873,26 +2890,50 @@ static int app_pick_read(void *user, uint64_t off, void *buf, size_t n);
    must not be mistaken for one that simply does not belong. */
 static int pkg_patch_for_app(const char *path, uint64_t app_id, uint32_t *version, char *err, size_t errn) {
     if (!path || !path[0] || !app_id || !U.keys_path[0] || nup_is_name(path)) return 0;
+    for (int i = 0; i < patch_cache_n; i++) {
+        if (!strcmp(patch_cache[i].path, path) && patch_cache[i].app_id == app_id) {
+            if (patch_cache[i].result > 0 && version) *version = patch_cache[i].version;
+            if (patch_cache[i].result < 0 && errn) snprintf(err, errn, "%s", patch_cache[i].err);
+            return patch_cache[i].result;
+        }
+    }
+    int r;
+    uint32_t found_version = 0;
+    char computed_err[400] = "";
     char *keys = keys_read(U.keys_path);
     if (!keys) {
-        if (errn) snprintf(err, errn, "prod.keys is missing: %s cannot be read.", path);
-        return -1;
-    }
-    VfsFile *f = vfs_open(VFS_SD, path, false);
-    if (!f) {
-        if (errn) snprintf(err, errn, "%s cannot be opened (%s).", path, vfs_last_error());
+        snprintf(computed_err, sizeof(computed_err), "prod.keys is missing: %s cannot be read.", path);
+        r = -1;
+    } else {
+        VfsFile *f = vfs_open(VFS_SD, path, false);
+        if (!f) {
+            snprintf(computed_err, sizeof(computed_err), "%s cannot be opened (%s).", path, vfs_last_error());
+            r = -1;
+        } else {
+            char e[300];
+            Pkg *p = pkg_open(app_pick_read, f, (uint64_t)vfs_size(f), keys, e, sizeof(e));
+            if (p) {
+                r = pkg_patch_version(p, app_id, &found_version) ? 1 : 0;
+                pkg_close(p);
+            } else {
+                snprintf(computed_err, sizeof(computed_err), "%s: %s", path, e);
+                r = -1;
+            }
+            vfs_close(f);
+        }
         memset(keys, 0, strlen(keys));
         free(keys);
-        return -1;
     }
-    char e[300];
-    Pkg *p = pkg_open(app_pick_read, f, (uint64_t)vfs_size(f), keys, e, sizeof(e));
-    int r = p ? (pkg_patch_version(p, app_id, version) ? 1 : 0) : -1;
-    if (!p && errn) snprintf(err, errn, "%s: %s", path, e);
-    if (p) pkg_close(p);
-    vfs_close(f);
-    memset(keys, 0, strlen(keys));
-    free(keys);
+    if (patch_cache_n < PATCH_CACHE_MAX) {
+        PatchCacheEntry *c = &patch_cache[patch_cache_n++];
+        snprintf(c->path, sizeof(c->path), "%s", path);
+        c->app_id = app_id;
+        c->result = r;
+        c->version = found_version;
+        snprintf(c->err, sizeof(c->err), "%s", computed_err);
+    }
+    if (r > 0 && version) *version = found_version;
+    if (r < 0 && errn) snprintf(err, errn, "%s", computed_err);
     return r;
 }
 
@@ -3072,8 +3113,8 @@ static void convert_queue_next(void) {
     }
     begin_progress("Reading the dumps");
     bool ok = convert_plan(&U.lib, U.app_base, upd, U.keys_path, app_idx, &U.plan, err, sizeof(err));
-    if (!ok && upd && convert_update_mismatch()) {
-        app_log("convert: application %d update %s does not belong; retrying base only", app_idx, upd);
+    if (!ok && upd && (convert_update_mismatch() || convert_update_unreadable())) {
+        app_log("convert: application %d update %s could not be used; retrying base only", app_idx, upd);
         ok = convert_plan(&U.lib, U.app_base, NULL, U.keys_path, app_idx, &U.plan, err, sizeof(err));
     }
     if (ok && base_nsp) plan_newer_update(base_nsp, app_idx);
@@ -3127,6 +3168,7 @@ static bool find_base_dump(const NspInfo *n, const NspInfo **base_out) {
 }
 
 static void convert_dumps(const NspInfo *n) {
+    patch_cache_clear();
     if (nup_is_name(n->path)) {
         char err[400];
         U.conv_used_updates_n = 0;
@@ -3591,6 +3633,7 @@ static void home_offer(void) {
 }
 
 static void home_offer_go(void) {
+    patch_cache_clear();
     const NspInfo *n = &U.nsps[U.sel[TAB_CONVERT]];
     const NspInfo *base = n, *update = NULL;
     const char *base_path = n->path;
@@ -3651,9 +3694,11 @@ static void home_offer_go(void) {
 }
 
 /* Returns 1 if an update is in place for this application, 0 if none
-   applies, and -1 only if the update already selected for this
-   application could not be read (err set). Unreadable unrelated dumps
-   are logged by update_path_for_app and do not abort the add. */
+   applies, and -1 if no readable update was found but a candidate that
+   might match could not be read (err set), or the update already
+   selected for this application could not be read. A paired update that
+   is readable but holds no patch for this application does not mask an
+   unreadable candidate found by the scan. */
 static int home_update_for_app(int app_idx, char *err, size_t errn) {
     if (U.home_nup[0] || app_idx < 0 || app_idx >= U.app_pick_n || !U.app_rows[app_idx].title_id) return 0;
     char per_app[320];
@@ -3670,10 +3715,13 @@ static int home_update_for_app(int app_idx, char *err, size_t errn) {
             if (errn) snprintf(err, errn, "An update dump could not be read: %s", pe);
             return -1;
         }
-        if (!r) U.home_update[0] = 0;
-        else return 1;
+        if (!r) {
+            U.home_update[0] = 0;
+            return pr < 0 ? -1 : 0;
+        }
+        return 1;
     }
-    return pr > 0 ? 1 : 0;
+    return pr < 0 ? -1 : 0;
 }
 
 /* The style fetched for the dump's first/best title belongs to that
@@ -3916,6 +3964,7 @@ static void usb_game_resume(void);
 static void app_pick_choose(void) {
     int sel = U.app_sel;
     bool usb = U.app_pick_usb;
+    patch_cache_clear();
     U.dlg = DLG_NONE;
     if (U.app_pick_ctx == APP_PICK_CONVERT) {
         U.conv_queue_n = 0;

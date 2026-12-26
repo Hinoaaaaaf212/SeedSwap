@@ -58,12 +58,15 @@ static const char *base_name(const char *path) {
 }
 
 static bool g_update_mismatch;
+static bool g_update_unreadable;
 
 bool convert_update_mismatch(void) { return g_update_mismatch; }
+bool convert_update_unreadable(void) { return g_update_unreadable; }
 
 static bool dumps_open(const char *base_path, const char *update_path, const char *keys_path, int app_idx, Dumps *d,
                        char *err, size_t errn) {
     g_update_mismatch = false;
+    g_update_unreadable = false;
     memset(d, 0, sizeof(*d));
     d->app_idx = app_idx;
     if (nup_is_name(base_path)) {
@@ -104,12 +107,14 @@ static bool dumps_open(const char *base_path, const char *update_path, const cha
         if (!paths[i]) continue;
         d->f[i] = vfs_open(VFS_SD, paths[i], false);
         if (!d->f[i]) {
+            if (i == 1) g_update_unreadable = true;
             snprintf(err, errn, "%s cannot be opened (%s).", base_name(paths[i]), vfs_last_error());
             ok = false;
             break;
         }
         Pkg *p = pkg_open(vfs_cb, d->f[i], (uint64_t)vfs_size(d->f[i]), keys, e2, sizeof(e2));
         if (!p) {
+            if (i == 1) g_update_unreadable = true;
             snprintf(err, errn, "%s: %s", base_name(paths[i]), e2);
             ok = false;
             break;

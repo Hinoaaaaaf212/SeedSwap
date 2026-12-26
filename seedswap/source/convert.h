@@ -57,6 +57,10 @@ bool convert_plan(const Library *L, const char *base_path, const char *update_pa
    holds no patch for the selected application (so a base-only retry is
    safe); false for every other failure. */
 bool convert_update_mismatch(void);
+/* True when the most recent dumps_open() failed only because the update
+   dump could not be opened or read (so a base-only retry is safe);
+   false for every other failure. */
+bool convert_update_unreadable(void);
 bool convert_plan_stream(const Library *L, NupStream *stream, ConvertPlan *plan, char *err, size_t errn);
 const char *convert_blocker(const Library *L, const ConvertPlan *plan, int program, bool allow_older);
 bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_older, const char *keys_path, ProgressFn cb,
