@@ -197,6 +197,19 @@ static struct {
     int ktitle_count, kgame_cap;
 } U;
 
+static void conv_queue_clear(void) {
+    U.conv_queue_active = false;
+    U.conv_queue_i = 0;
+    U.conv_failures[0] = 0;
+}
+
+static bool conv_queue_finish(char *failures, size_t failures_n) {
+    bool had = U.conv_failures[0] != 0;
+    if (failures_n) snprintf(failures, failures_n, "%s", U.conv_failures);
+    conv_queue_clear();
+    return had;
+}
+
 static int hs_rows(void) { return U.hs_icon_only ? 3 : 4; }
 static int hs_row(int i) { return U.hs_icon_only && i ? i + 1 : i; }
 
@@ -1898,8 +1911,16 @@ static void run_action(void) {
                 convert_queue_next();
                 return;
             }
-            message(C_BAD, "Not converted", "%s\n\n%s", err,
-                    p->library >= 0 ? "The game in the library wasn't changed." : "Nothing was added to the library.");
+            {
+                char failures[600];
+                bool had_failures = conv_queue_finish(failures, sizeof(failures));
+                if (had_failures)
+                    message(C_BAD, "Not converted", "%s\n\n%s\n\nSome games not converted:\n%s", err,
+                            p->library >= 0 ? "The game in the library wasn't changed." : "Nothing was added to the library.", failures);
+                else
+                    message(C_BAD, "Not converted", "%s\n\n%s", err,
+                            p->library >= 0 ? "The game in the library wasn't changed." : "Nothing was added to the library.");
+            }
             break;
         }
         if (U.conv_queue_active && U.conv_queue_i < U.conv_queue_n) {
@@ -1907,6 +1928,8 @@ static void run_action(void) {
             convert_queue_next();
             return;
         }
+        char queue_failures[600];
+        bool had_queue_failures = conv_queue_finish(queue_failures, sizeof(queue_failures));
         char size[32], extra[1000] = "", place[64] = "";
         fmt_bytes((int64_t)res.romfs_size, size, sizeof(size));
         int gi = find_game(res.id);
@@ -1914,6 +1937,8 @@ static void run_action(void) {
         snprintf(extra, sizeof(extra), "%s%s%sNintendo's patches: %s.%s%s%s%s", res.fixes[0] ? "Fixes: " : "", res.fixes,
                  res.fixes[0] ? ".\n" : "", res.compat, res.dlc[0] ? "\nDLC: " : "", res.dlc,
                  res.warnings[0] ? "\n\n" : "", res.warnings);
+        if (had_queue_failures)
+            snprintf(extra + strlen(extra), sizeof(extra) - strlen(extra), "\n\nSome games not converted:\n%s", queue_failures);
         if (res.replaced) snprintf(place, sizeof(place), ", replacing %s (save kept)", res.replaced_version);
         U.del_bytes = 0;
         U.del_dlc = false;
@@ -1930,8 +1955,8 @@ static void run_action(void) {
         snprintf(head, sizeof(head), "%s %s is in the library%s (%s, took %d:%02d). %s", res.name, res.version, place,
                  size, res.seconds / 60, res.seconds % 60, active ? when_text() : "Switch to it in the Library.");
         snprintf(U.dlg_title, sizeof(U.dlg_title), "%s %s", res.replaced ? "Updated:" : "Converted:", res.name);
-        if (!ndel) {
-            message(C_ACCENT, U.dlg_title, "%s\n\n%s", head, extra);
+        if (!ndel || had_queue_failures) {
+            message(had_queue_failures ? C_WARN : C_ACCENT, U.dlg_title, "%s\n\n%s", head, extra);
             break;
         }
         U.dlg = DLG_CONFIRM;
@@ -2831,12 +2856,14 @@ static void convert_queue_next(void);
 
 static void convert_queue_next(void) {
     if (!U.conv_queue_active || U.conv_queue_i >= U.conv_queue_n) {
-        U.conv_queue_active = false;
-        if (U.conv_failures[0]) message(C_WARN, "Some games not converted", "%s", U.conv_failures);
+        char failures[600];
+        if (conv_queue_finish(failures, sizeof(failures))) message(C_WARN, "Some games not converted", "%s", failures);
         return;
     }
     int app_idx = U.conv_queue[U.conv_queue_i++];
-    const NspInfo *base_nsp = U.app_base_nsp >= 0 && U.app_base_nsp < U.nsp_count ? &U.nsps[U.app_base_nsp] : NULL;
+    const NspInfo *base_nsp = NULL;
+    for (int i = 0; i < U.nsp_count; i++)
+        if (!strcmp(U.nsps[i].path, U.app_base)) { base_nsp = &U.nsps[i]; break; }
     char err[400];
     const char *upd = U.app_update[0] ? U.app_update : NULL;
     if (app_idx < U.app_pick_n) {
@@ -2949,7 +2976,12 @@ static void convert_confirm(int k) {
             convert_queue_next();
             return;
         }
-        message(C_WARN, "Not possible right now", "%s", why);
+        {
+            char failures[600];
+            bool had_failures = conv_queue_finish(failures, sizeof(failures));
+            if (had_failures) message(C_WARN, "Not possible right now", "%s\n\nSome games not converted:\n%s", why, failures);
+            else message(C_WARN, "Not possible right now", "%s", why);
+        }
         return;
     }
     char size[32], ver[96], lib[560] = "";
@@ -3372,24 +3404,26 @@ static void home_offer_go(void) {
     home_offer_go_app(n, 0);
 }
 
+static void home_update_for_app(int app_idx) {
+    if (U.home_nup[0] || app_idx < 0 || app_idx >= U.app_pick_n || !U.app_rows[app_idx].title_id) return;
+    char per_app[320];
+    if (update_path_for_app(U.app_rows[app_idx].title_id, per_app, sizeof(per_app)) && strcmp(per_app, U.home_base)) {
+        snprintf(U.home_update, sizeof(U.home_update), "%s", per_app);
+    } else if (U.home_update[0] && strcmp(U.home_update, U.home_base)) {
+        int ui = -1;
+        for (int i = 0; i < U.nsp_count; i++)
+            if (!strcmp(U.nsps[i].path, U.home_update)) ui = i;
+        if (ui < 0 || !U.nsps[ui].inspected) {
+            if (ui >= 0) nsp_inspect(&U.nsps[ui]);
+        }
+        if (ui < 0 || !U.nsps[ui].ok || nsp_base_id(U.nsps[ui].title_id) != U.app_rows[app_idx].title_id)
+            U.home_update[0] = 0;
+    }
+}
+
 static void home_offer_go_app(const NspInfo *n, int app_idx) {
     U.home_app_idx = app_idx;
-    if (!U.home_nup[0] && app_idx < U.app_pick_n && U.app_rows[app_idx].title_id) {
-        char per_app[320];
-        if (update_path_for_app(U.app_rows[app_idx].title_id, per_app, sizeof(per_app)) &&
-            strcmp(per_app, U.home_base)) {
-            snprintf(U.home_update, sizeof(U.home_update), "%s", per_app);
-        } else if (U.home_update[0] && strcmp(U.home_update, U.home_base)) {
-            int ui = -1;
-            for (int i = 0; i < U.nsp_count; i++)
-                if (!strcmp(U.nsps[i].path, U.home_update)) ui = i;
-            if (ui < 0 || !U.nsps[ui].inspected) {
-                if (ui >= 0) nsp_inspect(&U.nsps[ui]);
-            }
-            if (ui < 0 || !U.nsps[ui].ok || nsp_base_id(U.nsps[ui].title_id) != U.app_rows[app_idx].title_id)
-                U.home_update[0] = 0;
-        }
-    }
+    home_update_for_app(app_idx);
     for (int w = HOME_SD; w <= HOME_NAND; w++) home_choice_check((HomeWhere)w, n, app_idx);
     U.dlg = DLG_NONE;
     if (!U.home_ok[HOME_SD] && !U.home_ok[HOME_NAND]) {
@@ -3432,13 +3466,14 @@ static void home_add_dispatch(HomeWhere w) {
 
 static void home_all_run(void) {
     const NspInfo *n = &U.nsps[U.sel[TAB_CONVERT]];
-    char usb_update[320];
-    snprintf(usb_update, sizeof(usb_update), "%s", U.home_update);
+    char usb_updates[APP_PICK_MAX][320];
+    int usb_updates_n = 0;
     int64_t sum_sd = 0, sum_nand = 0;
     bool any_sd = false;
     for (int qi = 0; qi < U.home_queue_n; qi++) {
         int app_idx = U.home_queue[qi];
         U.home_app_idx = app_idx;
+        home_update_for_app(app_idx);
         for (int w = HOME_SD; w <= HOME_NAND; w++) {
             home_choice_check((HomeWhere)w, n, app_idx);
             if (U.home_ok[w]) {
@@ -3456,18 +3491,26 @@ static void home_all_run(void) {
     for (int qi = 0; qi < U.home_queue_n; qi++) {
         int app_idx = U.home_queue[qi];
         U.home_app_idx = app_idx;
+        home_update_for_app(app_idx);
+        if (U.home_update[0] && strcmp(U.home_update, U.home_base)) {
+            bool seen = false;
+            for (int k = 0; k < usb_updates_n; k++) seen |= !strcmp(usb_updates[k], U.home_update);
+            if (!seen && usb_updates_n < APP_PICK_MAX)
+                snprintf(usb_updates[usb_updates_n++], sizeof(usb_updates[0]), "%s", U.home_update);
+        }
         for (int w = HOME_SD; w <= HOME_NAND; w++) home_choice_check((HomeWhere)w, n, app_idx);
-        char name[128];
-        snprintf(name, sizeof(name), "%s", U.home_info[HOME_SD].name[0] ? U.home_info[HOME_SD].name
-                    : app_idx < U.app_pick_n && U.app_rows[app_idx].name[0] ? U.app_rows[app_idx].name : "Game");
         if (!U.home_ok[HOME_SD] && !U.home_ok[HOME_NAND]) {
-            char line[260];
+            char name[128], line[260];
+            snprintf(name, sizeof(name), "%s", app_idx < U.app_pick_n && U.app_rows[app_idx].name[0] ? U.app_rows[app_idx].name : "Game");
             snprintf(line, sizeof(line), "%s: not added (%s).\n", name, U.home_why[HOME_SD]);
             if (U.home_results[0]) strncat(U.home_results, line, sizeof(U.home_results) - strlen(U.home_results) - 1);
             else snprintf(U.home_results, sizeof(U.home_results), "%s", line);
             continue;
         }
         HomeWhere w = U.home_ok[HOME_SD] ? HOME_SD : HOME_NAND;
+        char name[128];
+        snprintf(name, sizeof(name), "%s", U.home_info[w].name[0] ? U.home_info[w].name
+                    : app_idx < U.app_pick_n && U.app_rows[app_idx].name[0] ? U.app_rows[app_idx].name : "Game");
         U.home_where = w;
         U.home = U.home_info[w];
         U.home_ours = home_is_ours(U.home.app_id);
@@ -3486,7 +3529,8 @@ static void home_all_run(void) {
     if (U.home_all_usb) {
         if (n_ok == U.home_queue_n) {
             usb_delete(U.app_pick_usb_item.path);
-            if (usb_update[0] && strcmp(usb_update, U.app_pick_usb_item.path) && usb_drop(usb_update)) usb_delete(usb_update);
+            for (int k = 0; k < usb_updates_n; k++)
+                if (strcmp(usb_updates[k], U.app_pick_usb_item.path) && usb_drop(usb_updates[k])) usb_delete(usb_updates[k]);
             reload();
             message(C_ACCENT, "Added to HOME", "%s", U.home_results);
         } else {
@@ -4622,7 +4666,7 @@ bool ui_input(uint64_t b) {
         if (b & BTN_A) {
             U.dlg = DLG_NONE;
             convert_confirm(U.choose_sel);
-        } else if (b & BTN_B) U.dlg = DLG_NONE;
+        } else if (b & BTN_B) { U.dlg = DLG_NONE; conv_queue_clear(); }
         return true;
     }
     if (U.dlg == DLG_APP_PICK) {
@@ -4814,6 +4858,7 @@ bool ui_input(uint64_t b) {
             home_add_text();
         } else if (b & BTN_B) {
             bool back = U.act == ACT_SET_USER, back_hosts = U.act == ACT_ADD_HOST || U.act == ACT_REMOVE_HOST;
+            bool was_convert = U.act == ACT_CONVERT;
             int sel = U.host_sel, top = U.host_top;
             U.dlg = DLG_NONE;
             if (U.act == ACT_HOME_ADD) {
@@ -4821,6 +4866,7 @@ bool ui_input(uint64_t b) {
                 U.home_nup[0] = 0;
             }
             U.act = ACT_NONE;
+            if (was_convert) conv_queue_clear();
             if (back) open_users_at(U.users[U.user_sel].hex);
             if (back_hosts) { open_hosts(); U.host_sel = sel; U.host_top = top; }
         }
