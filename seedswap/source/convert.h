@@ -23,6 +23,7 @@ typedef struct {
 typedef struct {
     char base_path[320], update_path[320];
     char base_file[128];
+    int app_idx;
     uint64_t app_id;
     uint32_t base_version, update_version;
     bool has_update;
@@ -50,7 +51,7 @@ typedef struct {
 
 typedef struct NupStream NupStream;
 
-bool convert_plan(const Library *L, const char *base_path, const char *update_path, const char *keys_path,
+bool convert_plan(const Library *L, const char *base_path, const char *update_path, const char *keys_path, int app_idx,
                   ConvertPlan *plan, char *err, size_t errn);
 bool convert_plan_stream(const Library *L, NupStream *stream, ConvertPlan *plan, char *err, size_t errn);
 const char *convert_blocker(const Library *L, const ConvertPlan *plan, int program, bool allow_older);

@@ -40,6 +40,7 @@ typedef struct {
     Pkg *base, *update;
     Nup *nup;
     NupStream *stream;
+    int app_idx;
 } Dumps;
 
 static void dumps_close(Dumps *d) {
@@ -56,9 +57,10 @@ static const char *base_name(const char *path) {
     return s ? s + 1 : path;
 }
 
-static bool dumps_open(const char *base_path, const char *update_path, const char *keys_path, Dumps *d, char *err,
-                       size_t errn) {
+static bool dumps_open(const char *base_path, const char *update_path, const char *keys_path, int app_idx, Dumps *d,
+                       char *err, size_t errn) {
     memset(d, 0, sizeof(*d));
+    d->app_idx = app_idx;
     if (nup_is_name(base_path)) {
         if (update_path && update_path[0] && strcmp(update_path, base_path)) {
             snprintf(err, errn, "A .nup already holds its update; it can't be combined with another update dump.");
@@ -116,13 +118,15 @@ static bool dumps_open(const char *base_path, const char *update_path, const cha
         dumps_close(d);
         return false;
     }
-    if (!d->update && pkg_meta(d->base, META_PATCH, 0) && update_path && update_path[0]) d->update = d->base;
-    if (!d->update && pkg_meta(d->base, META_PATCH, 0) && pkg_meta(d->base, META_APPLICATION, 0)) d->update = d->base;
     char what[300];
-    const PkgMeta *app = pkg_meta(d->base, META_APPLICATION, 0);
+    const PkgMeta *app = pkg_meta(d->base, META_APPLICATION, app_idx);
+    if (!d->update && app) {
+        for (int k = 0; pkg_meta(d->base, META_PATCH, k); k++)
+            if (pkg_meta(d->base, META_PATCH, k)->other_id == app->title_id) { d->update = d->base; break; }
+    }
     if (!app) {
         pkg_describe(d->base, what, sizeof(what));
-        snprintf(err, errn, "%s does not contain a base game (it holds: %s).%s", base_name(base_path), what,
+        snprintf(err, errn, "%s does not contain application %d (it holds: %s).%s", base_name(base_path), app_idx, what,
                  pkg_meta(d->base, META_PATCH, 0) ? " It is an update: an update alone cannot be converted, it only holds "
                  "the differences. Put the base game's dump on the SD card too."
                  : pkg_meta(d->base, META_AOC, 0) ? " It is add-on content (DLC): add it to its game instead." : "");
@@ -145,7 +149,7 @@ static bool dumps_open(const char *base_path, const char *update_path, const cha
 }
 
 static const PkgMeta *patch_of(const Dumps *d) {
-    const PkgMeta *app = pkg_meta(d->base, META_APPLICATION, 0);
+    const PkgMeta *app = pkg_meta(d->base, META_APPLICATION, d->app_idx);
     for (int k = 0; d->update && app && pkg_meta(d->update, META_PATCH, k); k++)
         if (pkg_meta(d->update, META_PATCH, k)->other_id == app->title_id) return pkg_meta(d->update, META_PATCH, k);
     return NULL;
@@ -166,11 +170,12 @@ static int library_index(const Library *L, uint64_t program_id) {
     return -1;
 }
 
-bool convert_plan(const Library *L, const char *base_path, const char *update_path, const char *keys_path,
+bool convert_plan(const Library *L, const char *base_path, const char *update_path, const char *keys_path, int app_idx,
                   ConvertPlan *plan, char *err, size_t errn) {
     memset(plan, 0, sizeof(*plan));
+    plan->app_idx = app_idx;
     Dumps d;
-    if (!dumps_open(base_path, update_path, keys_path, &d, err, errn)) return false;
+    if (!dumps_open(base_path, update_path, keys_path, app_idx, &d, err, errn)) return false;
     snprintf(plan->base_path, sizeof(plan->base_path), "%s", base_path);
     snprintf(plan->base_file, sizeof(plan->base_file), "%s", base_name(base_path));
     if (d.nup) {
@@ -202,7 +207,7 @@ bool convert_plan(const Library *L, const char *base_path, const char *update_pa
         return true;
     }
     if (d.update) snprintf(plan->update_path, sizeof(plan->update_path), "%s", d.update == d.base ? base_path : update_path);
-    const PkgMeta *app = pkg_meta(d.base, META_APPLICATION, 0), *patch = patch_of(&d);
+    const PkgMeta *app = pkg_meta(d.base, META_APPLICATION, app_idx), *patch = patch_of(&d);
     plan->app_id = app->title_id;
     plan->base_version = app->version;
     plan->has_update = patch != NULL;
@@ -210,7 +215,7 @@ bool convert_plan(const Library *L, const char *base_path, const char *update_pa
     snprintf(plan->base_kind, sizeof(plan->base_kind), "%s", pkg_kind_name(d.base->kind));
     if (d.update) snprintf(plan->update_kind, sizeof(plan->update_kind), "%s", pkg_kind_name(d.update->kind));
     PkgProgram progs[CONVERT_MAX_PROGRAMS];
-    int n = pkg_programs(d.base, d.update, progs, CONVERT_MAX_PROGRAMS);
+    int n = pkg_programs(d.base, d.update, app_idx, progs, CONVERT_MAX_PROGRAMS);
     if (!n) {
         snprintf(err, errn, "The base game's content list names no program; the dump is incomplete.");
         dumps_close(&d);
@@ -222,7 +227,7 @@ bool convert_plan(const Library *L, const char *base_path, const char *update_pa
         c->program_id = progs[i].program_id;
         c->with_update = progs[i].patch_entry >= 0;
         PkgControl ctl;
-        bool have = pkg_control(d.base, c->with_update ? d.update : NULL, c->index, &ctl);
+        bool have = pkg_control(d.base, c->with_update ? d.update : NULL, app_idx, c->index, &ctl);
         if (have) {
             if (!plan->display_version[0]) snprintf(plan->display_version, sizeof(plan->display_version), "%s", ctl.display_version);
             snprintf(c->name, sizeof(c->name), "%s", ctl.name);
@@ -879,9 +884,9 @@ static bool convert_run_impl(Library *L, const ConvertPlan *plan, int program, b
         d.stream = stream;
         d.nup = nup_open(nup_stream_read, stream, stream->size, err, errn);
         if (!d.nup) return false;
-    } else if (!dumps_open(plan->base_path, plan->update_path, keys_path, &d, err, errn)) return false;
+    } else if (!dumps_open(plan->base_path, plan->update_path, keys_path, plan->app_idx, &d, err, errn)) return false;
     PkgProgram progs[CONVERT_MAX_PROGRAMS];
-    int np = d.nup ? 0 : pkg_programs(d.base, d.update, progs, CONVERT_MAX_PROGRAMS), pi = d.nup ? 0 : -1;
+    int np = d.nup ? 0 : pkg_programs(d.base, d.update, plan->app_idx, progs, CONVERT_MAX_PROGRAMS), pi = d.nup ? 0 : -1;
     for (int i = 0; i < np; i++)
         if (progs[i].index == c->index) pi = i;
     const NupTitle *nt = d.nup ? nup_newest(d.nup) : NULL;
@@ -1011,7 +1016,8 @@ static bool convert_run_impl(Library *L, const ConvertPlan *plan, int program, b
             snprintf(ids + strlen(ids), sizeof(ids) - strlen(ids), "%s%016llx", i ? "," : "", (unsigned long long)others[i]);
         app_log("convert %s: its NPDM lets it open other games' saves: %s", id, ids);
     }
-    have_ctl = d.nup ? nup_read_control(d.nup, &ctl) : pkg_control(d.base, have_patch ? d.update : NULL, c->index, &ctl);
+    have_ctl = d.nup ? nup_read_control(d.nup, &ctl)
+                     : pkg_control(d.base, have_patch ? d.update : NULL, plan->app_idx, c->index, &ctl);
     bool auto_logo = true;
     if (have_ctl && ctl.has_nacp) {
         auto_logo = !ctl.logo_manual;

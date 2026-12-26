@@ -82,7 +82,7 @@ bool nup_home_install(Library *L, ConvertPlan *plan, HomeWhere where, const char
         .store_languages = style->store_languages, .prebuild = pb,
     };
     part(cb, 0.94f, 1.0f);
-    ok = home_install(stub, NULL, keys_path, &t, NULL, 0, part_progress, out, err, errn);
+    ok = home_install(stub, NULL, keys_path, 0, &t, NULL, 0, part_progress, out, err, errn);
 done:
     part(NULL, 0, 1);
     home_prebuild_destroy(pb, true);
