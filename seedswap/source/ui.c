@@ -224,10 +224,28 @@ static void conv_queue_clear(void) {
     U.conv_success_n = 0;
 }
 
+/* Only a dump inspected as holding no base game of its own is safe to
+   offer for deletion after being used as a patch source: a multi-app or
+   base+update dump may hold other games. */
+static bool dump_update_only(const NspInfo *o) {
+    return o->ok && o->kind == NSP_UPDATE && !o->with_update && o->cnmts < 2 && strcmp(o->container, ".xci") &&
+           strcmp(o->container, ".xcz");
+}
+
 static void conv_used_update_add(const char *path) {
     if (!path || !path[0]) return;
     for (int i = 0; i < U.conv_used_updates_n; i++)
         if (!strcmp(U.conv_used_updates[i], path)) return;
+    const NspInfo *o = NULL;
+    for (int i = 0; i < U.nsp_count; i++)
+        if (!strcmp(U.nsps[i].path, path)) {
+            o = &U.nsps[i];
+            break;
+        }
+    if (!o || (!o->inspected && !nsp_inspect((NspInfo *)o)) || !dump_update_only(o)) {
+        if (o) app_log("convert: %s was used as an update but may hold a base game; not offered for deletion", path);
+        return;
+    }
     if (U.conv_used_updates_n < APP_PICK_MAX)
         snprintf(U.conv_used_updates[U.conv_used_updates_n++], sizeof(U.conv_used_updates[0]), "%s", path);
 }
@@ -2837,6 +2855,14 @@ static bool pick_dumps(const NspInfo *n, const NspInfo **base, const NspInfo **u
 
 static bool title_unknown(const NspInfo *o) { return o->ok && !o->title_id && o->kind != NSP_UPDATE && o->kind != NSP_DLC; }
 
+/* A dump that may hold a base game for an application other than the one
+   nsp_inspect recorded: multi-app containers, base+update bundles, and
+   dumps whose title was never recorded. */
+static bool base_capable(const NspInfo *o) {
+    return o->ok && (title_unknown(o) || o->with_update || o->cnmts >= 2 || !strcmp(o->container, ".xci") ||
+                     !strcmp(o->container, ".xcz"));
+}
+
 static int app_pick_read(void *user, uint64_t off, void *buf, size_t n);
 
 /* A dump can hold patches for several applications, but nsp_inspect records
@@ -2878,8 +2904,13 @@ static bool update_candidate(const NspInfo *o) {
            !strcmp(o->container, ".xcz");
 }
 
-static bool plan_newer_update(const NspInfo *base, int app_idx, char *err, size_t errn) {
+/* Try to improve U.plan with a newer readable update for this
+   application. An unreadable candidate is logged and skipped: it was not
+   selected, so the best readable plan stands. */
+static void plan_newer_update(const NspInfo *base, int app_idx) {
     static ConvertPlan alt;
+    bool unreadable = false;
+    char first_err[400] = "";
     for (int i = 0; i < U.nsp_count; i++) {
         NspInfo *o = &U.nsps[i];
         if (o != base && !o->inspected) nsp_inspect(o);
@@ -2889,9 +2920,11 @@ static bool plan_newer_update(const NspInfo *base, int app_idx, char *err, size_
         char pe[400];
         int pr = pkg_patch_for_app(o->path, U.plan.app_id, &pv, pe, sizeof(pe));
         if (pr < 0) {
-            app_log("convert: update %s could not be read: %s", o->path, pe);
-            if (errn) snprintf(err, errn, "An update dump could not be read, so the best update was not used: %s", pe);
-            return false;
+            if (!unreadable) {
+                unreadable = true;
+                snprintf(first_err, sizeof(first_err), "%s", pe);
+            }
+            continue;
         }
         if (!pr) continue;
         if (U.plan.has_update && pv <= U.plan.update_version) continue;
@@ -2901,7 +2934,8 @@ static bool plan_newer_update(const NspInfo *base, int app_idx, char *err, size_
             (!U.plan.has_update || alt.update_version > U.plan.update_version))
             U.plan = alt;
     }
-    return true;
+    if (unreadable)
+        app_log("convert: an update dump could not be read, so the best readable update was used: %s", first_err);
 }
 
 static int app_pick_read(void *user, uint64_t off, void *buf, size_t n) {
@@ -2957,13 +2991,16 @@ static int app_scan(const char *base_path, const char *update_path, AppPickRow *
     return n;
 }
 
-/* Returns 1 with the newest matching update in out, 0 if none matches, and
-   -1 if a dump that might match could not be read (err is set). */
+/* Returns 1 with the newest readable matching update in out, 0 if none
+   matches, and -1 only if no readable match was found but a dump that
+   might match could not be read (err is set). An unreadable candidate
+   never discards a readable match. */
 static int update_path_for_app(uint64_t app_id, char *out, size_t outn, char *err, size_t errn) {
     out[0] = 0;
     if (!app_id) return 0;
     uint32_t best = 0;
-    bool have = false;
+    bool have = false, unreadable = false;
+    char first_err[400] = "";
     for (int i = 0; i < U.nsp_count; i++) {
         NspInfo *o = &U.nsps[i];
         if (!o->inspected) nsp_inspect(o);
@@ -2972,8 +3009,11 @@ static int update_path_for_app(uint64_t app_id, char *out, size_t outn, char *er
         char pe[400];
         int pr = pkg_patch_for_app(o->path, app_id, &v, pe, sizeof(pe));
         if (pr < 0) {
-            if (errn) snprintf(err, errn, "An update dump could not be read: %s", pe);
-            return -1;
+            if (!unreadable) {
+                unreadable = true;
+                snprintf(first_err, sizeof(first_err), "%s", pe);
+            }
+            continue;
         }
         if (!pr) continue;
         if (!have || v > best) {
@@ -2982,7 +3022,11 @@ static int update_path_for_app(uint64_t app_id, char *out, size_t outn, char *er
             snprintf(out, outn, "%s", o->path);
         }
     }
-    return have ? 1 : 0;
+    if (unreadable) {
+        app_log("update: a dump that might hold an update could not be read: %s", first_err);
+        if (!have && errn) snprintf(err, errn, "An update dump could not be read: %s", first_err);
+    }
+    return have ? 1 : unreadable ? -1 : 0;
 }
 
 static bool app_pick_maybe(int ctx, const char *base_path, const char *update_path) {
@@ -3018,21 +3062,21 @@ static void convert_queue_next(void) {
         if (!strcmp(U.nsps[i].path, U.app_base)) { base_nsp = &U.nsps[i]; break; }
     char err[400] = "";
     const char *upd = U.app_update[0] ? U.app_update : NULL;
-    bool upd_unreadable = false;
     if (app_idx < U.app_pick_n) {
         char per_app[320];
-        int pr = update_path_for_app(U.app_rows[app_idx].title_id, per_app, sizeof(per_app), err, sizeof(err));
-        if (pr < 0) upd_unreadable = true;
-        else if (pr > 0) upd = per_app;
+        /* -1 means no readable update was found and some candidate was
+           unreadable; the picker's update still gets its chance below, and
+           convert_plan reports it if that one is unreadable. */
+        if (update_path_for_app(U.app_rows[app_idx].title_id, per_app, sizeof(per_app), err, sizeof(err)) > 0)
+            upd = per_app;
     }
     begin_progress("Reading the dumps");
-    bool ok = !upd_unreadable &&
-              convert_plan(&U.lib, U.app_base, upd, U.keys_path, app_idx, &U.plan, err, sizeof(err));
-    if (!ok && !upd_unreadable && upd && convert_update_mismatch()) {
+    bool ok = convert_plan(&U.lib, U.app_base, upd, U.keys_path, app_idx, &U.plan, err, sizeof(err));
+    if (!ok && upd && convert_update_mismatch()) {
         app_log("convert: application %d update %s does not belong; retrying base only", app_idx, upd);
         ok = convert_plan(&U.lib, U.app_base, NULL, U.keys_path, app_idx, &U.plan, err, sizeof(err));
     }
-    if (ok && base_nsp) ok = plan_newer_update(base_nsp, app_idx, err, sizeof(err));
+    if (ok && base_nsp) plan_newer_update(base_nsp, app_idx);
     U.dlg = DLG_NONE;
     if (!ok) {
         char line[220];
@@ -3055,8 +3099,9 @@ static void convert_queue_next(void) {
 
 /* The selected dump is an update whose base nsp_inspect could not pair by
    title ID (update-first multi-app dumps record only one title ID). Open
-   each unknown-title dump and check every META_APPLICATION it holds, so a
-   base holding several applications is found regardless of cnmt count. */
+   each base-capable dump and check every META_APPLICATION it holds, so a
+   base holding several applications is found regardless of the recorded
+   title or cnmt count. */
 static bool find_base_dump(const NspInfo *n, const NspInfo **base_out) {
     char err[400];
     begin_progress("Looking for the base game");
@@ -3065,7 +3110,7 @@ static bool find_base_dump(const NspInfo *n, const NspInfo **base_out) {
         if (o != n && !o->inspected) nsp_inspect(o);
         /* The selected dump itself may be self-contained: an update-kind
            dump holding base CNMTs too is its own base. */
-        if (o != n && !title_unknown(o)) continue;
+        if (o != n && !base_capable(o)) continue;
         if (o == n && n->kind != NSP_UPDATE) continue;
         progress_cb(-1, o->name[0] ? o->name : o->file);
         for (int app_idx = 0; app_idx < APP_PICK_MAX; app_idx++) {
@@ -3117,7 +3162,7 @@ static void convert_dumps(const NspInfo *n) {
     if (app_pick_maybe(APP_PICK_CONVERT, base->path, update ? update->path : NULL)) return;
     bool ok = convert_plan(&U.lib, base->path, update ? update->path : NULL, U.keys_path, 0, &U.plan, err, sizeof(err));
     if (ok && (!base->title_id || !strcmp(U.plan.update_path, U.plan.base_path)))
-        ok = plan_newer_update(base, 0, err, sizeof(err));
+        plan_newer_update(base, 0);
     U.dlg = DLG_NONE;
     if (!ok) {
         message(C_BAD, "The dump cannot be used", "%s", err);
@@ -3606,12 +3651,13 @@ static void home_offer_go(void) {
 }
 
 /* Returns 1 if an update is in place for this application, 0 if none
-   applies, and -1 if a dump that might match could not be read (err set). */
+   applies, and -1 only if the update already selected for this
+   application could not be read (err set). Unreadable unrelated dumps
+   are logged by update_path_for_app and do not abort the add. */
 static int home_update_for_app(int app_idx, char *err, size_t errn) {
     if (U.home_nup[0] || app_idx < 0 || app_idx >= U.app_pick_n || !U.app_rows[app_idx].title_id) return 0;
     char per_app[320];
     int pr = update_path_for_app(U.app_rows[app_idx].title_id, per_app, sizeof(per_app), err, errn);
-    if (pr < 0) return -1;
     if (pr > 0 && strcmp(per_app, U.home_base)) {
         snprintf(U.home_update, sizeof(U.home_update), "%s", per_app);
         return 1;
@@ -3625,6 +3671,7 @@ static int home_update_for_app(int app_idx, char *err, size_t errn) {
             return -1;
         }
         if (!r) U.home_update[0] = 0;
+        else return 1;
     }
     return pr > 0 ? 1 : 0;
 }
