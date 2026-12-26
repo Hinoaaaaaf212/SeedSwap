@@ -2023,11 +2023,18 @@ static void run_action(void) {
             return;
         }
         int n_successes = U.conv_success_n;
+        int queue_n = U.conv_queue_n;
+        bool queue_active = U.conv_queue_active;
         char queue_failures[sizeof(U.conv_failures)], queue_successes[sizeof(U.conv_successes)];
         bool had_queue_failures = conv_queue_finish(queue_failures, sizeof(queue_failures), queue_successes, sizeof(queue_successes));
         /* A truncated picker means games in this dump were never offered;
            deleting its dumps would destroy them. */
         bool truncated = U.app_pick_total > U.app_pick_n && U.app_pick_n > 1 && !strcmp(U.app_base, U.plan.base_path);
+        /* Only offer deletion when every application in the dump was
+           converted: a single pick from a multi-app dump (or a truncated
+           picker) leaves unconverted games in the same dump. */
+        bool incomplete = U.app_pick_total > 1 && !strcmp(U.app_base, U.plan.base_path) && queue_active &&
+                          (queue_n < U.app_pick_total || had_queue_failures || n_successes < U.app_pick_total);
         char head[600], extra[sizeof(U.conv_failures) + sizeof(U.conv_successes) + 1024] = "", place[64] = "";
         if (n_successes > 1) {
             snprintf(head, sizeof(head), "%d games are in the library.", n_successes);
@@ -2054,6 +2061,10 @@ static void run_action(void) {
             snprintf(extra + strlen(extra), sizeof(extra) - strlen(extra),
                      "\n\nOnly the first %d of %d games in this dump were picked; the rest were not converted.",
                      U.app_pick_n, U.app_pick_total);
+        else if (incomplete)
+            snprintf(extra + strlen(extra), sizeof(extra) - strlen(extra),
+                     "\n\nThis dump holds %d games; only %d %s converted, so the dump is kept.", U.app_pick_total,
+                     n_successes, n_successes == 1 ? "was" : "were");
         U.del_bytes = 0;
         U.del_dlc = false;
         U.del_n = 0;
@@ -2066,8 +2077,8 @@ static void run_action(void) {
         int ndel = U.del_n;
         char freed[32];
         fmt_bytes(U.del_bytes, freed, sizeof(freed));
-        if (!ndel || had_queue_failures || truncated) {
-            message(had_queue_failures || truncated ? C_WARN : C_ACCENT, U.dlg_title, "%s\n\n%s", head, extra);
+        if (!ndel || had_queue_failures || incomplete) {
+            message(had_queue_failures || incomplete ? C_WARN : C_ACCENT, U.dlg_title, "%s\n\n%s", head, extra);
             break;
         }
         U.dlg = DLG_CONFIRM;
@@ -3134,16 +3145,27 @@ static void convert_queue_next(void) {
     char err[400] = "";
     const char *upd = U.app_update[0] ? U.app_update : NULL;
     if (app_idx < U.app_pick_n) {
-        char per_app[320];
-        /* -1 means no readable update was found and some candidate was
-           unreadable; the picker's update still gets its chance below, and
-           convert_plan reports it if that one is unreadable. */
-        if (update_path_for_app(U.app_rows[app_idx].title_id, per_app, sizeof(per_app), err, sizeof(err)) > 0)
+        char per_app[320], scan_err[400] = "";
+        int scan = update_path_for_app(U.app_rows[app_idx].title_id, per_app, sizeof(per_app), scan_err, sizeof(scan_err));
+        if (scan > 0)
             upd = per_app;
+        else if (scan < 0) {
+            /* -1 means no readable update was found but a candidate that
+               might match could not be read. Fail this application, as
+               HOME does, instead of silently converting base-only. */
+            if (!scan_err[0]) snprintf(scan_err, sizeof(scan_err), "An update dump could not be read.");
+            U.dlg = DLG_NONE;
+            char line[220];
+            snprintf(line, sizeof(line), "%016llX: %s\n", (unsigned long long)U.app_rows[app_idx].title_id, scan_err);
+            list_append(U.conv_failures, sizeof(U.conv_failures), line);
+            app_log("convert: application %d failed: %s", app_idx, scan_err);
+            convert_queue_next();
+            return;
+        }
     }
     begin_progress("Reading the dumps");
     bool ok = convert_plan(&U.lib, U.app_base, upd, U.keys_path, app_idx, &U.plan, err, sizeof(err));
-    if (!ok && upd && convert_update_mismatch()) {
+    if (!ok && upd && convert_update_mismatch() && !convert_update_unreadable()) {
         app_log("convert: application %d update %s could not be used; retrying base only", app_idx, upd);
         ok = convert_plan(&U.lib, U.app_base, NULL, U.keys_path, app_idx, &U.plan, err, sizeof(err));
     }
@@ -3854,11 +3876,29 @@ static void home_all_run(void) {
     }
     app_log("HOME: bundle of %d games needs %lld bytes on SD and %lld on system memory", U.home_queue_n,
             (long long)sum_sd, (long long)sum_nand);
-    /* Informational only: per-app home_choice_check() below re-probes free
-       space, so games that fit stay installed and only the ones that do
-       not are reported. */
-    bool space_warn = (U.home_where_free[HOME_SD] >= 0 && sum_sd > U.home_where_free[HOME_SD]) ||
-                      (U.home_where_free[HOME_NAND] >= 0 && sum_nand > U.home_where_free[HOME_NAND]);
+    /* Check the summed need before starting the loop: if the bundle as a
+       whole does not fit, stop here instead of installing a partial set.
+       Per-app home_choice_check() below still re-probes free space. */
+    if ((U.home_where_free[HOME_SD] >= 0 && sum_sd > U.home_where_free[HOME_SD]) ||
+        (U.home_where_free[HOME_NAND] >= 0 && sum_nand > U.home_where_free[HOME_NAND])) {
+        char need[32], free_txt[32], body[400] = "";
+        if (U.home_where_free[HOME_SD] >= 0 && sum_sd > U.home_where_free[HOME_SD]) {
+            fmt_bytes(sum_sd, need, sizeof(need));
+            fmt_bytes(U.home_where_free[HOME_SD], free_txt, sizeof(free_txt));
+            snprintf(body + strlen(body), sizeof(body) - strlen(body), "The SD card needs %s; %s is free.", need, free_txt);
+        }
+        if (U.home_where_free[HOME_NAND] >= 0 && sum_nand > U.home_where_free[HOME_NAND]) {
+            fmt_bytes(sum_nand, need, sizeof(need));
+            fmt_bytes(U.home_where_free[HOME_NAND], free_txt, sizeof(free_txt));
+            snprintf(body + strlen(body), sizeof(body) - strlen(body), "%sSystem memory needs %s; %s is free.",
+                     body[0] ? "\n" : "", need, free_txt);
+        }
+        U.app_pick_usb = false;
+        U.home_all_usb = false;
+        message(C_WARN, "Not enough free space", "All %d games do not fit:\n%s\n\nNothing was added. Pick the games "
+                "individually, or free up space first.", U.home_queue_n, body);
+        return;
+    }
     U.home_results[0] = 0;
     int n_ok = 0;
     for (int qi = 0; qi < U.home_queue_n; qi++) {
@@ -3958,8 +3998,8 @@ static void home_all_run(void) {
         return;
     }
     bool all_done = n_ok == U.home_queue_n && !truncated;
-    message(all_done ? C_ACCENT : n_ok ? C_WARN : C_BAD, all_done ? "Added to HOME" : "Some games not added",
-            "%s%s", U.home_results, space_warn ? "Not enough free space for all of them; the ones that fit are on HOME." : "");
+    message(all_done ? C_ACCENT : n_ok ? C_WARN : C_BAD, all_done ? "Added to HOME" : "Some games not added", "%s",
+            U.home_results);
 }
 
 static void home_add_open(void) {
