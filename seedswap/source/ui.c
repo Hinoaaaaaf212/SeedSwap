@@ -2811,15 +2811,41 @@ static bool pick_dumps(const NspInfo *n, const NspInfo **base, const NspInfo **u
 
 static bool title_unknown(const NspInfo *o) { return o->ok && !o->title_id && o->kind != NSP_UPDATE && o->kind != NSP_DLC; }
 
+static int app_pick_read(void *user, uint64_t off, void *buf, size_t n);
+
+/* A dump can hold patches for several applications, but nsp_inspect records
+   only one title ID, so match updates by opening the package and checking
+   its META_PATCH entries for this application. */
+static bool pkg_patch_for_app(const char *path, uint64_t app_id, uint32_t *version) {
+    if (!path || !path[0] || !app_id || !U.keys_path[0] || nup_is_name(path)) return false;
+    char *keys = keys_read(U.keys_path);
+    if (!keys) return false;
+    VfsFile *f = vfs_open(VFS_SD, path, false);
+    if (!f) {
+        memset(keys, 0, strlen(keys));
+        free(keys);
+        return false;
+    }
+    char e[300];
+    Pkg *p = pkg_open(app_pick_read, f, (uint64_t)vfs_size(f), keys, e, sizeof(e));
+    bool found = p && pkg_patch_version(p, app_id, version);
+    if (p) pkg_close(p);
+    vfs_close(f);
+    memset(keys, 0, strlen(keys));
+    free(keys);
+    return found;
+}
+
 static void plan_newer_update(const NspInfo *base, int app_idx) {
     static ConvertPlan alt;
     for (int i = 0; i < U.nsp_count; i++) {
         NspInfo *o = &U.nsps[i];
         if (o != base && !o->inspected) nsp_inspect(o);
-        if (o == base || !o->ok || o->kind != NSP_UPDATE || !o->title_id || nsp_base_id(o->title_id) != U.plan.app_id)
-            continue;
-        int64_t v = version_code_from_text(o->version);
-        if (U.plan.has_update && v >= 0 && v <= (int64_t)U.plan.update_version) continue;
+        if (o == base || !o->ok || nup_is_name(o->path) || !strcmp(o->path, base->path)) continue;
+        if (U.plan.has_update && !strcmp(o->path, U.plan.update_path)) continue;
+        uint32_t pv;
+        if (!pkg_patch_for_app(o->path, U.plan.app_id, &pv)) continue;
+        if (U.plan.has_update && pv <= U.plan.update_version) continue;
         char e[400];
         progress_cb(-1, "Looking at another update on the card");
         if (convert_plan(&U.lib, base->path, o->path, U.keys_path, app_idx, &alt, e, sizeof(e)) && alt.has_update &&
@@ -2878,19 +2904,23 @@ static int app_scan(const char *base_path, const char *update_path, AppPickRow *
 }
 
 static bool update_path_for_app(uint64_t app_id, char *out, size_t outn) {
-    int64_t best = -1;
     out[0] = 0;
+    if (!app_id) return false;
+    uint32_t best = 0;
+    bool have = false;
     for (int i = 0; i < U.nsp_count; i++) {
         NspInfo *o = &U.nsps[i];
         if (!o->inspected) nsp_inspect(o);
-        if (!o->ok || o->kind != NSP_UPDATE || !o->title_id || nsp_base_id(o->title_id) != app_id) continue;
-        int64_t v = version_code_from_text(o->version);
-        if (v > best) {
+        if (!o->ok || nup_is_name(o->path)) continue;
+        uint32_t v;
+        if (!pkg_patch_for_app(o->path, app_id, &v)) continue;
+        if (!have || v > best) {
             best = v;
+            have = true;
             snprintf(out, outn, "%s", o->path);
         }
     }
-    return out[0] != 0;
+    return have;
 }
 
 static bool app_pick_maybe(int ctx, const char *base_path, const char *update_path) {
@@ -2994,10 +3024,12 @@ static void convert_dumps(const NspInfo *n) {
             if (o != n && !o->inspected) nsp_inspect(o);
             if (!title_unknown(o)) continue;
             progress_cb(-1, o->name[0] ? o->name : o->file);
-            if (convert_plan(&U.lib, o->path, NULL, U.keys_path, 0, &U.plan, err, sizeof(err)) &&
-                U.plan.app_id == nsp_base_id(n->title_id)) {
-                base = o;
-                found_base = true;
+            for (int app_idx = 0; app_idx < APP_PICK_MAX && !found_base; app_idx++) {
+                if (!convert_plan(&U.lib, o->path, NULL, U.keys_path, app_idx, &U.plan, err, sizeof(err))) break;
+                if (U.plan.app_id == nsp_base_id(n->title_id)) {
+                    base = o;
+                    found_base = true;
+                }
             }
         }
         U.dlg = DLG_NONE;
@@ -3483,20 +3515,27 @@ static void home_update_for_app(int app_idx) {
     if (update_path_for_app(U.app_rows[app_idx].title_id, per_app, sizeof(per_app)) && strcmp(per_app, U.home_base)) {
         snprintf(U.home_update, sizeof(U.home_update), "%s", per_app);
     } else if (U.home_update[0] && strcmp(U.home_update, U.home_base)) {
-        int ui = -1;
-        for (int i = 0; i < U.nsp_count; i++)
-            if (!strcmp(U.nsps[i].path, U.home_update)) ui = i;
-        if (ui < 0 || !U.nsps[ui].inspected) {
-            if (ui >= 0) nsp_inspect(&U.nsps[ui]);
-        }
-        if (ui < 0 || !U.nsps[ui].ok || nsp_base_id(U.nsps[ui].title_id) != U.app_rows[app_idx].title_id)
-            U.home_update[0] = 0;
+        uint32_t v;
+        if (!pkg_patch_for_app(U.home_update, U.app_rows[app_idx].title_id, &v)) U.home_update[0] = 0;
     }
+}
+
+/* The style fetched for the dump's first/best title belongs to that
+   application only; drop it when a different application is selected. */
+static void home_style_for_app(int app_idx) {
+    if (app_idx < 0 || app_idx >= U.app_pick_n) return;
+    uint64_t id = U.app_rows[app_idx].title_id & ~0xfffull;
+    if (U.hs_id == id) return;
+    U.hs_id = id;
+    hs_icon_clear();
+    U.hs_name[0] = U.hs_publisher[0] = U.hs_status[0] = 0;
+    U.hs_name_typed = false;
+    U.hs_store_languages = 0;
 }
 
 static void home_offer_go_app(const NspInfo *n, int app_idx) {
     U.home_app_idx = app_idx;
-    if (app_idx >= 0 && app_idx < U.app_pick_n) U.hs_id = U.app_rows[app_idx].title_id & ~0xfffull;
+    home_style_for_app(app_idx);
     home_update_for_app(app_idx);
     for (int w = HOME_SD; w <= HOME_NAND; w++) home_choice_check((HomeWhere)w, n, app_idx);
     U.dlg = DLG_NONE;
@@ -3550,6 +3589,7 @@ static void home_all_run(void) {
     char usb_updates[APP_PICK_MAX][320];
     int usb_updates_n = 0;
     int64_t sum_sd = 0, sum_nand = 0;
+    home_where_probe();
     for (int qi = 0; qi < U.home_queue_n; qi++) {
         const NspInfo *n = home_base_nsp();
         int app_idx = U.home_queue[qi];
@@ -3563,12 +3603,15 @@ static void home_all_run(void) {
             (long long)sum_sd, (long long)sum_nand);
     bool space_warn = (U.home_where_free[HOME_SD] >= 0 && sum_sd > U.home_where_free[HOME_SD]) ||
                       (U.home_where_free[HOME_NAND] >= 0 && sum_nand > U.home_where_free[HOME_NAND]);
+    if (space_warn)
+        app_log("HOME: bundle needs %lld bytes on SD and %lld on system memory, more than is free; each game is checked against fresh free space before it is added", (long long)sum_sd, (long long)sum_nand);
     U.home_results[0] = 0;
     int n_ok = 0;
     for (int qi = 0; qi < U.home_queue_n; qi++) {
         const NspInfo *n = home_base_nsp();
         int app_idx = U.home_queue[qi];
         U.home_app_idx = app_idx;
+        home_where_probe();
         home_update_for_app(app_idx);
         if (U.home_update[0] && strcmp(U.home_update, U.home_base)) {
             bool seen = false;
@@ -3592,11 +3635,14 @@ static void home_all_run(void) {
         U.home = U.home_info[w];
         U.home_ours = home_is_ours(U.home.app_id);
         uint64_t app = U.home.app_id;
-        if (app_idx < U.app_pick_n) U.hs_id = U.app_rows[app_idx].title_id & ~0xfffull;
-        hs_icon_clear();
+        home_style_for_app(app_idx);
         home_add_dispatch(w);
+        /* Judge by what the dispatch reported, not by presence alone: a
+           failed reinstall leaves the old install, which would otherwise
+           count as success and let USB copies be deleted. */
+        Color dispatch_color = U.dlg_color;
         char dispatch_why[400] = "";
-        if (!home_added_title(app) && U.dlg_color == C_BAD && U.dlg_body[0]) {
+        if (dispatch_color == C_BAD && U.dlg_body[0]) {
             const char *nl = strchr(U.dlg_body, '\n');
             size_t n = nl ? (size_t)(nl - U.dlg_body) : strlen(U.dlg_body);
             if (n >= sizeof(dispatch_why)) n = sizeof(dispatch_why) - 1;
@@ -3604,7 +3650,7 @@ static void home_all_run(void) {
             dispatch_why[n] = 0;
         }
         reload();
-        bool ok = home_added_title(app);
+        bool ok = dispatch_color != C_BAD && home_added_title(app);
         if (ok) n_ok++;
         char line[420];
         if (ok) snprintf(line, sizeof(line), "%s: on HOME.\n", name);
