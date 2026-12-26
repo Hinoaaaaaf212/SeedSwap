@@ -352,6 +352,12 @@ static bool job_open(const char *base_path, const char *update_path, const char 
         job_close(j);
         return false;
     }
+    if (j->pkg[1]) {
+        uint32_t embedded = 0, external = 0;
+        if (pkg_patch_version(base, app->title_id, &embedded) && pkg_patch_version(j->pkg[1], app->title_id, &external) &&
+            embedded > external)
+            upd = base;
+    }
     for (int k = 0; pkg_meta(upd, META_PATCH, k); k++)
         if (pkg_meta(upd, META_PATCH, k)->other_id == app->title_id) patch = pkg_meta(upd, META_PATCH, k);
     if (j->pkg[1] && !patch) {

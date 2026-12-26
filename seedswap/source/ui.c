@@ -96,7 +96,7 @@ static struct {
     char act_path[320];
     int dlc_all_n;
     bool dlc_all;
-    char dlg_title[128], dlg_body[1400];
+    char dlg_title[128], dlg_body[8192];
     Color dlg_color;
     float prog;
     char prog_text[200];
@@ -116,16 +116,19 @@ static struct {
     bool allow_older;
     int home_app_idx;
     AppPickRow app_rows[APP_PICK_MAX];
-    int app_pick_n, app_sel, app_top, app_pick_ctx, app_base_nsp;
+    int app_pick_n, app_sel, app_top, app_pick_ctx;
     char app_base[320], app_update[320];
     bool app_pick_usb;
-    int app_pick_usb_idx;
     UsbItem app_pick_usb_item;
     int conv_queue[APP_PICK_MAX], conv_queue_n, conv_queue_i;
     bool conv_queue_active;
-    char conv_failures[600];
+    char conv_used_updates[APP_PICK_MAX][320];
+    int conv_used_updates_n;
+    char conv_failures[APP_PICK_MAX * 220];
+    char conv_successes[APP_PICK_MAX * 200];
+    int conv_success_n;
     int home_queue[APP_PICK_MAX], home_queue_n;
-    char home_results[1400];
+    char home_results[APP_PICK_MAX * 420];
     bool home_all_usb;
     char home_base[320], home_update[320];
     HomeInstall home;
@@ -197,15 +200,39 @@ static struct {
     int ktitle_count, kgame_cap;
 } U;
 
+static void list_append(char *dst, size_t n, const char *line) {
+    if (!dst[0]) {
+        snprintf(dst, n, "%s", line);
+        return;
+    }
+    size_t used = strlen(dst);
+    if (used + 1 >= n) {
+        app_log("result list is full; dropping: %s", line);
+        return;
+    }
+    strncat(dst, line, n - used - 1);
+}
+
 static void conv_queue_clear(void) {
     U.conv_queue_active = false;
     U.conv_queue_i = 0;
     U.conv_failures[0] = 0;
+    U.conv_successes[0] = 0;
+    U.conv_success_n = 0;
 }
 
-static bool conv_queue_finish(char *failures, size_t failures_n) {
+static void conv_used_update_add(const char *path) {
+    if (!path || !path[0]) return;
+    for (int i = 0; i < U.conv_used_updates_n; i++)
+        if (!strcmp(U.conv_used_updates[i], path)) return;
+    if (U.conv_used_updates_n < APP_PICK_MAX)
+        snprintf(U.conv_used_updates[U.conv_used_updates_n++], sizeof(U.conv_used_updates[0]), "%s", path);
+}
+
+static bool conv_queue_finish(char *failures, size_t failures_n, char *successes, size_t successes_n) {
     bool had = U.conv_failures[0] != 0;
     if (failures_n) snprintf(failures, failures_n, "%s", U.conv_failures);
+    if (successes_n) snprintf(successes, successes_n, "%s", U.conv_successes);
     conv_queue_clear();
     return had;
 }
@@ -1905,16 +1932,22 @@ static void run_action(void) {
             if (U.conv_queue_active && U.conv_queue_i < U.conv_queue_n) {
                 char line[220];
                 snprintf(line, sizeof(line), "%016llX: %s\n", (unsigned long long)p->program_id, err);
-                if (U.conv_failures[0]) strncat(U.conv_failures, line, sizeof(U.conv_failures) - strlen(U.conv_failures) - 1);
-                else snprintf(U.conv_failures, sizeof(U.conv_failures), "%s", line);
+                list_append(U.conv_failures, sizeof(U.conv_failures), line);
                 U.act = ACT_NONE;
                 convert_queue_next();
                 return;
             }
             {
-                char failures[600];
-                bool had_failures = conv_queue_finish(failures, sizeof(failures));
-                if (had_failures)
+                char failures[sizeof(U.conv_failures)], successes[sizeof(U.conv_successes)];
+                bool had_failures = conv_queue_finish(failures, sizeof(failures), successes, sizeof(successes));
+                if (successes[0]) {
+                    if (had_failures)
+                        message(C_WARN, "Some games converted", "Converted:\n%s\n\nNot converted: %s\n\nSome games not converted:\n%s",
+                                successes, err, failures);
+                    else
+                        message(C_WARN, "Some games converted", "Converted:\n%s\n\nNot converted: %s\n\n%s", successes, err,
+                                p->library >= 0 ? "The game in the library wasn't changed." : "Nothing was added to the library.");
+                } else if (had_failures)
                     message(C_BAD, "Not converted", "%s\n\n%s\n\nSome games not converted:\n%s", err,
                             p->library >= 0 ? "The game in the library wasn't changed." : "Nothing was added to the library.", failures);
                 else
@@ -1923,38 +1956,56 @@ static void run_action(void) {
             }
             break;
         }
+        if (U.plan.update_path[0] && strcmp(U.plan.update_path, U.plan.base_path)) conv_used_update_add(U.plan.update_path);
+        if (U.conv_queue_active) {
+            char line[200];
+            snprintf(line, sizeof(line), "%s %s%s\n", res.name, res.version,
+                     U.plan.has_update && p->with_update ? " (with update)" : "");
+            list_append(U.conv_successes, sizeof(U.conv_successes), line);
+            U.conv_success_n++;
+        }
         if (U.conv_queue_active && U.conv_queue_i < U.conv_queue_n) {
             U.act = ACT_NONE;
             convert_queue_next();
             return;
         }
-        char queue_failures[600];
-        bool had_queue_failures = conv_queue_finish(queue_failures, sizeof(queue_failures));
-        char size[32], extra[1000] = "", place[64] = "";
-        fmt_bytes((int64_t)res.romfs_size, size, sizeof(size));
-        int gi = find_game(res.id);
-        bool active = gi >= 0 && U.lib.games[gi].active;
-        snprintf(extra, sizeof(extra), "%s%s%sNintendo's patches: %s.%s%s%s%s", res.fixes[0] ? "Fixes: " : "", res.fixes,
-                 res.fixes[0] ? ".\n" : "", res.compat, res.dlc[0] ? "\nDLC: " : "", res.dlc,
-                 res.warnings[0] ? "\n\n" : "", res.warnings);
-        if (had_queue_failures)
-            snprintf(extra + strlen(extra), sizeof(extra) - strlen(extra), "\n\nSome games not converted:\n%s", queue_failures);
-        if (res.replaced) snprintf(place, sizeof(place), ", replacing %s (save kept)", res.replaced_version);
+        int n_successes = U.conv_success_n;
+        char queue_failures[sizeof(U.conv_failures)], queue_successes[sizeof(U.conv_successes)];
+        bool had_queue_failures = conv_queue_finish(queue_failures, sizeof(queue_failures), queue_successes, sizeof(queue_successes));
+        char head[600], extra[sizeof(U.conv_failures) + sizeof(U.conv_successes) + 1024] = "", place[64] = "";
+        if (n_successes > 1) {
+            snprintf(head, sizeof(head), "%d games are in the library.", n_successes);
+            snprintf(extra, sizeof(extra), "%s", queue_successes);
+            if (had_queue_failures)
+                snprintf(extra + strlen(extra), sizeof(extra) - strlen(extra), "\n\nSome games not converted:\n%s", queue_failures);
+            snprintf(U.dlg_title, sizeof(U.dlg_title), "Converted %d games", n_successes);
+        } else {
+            char size[32];
+            fmt_bytes((int64_t)res.romfs_size, size, sizeof(size));
+            int gi = find_game(res.id);
+            bool active = gi >= 0 && U.lib.games[gi].active;
+            snprintf(extra, sizeof(extra), "%s%s%sNintendo's patches: %s.%s%s%s%s", res.fixes[0] ? "Fixes: " : "", res.fixes,
+                     res.fixes[0] ? ".\n" : "", res.compat, res.dlc[0] ? "\nDLC: " : "", res.dlc,
+                     res.warnings[0] ? "\n\n" : "", res.warnings);
+            if (had_queue_failures)
+                snprintf(extra + strlen(extra), sizeof(extra) - strlen(extra), "\n\nSome games not converted:\n%s", queue_failures);
+            if (res.replaced) snprintf(place, sizeof(place), ", replacing %s (save kept)", res.replaced_version);
+            snprintf(head, sizeof(head), "%s %s is in the library%s (%s, took %d:%02d). %s", res.name, res.version, place,
+                     size, res.seconds / 60, res.seconds % 60, active ? when_text() : "Switch to it in the Library.");
+            snprintf(U.dlg_title, sizeof(U.dlg_title), "%s %s", res.replaced ? "Updated:" : "Converted:", res.name);
+        }
         U.del_bytes = 0;
         U.del_dlc = false;
         U.del_n = 0;
-        const char *paths[2] = {U.plan.base_path, strcmp(U.plan.update_path, U.plan.base_path) ? U.plan.update_path : ""};
-        for (int k = 0; k < 2; k++) {
+        for (int k = -1; k < U.conv_used_updates_n; k++) {
+            const char *path = k < 0 ? U.plan.base_path : U.conv_used_updates[k];
             int64_t sz = 0;
             bool d = false;
-            if (paths[k][0] && vfs_stat(VFS_SD, paths[k], &d, &sz) == 0 && del_add(paths[k])) U.del_bytes += sz;
+            if (path[0] && vfs_stat(VFS_SD, path, &d, &sz) == 0 && del_add(path)) U.del_bytes += sz;
         }
         int ndel = U.del_n;
-        char freed[32], head[600];
+        char freed[32];
         fmt_bytes(U.del_bytes, freed, sizeof(freed));
-        snprintf(head, sizeof(head), "%s %s is in the library%s (%s, took %d:%02d). %s", res.name, res.version, place,
-                 size, res.seconds / 60, res.seconds % 60, active ? when_text() : "Switch to it in the Library.");
-        snprintf(U.dlg_title, sizeof(U.dlg_title), "%s %s", res.replaced ? "Updated:" : "Converted:", res.name);
         if (!ndel || had_queue_failures) {
             message(had_queue_failures ? C_WARN : C_ACCENT, U.dlg_title, "%s\n\n%s", head, extra);
             break;
@@ -2809,7 +2860,12 @@ static int app_scan(const char *base_path, const char *update_path, AppPickRow *
         rows[i].programs = infos[i].programs;
         rows[i].name[0] = 0;
         PkgControl ctl;
-        if (pkg_control(base, upd, i, 0, &ctl)) {
+        int ctl_index = 0;
+        PkgProgram progs[64];
+        int np = pkg_programs(base, upd, i, progs, 64);
+        for (int k = 0; k < np; k++)
+            if ((progs[k].program_id >> 56) == 0x04 && (progs[k].program_id & 0xfff) > 0) ctl_index = 1;
+        if (pkg_control(base, upd, i, ctl_index, &ctl)) {
             snprintf(rows[i].name, sizeof(rows[i].name), "%s", ctl.name);
             pkg_control_free(&ctl);
         }
@@ -2837,12 +2893,11 @@ static bool update_path_for_app(uint64_t app_id, char *out, size_t outn) {
     return out[0] != 0;
 }
 
-static bool app_pick_maybe(int ctx, const char *base_path, const char *update_path, int base_nsp) {
+static bool app_pick_maybe(int ctx, const char *base_path, const char *update_path) {
     U.app_pick_n = app_scan(base_path, update_path, U.app_rows, APP_PICK_MAX);
     if (U.app_pick_n <= 1) return false;
     snprintf(U.app_base, sizeof(U.app_base), "%s", base_path);
     snprintf(U.app_update, sizeof(U.app_update), "%s", update_path ? update_path : "");
-    U.app_base_nsp = base_nsp;
     U.app_pick_ctx = ctx;
     U.app_sel = 0;
     U.app_top = 0;
@@ -2856,10 +2911,17 @@ static void convert_queue_next(void);
 
 static void convert_queue_next(void) {
     if (!U.conv_queue_active || U.conv_queue_i >= U.conv_queue_n) {
-        char failures[600];
-        if (conv_queue_finish(failures, sizeof(failures))) message(C_WARN, "Some games not converted", "%s", failures);
+        char failures[sizeof(U.conv_failures)], successes[sizeof(U.conv_successes)];
+        bool had_failures = conv_queue_finish(failures, sizeof(failures), successes, sizeof(successes));
+        if (successes[0] && had_failures)
+            message(C_WARN, "Some games converted", "Converted:\n%s\n\nSome games not converted:\n%s", successes, failures);
+        else if (had_failures)
+            message(C_WARN, "Some games not converted", "%s", failures);
+        else if (successes[0])
+            message(C_ACCENT, "Converted", "%s", successes);
         return;
     }
+    if (U.conv_queue_i == 0) U.conv_used_updates_n = 0;
     int app_idx = U.conv_queue[U.conv_queue_i++];
     const NspInfo *base_nsp = NULL;
     for (int i = 0; i < U.nsp_count; i++)
@@ -2872,14 +2934,18 @@ static void convert_queue_next(void) {
     }
     begin_progress("Reading the dumps");
     bool ok = convert_plan(&U.lib, U.app_base, upd, U.keys_path, app_idx, &U.plan, err, sizeof(err));
-    if (!ok && upd) ok = convert_plan(&U.lib, U.app_base, NULL, U.keys_path, app_idx, &U.plan, err, sizeof(err));
+    if (!ok && upd) {
+        char first_err[sizeof(err)];
+        snprintf(first_err, sizeof(first_err), "%s", err);
+        app_log("convert: application %d update %s failed (%s); retrying base only", app_idx, upd, first_err);
+        ok = convert_plan(&U.lib, U.app_base, NULL, U.keys_path, app_idx, &U.plan, err, sizeof(err));
+    }
     if (ok && base_nsp) plan_newer_update(base_nsp, app_idx);
     U.dlg = DLG_NONE;
     if (!ok) {
         char line[220];
         snprintf(line, sizeof(line), "%016llX: %s\n", (unsigned long long)(app_idx < U.app_pick_n ? U.app_rows[app_idx].title_id : 0), err);
-        if (U.conv_failures[0]) strncat(U.conv_failures, line, sizeof(U.conv_failures) - strlen(U.conv_failures) - 1);
-        else snprintf(U.conv_failures, sizeof(U.conv_failures), "%s", line);
+        list_append(U.conv_failures, sizeof(U.conv_failures), line);
         app_log("convert: application %d failed: %s", app_idx, err);
         convert_queue_next();
         return;
@@ -2898,6 +2964,7 @@ static void convert_queue_next(void) {
 static void convert_dumps(const NspInfo *n) {
     if (nup_is_name(n->path)) {
         char err[400];
+        U.conv_used_updates_n = 0;
         begin_progress("Reading the dump");
         progress_cb(-1, n->name[0] ? n->name : n->file);
         bool ok = convert_plan(&U.lib, n->path, NULL, U.keys_path, 0, &U.plan, err, sizeof(err));
@@ -2943,8 +3010,8 @@ static void convert_dumps(const NspInfo *n) {
     }
     begin_progress("Reading the dumps");
     progress_cb(-1, update ? "The base game and its update" : "The base game");
-    int base_idx = (int)(base - &U.nsps[0]);
-    if (app_pick_maybe(APP_PICK_CONVERT, base->path, update ? update->path : NULL, base_idx)) return;
+    U.conv_used_updates_n = 0;
+    if (app_pick_maybe(APP_PICK_CONVERT, base->path, update ? update->path : NULL)) return;
     bool ok = convert_plan(&U.lib, base->path, update ? update->path : NULL, U.keys_path, 0, &U.plan, err, sizeof(err));
     if (ok && (!base->title_id || !strcmp(U.plan.update_path, U.plan.base_path))) plan_newer_update(base, 0);
     U.dlg = DLG_NONE;
@@ -2971,16 +3038,22 @@ static void convert_confirm(int k) {
         if (U.conv_queue_active && U.conv_queue_i < U.conv_queue_n) {
             char line[220];
             snprintf(line, sizeof(line), "%016llX: %s\n", (unsigned long long)p->program_id, why);
-            if (U.conv_failures[0]) strncat(U.conv_failures, line, sizeof(U.conv_failures) - strlen(U.conv_failures) - 1);
-            else snprintf(U.conv_failures, sizeof(U.conv_failures), "%s", line);
+            list_append(U.conv_failures, sizeof(U.conv_failures), line);
             convert_queue_next();
             return;
         }
         {
-            char failures[600];
-            bool had_failures = conv_queue_finish(failures, sizeof(failures));
-            if (had_failures) message(C_WARN, "Not possible right now", "%s\n\nSome games not converted:\n%s", why, failures);
-            else message(C_WARN, "Not possible right now", "%s", why);
+            char failures[sizeof(U.conv_failures)], successes[sizeof(U.conv_successes)];
+            bool had_failures = conv_queue_finish(failures, sizeof(failures), successes, sizeof(successes));
+            if (successes[0] && had_failures)
+                message(C_WARN, "Some games converted", "Converted:\n%s\n\nNot possible right now: %s\n\nSome games not converted:\n%s",
+                        successes, why, failures);
+            else if (successes[0])
+                message(C_WARN, "Some games converted", "Converted:\n%s\n\nNot possible right now: %s", successes, why);
+            else if (had_failures)
+                message(C_WARN, "Not possible right now", "%s\n\nSome games not converted:\n%s", why, failures);
+            else
+                message(C_WARN, "Not possible right now", "%s", why);
         }
         return;
     }
@@ -3400,7 +3473,7 @@ static void home_offer_go(void) {
     home_direct_probe();
     U.app_pick_n = 0;
     if (!nup_is_name(base_path) && U.keys_path[0] &&
-        app_pick_maybe(APP_PICK_HOME, base_path, update ? update->path : NULL, (int)(base - &U.nsps[0]))) return;
+        app_pick_maybe(APP_PICK_HOME, base_path, update ? update->path : NULL)) return;
     home_offer_go_app(n, 0);
 }
 
@@ -3465,32 +3538,35 @@ static void home_add_dispatch(HomeWhere w) {
     else home_add_full(&t);
 }
 
+static const NspInfo *home_base_nsp(void) {
+    for (int i = 0; i < U.nsp_count; i++)
+        if (!strcmp(U.nsps[i].path, U.home_base)) return &U.nsps[i];
+    static NspInfo missing;
+    if (U.sel[TAB_CONVERT] >= 0 && U.sel[TAB_CONVERT] < U.nsp_count) return &U.nsps[U.sel[TAB_CONVERT]];
+    return &missing;
+}
+
 static void home_all_run(void) {
     char usb_updates[APP_PICK_MAX][320];
     int usb_updates_n = 0;
     int64_t sum_sd = 0, sum_nand = 0;
-    bool any_sd = false;
     for (int qi = 0; qi < U.home_queue_n; qi++) {
-        const NspInfo *n = &U.nsps[U.sel[TAB_CONVERT]];
+        const NspInfo *n = home_base_nsp();
         int app_idx = U.home_queue[qi];
         U.home_app_idx = app_idx;
         home_update_for_app(app_idx);
-        for (int w = HOME_SD; w <= HOME_NAND; w++) {
-            home_choice_check((HomeWhere)w, n, app_idx);
-            if (U.home_ok[w]) {
-                if (w == HOME_SD) { sum_sd += U.home_info[w].bytes; any_sd = true; }
-                else sum_nand += U.home_info[w].bytes;
-            }
-        }
+        for (int w = HOME_SD; w <= HOME_NAND; w++) home_choice_check((HomeWhere)w, n, app_idx);
+        if (U.home_ok[HOME_SD]) sum_sd += U.home_info[HOME_SD].bytes;
+        else if (U.home_ok[HOME_NAND]) sum_nand += U.home_info[HOME_NAND].bytes;
     }
     app_log("HOME: bundle of %d games needs %lld bytes on SD and %lld on system memory", U.home_queue_n,
             (long long)sum_sd, (long long)sum_nand);
-    bool space_warn = any_sd ? (U.home_where_free[HOME_SD] >= 0 && sum_sd > U.home_where_free[HOME_SD])
-                             : (U.home_where_free[HOME_NAND] >= 0 && sum_nand > U.home_where_free[HOME_NAND]);
+    bool space_warn = (U.home_where_free[HOME_SD] >= 0 && sum_sd > U.home_where_free[HOME_SD]) ||
+                      (U.home_where_free[HOME_NAND] >= 0 && sum_nand > U.home_where_free[HOME_NAND]);
     U.home_results[0] = 0;
     int n_ok = 0;
     for (int qi = 0; qi < U.home_queue_n; qi++) {
-        const NspInfo *n = &U.nsps[U.sel[TAB_CONVERT]];
+        const NspInfo *n = home_base_nsp();
         int app_idx = U.home_queue[qi];
         U.home_app_idx = app_idx;
         home_update_for_app(app_idx);
@@ -3505,8 +3581,7 @@ static void home_all_run(void) {
             char name[128], line[260];
             snprintf(name, sizeof(name), "%s", app_idx < U.app_pick_n && U.app_rows[app_idx].name[0] ? U.app_rows[app_idx].name : "Game");
             snprintf(line, sizeof(line), "%s: not added (%s).\n", name, U.home_why[HOME_SD]);
-            if (U.home_results[0]) strncat(U.home_results, line, sizeof(U.home_results) - strlen(U.home_results) - 1);
-            else snprintf(U.home_results, sizeof(U.home_results), "%s", line);
+            list_append(U.home_results, sizeof(U.home_results), line);
             continue;
         }
         HomeWhere w = U.home_ok[HOME_SD] ? HOME_SD : HOME_NAND;
@@ -3520,13 +3595,22 @@ static void home_all_run(void) {
         if (app_idx < U.app_pick_n) U.hs_id = U.app_rows[app_idx].title_id & ~0xfffull;
         hs_icon_clear();
         home_add_dispatch(w);
+        char dispatch_why[400] = "";
+        if (!home_added_title(app) && U.dlg_color == C_BAD && U.dlg_body[0]) {
+            const char *nl = strchr(U.dlg_body, '\n');
+            size_t n = nl ? (size_t)(nl - U.dlg_body) : strlen(U.dlg_body);
+            if (n >= sizeof(dispatch_why)) n = sizeof(dispatch_why) - 1;
+            memcpy(dispatch_why, U.dlg_body, n);
+            dispatch_why[n] = 0;
+        }
         reload();
         bool ok = home_added_title(app);
         if (ok) n_ok++;
-        char line[200];
-        snprintf(line, sizeof(line), "%s: %s.\n", name, ok ? "on HOME" : "not added");
-        if (U.home_results[0]) strncat(U.home_results, line, sizeof(U.home_results) - strlen(U.home_results) - 1);
-        else snprintf(U.home_results, sizeof(U.home_results), "%s", line);
+        char line[420];
+        if (ok) snprintf(line, sizeof(line), "%s: on HOME.\n", name);
+        else if (dispatch_why[0]) snprintf(line, sizeof(line), "%s: not added (%s).\n", name, dispatch_why);
+        else snprintf(line, sizeof(line), "%s: not added.\n", name);
+        list_append(U.home_results, sizeof(U.home_results), line);
     }
     if (U.home_all_usb) {
         if (n_ok == U.home_queue_n) {
@@ -3592,6 +3676,8 @@ static void app_pick_choose(void) {
         U.conv_queue_i = 0;
         U.conv_queue_active = U.conv_queue_n > 0;
         U.conv_failures[0] = 0;
+        U.conv_successes[0] = 0;
+        U.conv_success_n = 0;
         convert_queue_next();
         return;
     }
@@ -4458,7 +4544,6 @@ static void usb_game(int idx, const UsbItem *it) {
     U.hs_store_languages = 0;
     U.sel[TAB_CONVERT] = idx;
     U.app_pick_usb = true;
-    U.app_pick_usb_idx = idx;
     U.app_pick_usb_item = *it;
     home_offer_go();
     if (U.dlg == DLG_APP_PICK) return;

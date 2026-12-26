@@ -120,9 +120,14 @@ static bool dumps_open(const char *base_path, const char *update_path, const cha
     }
     char what[300];
     const PkgMeta *app = pkg_meta(d->base, META_APPLICATION, app_idx);
-    if (!d->update && app) {
-        for (int k = 0; pkg_meta(d->base, META_PATCH, k); k++)
-            if (pkg_meta(d->base, META_PATCH, k)->other_id == app->title_id) { d->update = d->base; break; }
+    if (app) {
+        uint32_t embedded = 0, external = 0;
+        bool has_embedded = pkg_patch_version(d->base, app->title_id, &embedded);
+        bool has_external = d->update && pkg_patch_version(d->update, app->title_id, &external);
+        if ((!d->update && has_embedded) || (has_embedded && has_external && embedded > external)) {
+            if (d->update && d->update != d->base) pkg_close(d->update);
+            d->update = d->base;
+        }
     }
     if (!app) {
         pkg_describe(d->base, what, sizeof(what));

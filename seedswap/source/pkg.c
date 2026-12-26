@@ -637,6 +637,20 @@ const PkgMeta *pkg_meta(const Pkg *p, int type, int nth) {
     return NULL;
 }
 
+bool pkg_patch_version(const Pkg *p, uint64_t app_title_id, uint32_t *version) {
+    bool found = false;
+    uint32_t best = 0;
+    for (int k = 0; pkg_meta(p, META_PATCH, k); k++) {
+        const PkgMeta *m = pkg_meta(p, META_PATCH, k);
+        if (m->other_id == app_title_id && (!found || m->version > best)) {
+            found = true;
+            best = m->version;
+        }
+    }
+    if (found && version) *version = best;
+    return found;
+}
+
 int pkg_content_entry(const Pkg *p, const PkgContent *c) {
     char hex[33];
     for (int b = 0; b < 16; b++) snprintf(hex + 2 * b, 3, "%02x", c->id[b]);

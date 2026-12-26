@@ -71,6 +71,7 @@ void pkg_close(Pkg *p);
 const char *pkg_kind_name(int kind);
 void pkg_describe(const Pkg *p, char *out, size_t n);
 const PkgMeta *pkg_meta(const Pkg *p, int type, int nth);
+bool pkg_patch_version(const Pkg *p, uint64_t app_title_id, uint32_t *version);
 int pkg_content_entry(const Pkg *p, const PkgContent *c);
 const PkgContent *pkg_meta_content(const PkgMeta *m, int type, int index);
 
