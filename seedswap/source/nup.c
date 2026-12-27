@@ -1943,7 +1943,10 @@ unpack_failed_multi:
     free(refs); free(desc); ordered_sink_free(os); free(ends);
     return false;
 write_failed_multi:
-    snprintf(err, errn, "Writing the combined RomFS output failed (%s).", vfs_last_error());
+    if (ordered && dry_run)
+        snprintf(err, errn, "HOME needs the RomFS data in physical order; the NUP's layout is not monotonic.");
+    else
+        snprintf(err, errn, "Writing the combined RomFS output failed (%s).", vfs_last_error());
     free(refs); free(desc); ordered_sink_free(os); free(ends);
     return false;
 stopped_multi:
