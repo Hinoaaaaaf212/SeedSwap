@@ -31,6 +31,8 @@ bool nup_is_header(const uint8_t *h, size_t n);
 Nup *nup_open(NupReadFn read, void *user, uint64_t size, char *err, size_t errn);
 void nup_close(Nup *n);
 void nup_set_reader(Nup *n, NupReadFn read, void *user);
+/* Optional non-blocking probe reader for planning; NULL uses the normal reader. */
+void nup_set_try_reader(Nup *n, NupReadFn try_read);
 const NupTitle *nup_base(const Nup *n);
 const NupTitle *nup_newest(const Nup *n);
 const NupTitle *nup_under(const Nup *n);
@@ -62,6 +64,8 @@ bool nup_exefs_image_capacity(Nup *n, const NupTitle *t, uint64_t *size, char *e
 uint32_t nup_name_hash(uint32_t parent, const uint8_t *name, size_t len);
 uint32_t nup_hash_count(uint32_t entries);
 bool nup_romfs_size(Nup *n, const NupTitle *t, uint64_t *size, char *err, size_t errn);
+bool nup_romfs_tables(Nup *n, const NupTitle *t, uint8_t header[0x50], uint8_t **tail, size_t *tail_size,
+                      uint64_t *tables_at, uint64_t *total, char *err, size_t errn);
 typedef int (*NupWriteFn)(void *user, uint64_t off, const void *buf, size_t n);
 typedef bool (*NupCopyFn)(void *user, uint64_t done, uint64_t total);
 
@@ -78,5 +82,17 @@ bool nup_romfs_extra(Nup *n, const NupTitle *t, const char *path, NupWriteFn ext
                      RomfsResult *out, char *err, size_t errn);
 bool nup_romfs_write_multi(Nup *n, const NupRomfsOutput *outputs, size_t output_count, NupCopyFn copy, void *user,
                            char *err, size_t errn);
+/* TOC-only monotonicity check for streaming combined base+add-on RomFS straight into HOME. */
+bool nup_romfs_multi_monotonic(Nup *n, const NupRomfsOutput *outputs, size_t output_count,
+                               const uint8_t *final_header,
+                               const uint8_t *final_tail, uint64_t final_tail_at, size_t final_tail_size,
+                               char *err, size_t errn);
+/* Sequential (monotonic) variant used when outputs share a single append-only sink such as HOME prebuild.
+ * Only call when nup_romfs_multi_monotonic() reported the physical order is strictly monotonic. */
+bool nup_romfs_write_multi_seq(Nup *n, const NupRomfsOutput *outputs, size_t output_count,
+                               NupWriteFn sink_write, void *sink_user,
+                               const uint8_t *final_header,
+                               const uint8_t *final_tail, uint64_t final_tail_at, size_t final_tail_size,
+                               NupCopyFn copy, void *user, char *err, size_t errn);
 bool nup_romfs_write(Nup *n, const NupTitle *t, NupWriteFn write, void *wuser, uint64_t to, uint8_t sha_out[32],
                      NupCopyFn progress, void *puser, char *err, size_t errn);

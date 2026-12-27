@@ -3,6 +3,7 @@
 
 #include <haze.hpp>
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <ctime>
 #include <memory>
@@ -12,6 +13,7 @@
 
 extern "C" {
 #include "convert.h"
+#include "crypto.h"
 #include "gfx.h"
 #include "home.h"
 #include "home_prebuild.h"
@@ -291,14 +293,32 @@ struct MtpJob {
         snprintf(no_prebuild_marker, sizeof(no_prebuild_marker), "%s/no-home-prebuild", SS_CONFIG);
         snprintf(keep_library_marker, sizeof(keep_library_marker), "%s/keep-nup-library", SS_CONFIG);
         bool prebuild_disabled = vfs_stat(VFS_SD, no_prebuild_marker, NULL, NULL) == 0;
-        if (!addon_count && !prebuild_disabled) {
-            char pb_err[240] = "";
-            uint64_t code_capacity = home_prebuild_code_room(plan.programs[0].code_image_size);
-            prebuild = home_prebuild_start(where, plan.programs[0].program_id, plan.programs[0].romfs_size,
-                                           code_capacity, pb_err, sizeof(pb_err));
-            if (!prebuild) app_log("MTP: parallel HOME write unavailable: %s", pb_err);
-        } else if (addon_count) {
-            app_log("MTP: parallel HOME write skipped: the NUP has bundled add-on content");
+        bool dlc_direct_ok = false;
+        uint64_t home_romfs_size = plan.programs[0].romfs_size;
+        if (!prebuild_disabled) {
+            if (addon_count) {
+                char plan_err[300] = "";
+                Nup *pn = nup_open(nup_stream_read, &stream, stream.size, plan_err, sizeof(plan_err));
+                bool planned = pn && convert_nup_home_romfs_plan(pn, plan.programs[0].program_id,
+                                                                  &home_romfs_size,
+                                                                  plan_err, sizeof(plan_err));
+                if (pn) nup_close(pn);
+                if (planned) {
+                    dlc_direct_ok = true;
+                    app_log("MTP: bundled add-on HOME plan: %llu bytes, sequential layout",
+                            (unsigned long long)home_romfs_size);
+                } else {
+                    home_romfs_size = plan.programs[0].romfs_size;
+                    app_log("MTP: bundled add-on parallel HOME write unavailable: %s", plan_err);
+                }
+            }
+            if (!addon_count || dlc_direct_ok) {
+                char pb_err[240] = "";
+                uint64_t code_capacity = home_prebuild_code_room(plan.programs[0].code_image_size);
+                prebuild = home_prebuild_start(where, plan.programs[0].program_id, home_romfs_size,
+                                               code_capacity, pb_err, sizeof(pb_err));
+                if (!prebuild) app_log("MTP: parallel HOME write unavailable: %s", pb_err);
+            }
         } else {
             app_log("MTP: parallel HOME write disabled by %s", no_prebuild_marker);
         }
@@ -307,10 +327,12 @@ struct MtpJob {
         snprintf(temp_gdir, sizeof(temp_gdir), "%s/%016llx", GAMES_DIR,
                  (unsigned long long)plan.programs[0].program_id);
         bool temp_gdir_exists = vfs_stat(VFS_SD, temp_gdir, NULL, NULL) == 0;
-        direct_home = prebuild && !addon_count && plan.programs[0].library < 0 && !temp_gdir_exists && !keep_library;
+        direct_home = prebuild && (!addon_count || dlc_direct_ok) &&
+                      plan.programs[0].library < 0 && !temp_gdir_exists && !keep_library;
         if (direct_home) {
-            app_log("MTP: direct HOME install: the RomFS library copy will not be written");
-        } else if (prebuild && !addon_count) {
+            app_log("MTP: direct HOME install: the RomFS library copy will not be written%s",
+                    addon_count ? " (bundled add-ons included, no romfs.bin.part)" : "");
+        } else if (prebuild) {
             app_log("MTP: direct HOME install not used (library=%d temp-dir=%d keep-library=%d)",
                     plan.programs[0].library, (int)temp_gdir_exists, (int)keep_library);
         }

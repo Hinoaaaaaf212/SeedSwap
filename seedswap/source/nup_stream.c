@@ -224,6 +224,22 @@ static size_t history_read(NupStream *s, uint64_t off, void *buf, size_t n) {
     return take;
 }
 
+/* Bytes already consumed may be served from the retained TOC cache or the history ring.
+ * Combining both closes the small gap at the TOC tail where the two caches meet. */
+static size_t cached_prefix(NupStream *s, uint64_t off, void *buf, size_t n) {
+    size_t got = 0;
+    if (s->toc_data && off < s->toc_filled && off < s->read_pos) {
+        uint64_t avail = s->toc_filled - off;
+        if (avail > s->read_pos - off) avail = s->read_pos - off;
+        size_t take = n < avail ? (size_t)n : (size_t)avail;
+        memcpy(buf, s->toc_data + off, take);
+        got += take;
+    }
+    if (got < n && off + got < s->read_pos)
+        got += history_read(s, off + got, (uint8_t *)buf + got, n - got);
+    return got;
+}
+
 static void history_push(NupStream *s, uint64_t off, const void *buf, size_t n) {
     if (!s->history || !n) return;
     if (n >= NUP_STREAM_HISTORY_SIZE) {
@@ -261,7 +277,7 @@ static void history_drop_locked(NupStream *s, uint64_t to) {
     drop_locked(s, to);
 }
 
-int nup_stream_read(void *user, uint64_t off, void *buf, size_t n) {
+static int nup_stream_read_impl(void *user, uint64_t off, void *buf, size_t n, bool may_wait) {
     NupStream *s = user;
     if (!s || off + n > s->size) return -1;
     mutexLock(&s->mutex);
@@ -272,7 +288,7 @@ int nup_stream_read(void *user, uint64_t off, void *buf, size_t n) {
     }
     NupStreamSpan *sp = find_span(s, off, n);
     if (!sp && off < s->read_pos) {
-        size_t prefix = history_read(s, off, buf, n);
+        size_t prefix = cached_prefix(s, off, buf, n);
         if (prefix == n) {
             mutexUnlock(&s->mutex);
             return 0;
@@ -300,7 +316,17 @@ int nup_stream_read(void *user, uint64_t off, void *buf, size_t n) {
                 history_drop_locked(s, frontier);
                 wake(s);
             }
+            if (!may_wait && (s->eof || sp->off + need > s->read_pos + NUP_STREAM_RING_SIZE)) {
+                /* Planning probe only: the code span sits beyond the ring, so don't block the
+                 * transport or fail the install just to learn a ZBIC header we can live without. */
+                mutexUnlock(&s->mutex);
+                return -1;
+            }
             if (s->ring_used == NUP_STREAM_RING_SIZE && sp->off + sp->filled >= s->write_pos) {
+                if (!may_wait) {
+                    mutexUnlock(&s->mutex);
+                    return -1;
+                }
                 fail_locked(s, "The .nup keeps part of its code too far from the rest to install it while it arrives. "
                                "Copy it to the SD card and convert it there.");
                 break;
@@ -310,17 +336,25 @@ int nup_stream_read(void *user, uint64_t off, void *buf, size_t n) {
         if (sp->filled >= need) {
             memcpy(buf, sp->data + (off - sp->off), n);
             uint64_t consumed = sp->off + need;
-            if (consumed > s->read_pos) drop_locked(s, consumed);
+            if (consumed > s->read_pos) {
+                if (consumed <= s->write_pos) history_drop_locked(s, consumed);
+                else drop_locked(s, consumed);
+            }
             wake(s);
             mutexUnlock(&s->mutex);
             return 0;
         }
     } else {
+        if (!may_wait) {
+            mutexUnlock(&s->mutex);
+            return -1;
+        }
         if (off < s->read_pos) {
             char backward[220];
             snprintf(backward, sizeof(backward), "The NUP converter asked for an uncached backward read (off=%llu, read=%llu, len=%zu); the stream was stopped instead of risking corrupt output.",
                      (unsigned long long)off, (unsigned long long)s->read_pos, n);
-            app_log("MTP stream: %s", backward);
+            app_log("MTP stream: %s (history=%llu+%llu toc_filled=%zu)", backward,
+                    (unsigned long long)s->history_start, (unsigned long long)s->history_len, s->toc_filled);
             fail_locked(s, "This .nup's files are in an order that can't be installed while it arrives. Copy it to the "
                            "SD card and convert it there.");
         } else {
@@ -329,7 +363,7 @@ int nup_stream_read(void *user, uint64_t off, void *buf, size_t n) {
                 uint64_t target = off + done;
                 while (s->read_pos < target && !s->failed) {
                     uint64_t skip_to = target < s->write_pos ? target : s->write_pos;
-                    drop_locked(s, skip_to);
+                    history_drop_locked(s, skip_to);
                     wake(s);
                     if (s->read_pos < target && !s->eof) condvarWait(&s->cv, &s->mutex);
                     else if (s->read_pos < target) break;
@@ -358,6 +392,14 @@ int nup_stream_read(void *user, uint64_t off, void *buf, size_t n) {
     }
     mutexUnlock(&s->mutex);
     return -1;
+}
+
+int nup_stream_read(void *user, uint64_t off, void *buf, size_t n) {
+    return nup_stream_read_impl(user, off, buf, n, true);
+}
+
+int nup_stream_read_try(void *user, uint64_t off, void *buf, size_t n) {
+    return nup_stream_read_impl(user, off, buf, n, false);
 }
 
 int nup_stream_write(NupStream *s, uint64_t off, const void *buf, size_t n) {

@@ -16,9 +16,11 @@
 #include "nup_stream.h"
 #include "stage.h"
 #include "ui.h"
+#include "util.h"
 #include "wb.h"
 
 #define DEVICE_SAVE "_ZN2nn2fs19MountDeviceSaveDataEPKc"
+#define TEMP_DIR_MARKER "seedswap-work.ini"
 
 static const struct {
     uint64_t id;
@@ -264,6 +266,7 @@ bool convert_plan_stream(const Library *L, NupStream *stream, ConvertPlan *plan,
     if (!stream) return false;
     Nup *n = nup_open(nup_stream_read, stream, stream->size, err, errn);
     if (!n) return false;
+    nup_set_try_reader(n, nup_stream_read_try);
     const NupTitle *b = nup_base(n), *t = nup_newest(n);
     if (!b || !t) {
         snprintf(err, errn, "The NUP does not contain a game.");
@@ -562,6 +565,99 @@ static bool stream_dlc_prepare(Nup *nup, const NupTitle *base, uint64_t program_
     return true;
 }
 
+typedef struct {
+    uint64_t tables_at;
+    const uint8_t *tail;
+    size_t tail_size;
+} BaseTailCtx;
+
+static int base_tail_read(void *user, uint64_t off, void *buf, size_t n) {
+    BaseTailCtx *c = user;
+    uint64_t end = c->tables_at + c->tail_size;
+    if (off < c->tables_at || off + n > end) return -1;
+    memcpy(buf, c->tail + (off - c->tables_at), n);
+    return 0;
+}
+
+/* Compute the final /addon/ RomFS tables before streaming, and verify that the NUP's
+ * physical order lets all headers, data blocks and tails be emitted monotonically. */
+static bool stream_dlc_home_plan(Nup *nup, const NupTitle *base, StreamDlc *sd, RomfsPlan *rp,
+                                 uint8_t **base_tail, char *err, size_t errn) {
+    memset(rp, 0, sizeof(*rp));
+    *base_tail = NULL;
+    uint8_t header[0x50];
+    uint64_t tables_at = 0, total = 0;
+    size_t tail_size = 0;
+    if (!nup_romfs_tables(nup, base, header, base_tail, &tail_size, &tables_at, &total, err, errn)) return false;
+    if (total != sd->base_size) {
+        snprintf(err, errn, "The base RomFS size changed while planning the HOME build.");
+        goto fail;
+    }
+    RomfsNewFile *files = calloc((size_t)sd->count, sizeof(*files));
+    if (!files) { snprintf(err, errn, "Not enough memory for the /addon/ plan."); goto fail; }
+    for (int i = 0; i < sd->count; i++) {
+        char nm[16];
+        aoc_image_name(sd->index[i], nm);
+        files[i].name = strdup(nm);
+        files[i].data = NULL;
+        files[i].at = 0;
+        files[i].size = (size_t)sd->size[i];
+        if (!files[i].name) {
+            for (int j = 0; j < i; j++) free((void *)files[j].name);
+            free(files);
+            snprintf(err, errn, "Not enough memory for the /addon/ names.");
+            goto fail;
+        }
+    }
+    BaseTailCtx tc = {tables_at, *base_tail, tail_size};
+    bool ok = romfs_plan(base_tail_read, &tc, header, sd->base_size, AOC_DIRECTORY, files, sd->count, rp, err, errn);
+    for (int i = 0; i < sd->count; i++) free((void *)files[i].name);
+    free(files);
+    if (!ok) goto fail;
+    for (int i = 0; i < sd->count; i++)
+        if (rp->file_offset[i] != sd->offset[i]) {
+            snprintf(err, errn, "The /addon/ table offsets do not match the add-on images in the .nup.");
+            romfs_plan_free(rp);
+            goto fail;
+        }
+    NupRomfsOutput *outs = calloc((size_t)sd->count + 1, sizeof(*outs));
+    if (!outs) {
+        snprintf(err, errn, "Not enough memory for the sequential HOME plan.");
+        romfs_plan_free(rp);
+        goto fail;
+    }
+    outs[0] = (NupRomfsOutput){base, NULL, NULL, 0, NULL};
+    for (int i = 0; i < sd->count; i++)
+        outs[i + 1] = (NupRomfsOutput){sd->title[i], NULL, NULL, sd->offset[i], NULL};
+    ok = nup_romfs_multi_monotonic(nup, outs, (size_t)sd->count + 1, rp->new_header,
+                                   rp->tail, rp->tail_at, rp->tail_size, err, errn);
+    free(outs);
+    if (!ok) {
+        romfs_plan_free(rp);
+        goto fail;
+    }
+    return true;
+fail:
+    free(*base_tail);
+    *base_tail = NULL;
+    return false;
+}
+
+bool convert_nup_home_romfs_plan(Nup *n, uint64_t program_id, uint64_t *home_romfs_size, char *err, size_t errn) {
+    const NupTitle *nt = nup_newest(n);
+    if (!nt || nup_addon_count(n) <= 0) return false;
+    StreamDlc sd = {0};
+    if (!stream_dlc_prepare(n, nt, program_id, &sd, err, errn)) return false;
+    RomfsPlan rp;
+    uint8_t *base_tail = NULL;
+    bool ok = stream_dlc_home_plan(n, nt, &sd, &rp, &base_tail, err, errn);
+    if (ok) *home_romfs_size = rp.new_size;
+    romfs_plan_free(&rp);
+    free(base_tail);
+    stream_dlc_free(&sd);
+    return ok;
+}
+
 static int wb_write_sink(void *user, uint64_t off, const void *buf, size_t n) {
     return wb_write((Wb *)user, off, buf, n) ? 0 : -1;
 }
@@ -593,18 +689,45 @@ static bool direct_copy_progress(void *user, uint64_t done, uint64_t total) {
 }
 
 static bool stream_combined_romfs(Nup *nup, const NupTitle *base, StreamDlc *sd, const char *path, ProgressFn cb,
-                                  RomfsResult *out, char *err, size_t errn) {
+                                  RomfsResult *out, char *err, size_t errn,
+                                  bool direct, NupWriteFn sink_write, void *sink_user, const RomfsPlan *rp) {
     memset(out, 0, sizeof(*out));
     if (!sd->count) {
         snprintf(err, errn, "Internal error: no bundled add-ons were planned.");
         return false;
+    }
+    uint64_t t0 = plat_ms();
+    if (direct) {
+        /* One strictly monotonic pass: base + add-on images + final /addon/ tables go
+         * straight into the HOME placeholder, with no romfs.bin.part on the SD card. */
+        NupRomfsOutput *outs = calloc((size_t)sd->count + 1, sizeof(*outs));
+        if (!outs) {
+            snprintf(err, errn, "Not enough memory for the combined RomFS output plan.");
+            return false;
+        }
+        outs[0] = (NupRomfsOutput){base, NULL, NULL, 0, NULL};
+        for (int i = 0; i < sd->count; i++)
+            outs[i + 1] = (NupRomfsOutput){sd->title[i], NULL, NULL, sd->offset[i], NULL};
+        StreamCopyProgress cp = {cb};
+        bool wrote = nup_romfs_write_multi_seq(nup, outs, (size_t)sd->count + 1, sink_write, sink_user,
+                                               rp->new_header, rp->tail, rp->tail_at, rp->tail_size,
+                                               stream_copy_progress, &cp, err, errn);
+        free(outs);
+        if (wrote) {
+            out->size = rp->new_size;
+            out->patched = base->update;
+            out->sha_known = false;
+            out->ms = plat_ms() - t0;
+            app_log("convert: streamed base plus %d bundled add-on(s) straight into HOME (%llu bytes, no romfs.bin.part)",
+                    sd->count, (unsigned long long)rp->new_size);
+        }
+        return wrote;
     }
     VfsFile *f = NULL;
     Wb *wb = NULL;
     NupRomfsOutput *outs = NULL;
     bool ok = false, created = false;
     uint8_t base_sha[32] = {0};
-    uint64_t t0 = plat_ms();
     vfs_delete(VFS_SD, path);
     if (vfs_create(VFS_SD, path, (int64_t)sd->payload_end) != 0) {
         snprintf(err, errn, "SeedSwap could not create a %.2f GB file on the SD card (%s).",
@@ -863,8 +986,8 @@ static void dlc_again(const char *old_ids, const Nup *bundled_nup, const char *k
 }
 
 static bool convert_run_impl(Library *L, const ConvertPlan *plan, int program, bool allow_older, const char *keys_path,
-                             NupStream *stream, NupWriteFn tee_write, void *tee_user, bool direct_home, ProgressFn cb,
-                             ConvertResult *res, char *err, size_t errn) {
+                             NupStream *stream, NupWriteFn tee_write, void *tee_user, bool direct_home,
+                             ProgressFn cb, ConvertResult *res, char *err, size_t errn) {
     memset(res, 0, sizeof(*res));
     uint64_t started = plat_ms();
     const ConvertProgram *c = &plan->programs[program];
@@ -885,15 +1008,19 @@ static bool convert_run_impl(Library *L, const ConvertPlan *plan, int program, b
     for (int i = 0; i < np; i++)
         if (progs[i].index == c->index) pi = i;
     const NupTitle *nt = d.nup ? nup_newest(d.nup) : NULL;
-    bool direct_romfs = direct_home && tee_write && d.nup && nup_addon_count(d.nup) == 0;
-    char id[24], gdir[160], folder[160], path[300], part_romfs[300], part_exefs[300];
+    bool direct_romfs = direct_home && tee_write && d.nup;
+    char id[24], gdir[160], folder[160], path[300], part_romfs[300], part_exefs[300], marker_path[320];
     snprintf(id, sizeof(id), "%016llx", (unsigned long long)c->program_id);
     snprintf(gdir, sizeof(gdir), "%s/%s", GAMES_DIR, id);
+    snprintf(marker_path, sizeof(marker_path), "%s/%s", gdir, TEMP_DIR_MARKER);
     int lib = library_index(L, c->program_id);
     Game *old = lib >= 0 ? &L->games[lib] : NULL;
     snprintf(folder, sizeof(folder), "%s", old && old->active ? lib_host(L)->dir : gdir);
     snprintf(part_romfs, sizeof(part_romfs), "%s/romfs.bin.part", gdir);
     snprintf(part_exefs, sizeof(part_exefs), "%s/exefs.nsp.part", gdir);
+    /* Mark only directories created by this conversion, so startup recovery never
+     * touches an existing library entry that happens to use a 16-hex folder name. */
+    bool gdir_preexisting = vfs_stat(VFS_SD, gdir, NULL, NULL) == 0;
     bool new_dir = false, ok = false;
     Nca base = {0}, patch = {0};
     bool have_patch = nt && nt->update, patch_open = false;
@@ -930,12 +1057,32 @@ static bool convert_run_impl(Library *L, const ConvertPlan *plan, int program, b
             snprintf(err, errn, "%s could not be created (%s).", gdir, vfs_last_error());
             goto done;
         }
+        if (!gdir_preexisting) {
+            char text[64];
+            snprintf(text, sizeof(text), "program=%s\n", id);
+            write_text(VFS_SD, marker_path, text);
+        }
         phase(cb, 0.02f, 0.80f);
         if (nup_addon_count(d.nup) > 0) {
+            RomfsPlan home_plan = {0};
+            uint8_t *home_tail = NULL;
             if (!stream_dlc_prepare(d.nup, nt, c->program_id, &stream_dlc, err, errn)) goto done;
-            if (!stream_combined_romfs(d.nup, nt, &stream_dlc, part_romfs, scaled, &rr, err, errn)) goto done;
-            app_log("convert %s: streamed romfs.bin base %llu bytes plus %d bundled add-on(s) in one input pass", id,
-                    (unsigned long long)rr.size, stream_dlc.count);
+            if (direct_romfs) {
+                if (!stream_dlc_home_plan(d.nup, nt, &stream_dlc, &home_plan, &home_tail, err, errn)) goto done;
+                bool ok = stream_combined_romfs(d.nup, nt, &stream_dlc, part_romfs, scaled, &rr, err, errn,
+                                                true, tee_write, tee_user, &home_plan);
+                romfs_plan_free(&home_plan);
+                free(home_tail);
+                if (!ok) goto done;
+                app_log("convert %s: streamed base plus %d bundled add-on(s) straight into HOME (%llu bytes)", id,
+                        stream_dlc.count, (unsigned long long)rr.size);
+            } else {
+                bool ok = stream_combined_romfs(d.nup, nt, &stream_dlc, part_romfs, scaled, &rr, err, errn,
+                                                false, NULL, NULL, NULL);
+                if (!ok) goto done;
+                app_log("convert %s: streamed romfs.bin base %llu bytes plus %d bundled add-on(s) in one input pass", id,
+                        (unsigned long long)rr.size, stream_dlc.count);
+            }
         } else if (direct_romfs) {
             uint64_t t0 = plat_ms();
             DirectCopyProgress cp = {scaled};
@@ -1195,6 +1342,11 @@ static bool convert_run_impl(Library *L, const ConvertPlan *plan, int program, b
         snprintf(err, errn, "%s could not be created (%s).", gdir, vfs_last_error());
         goto done;
     }
+    if (!gdir_preexisting && vfs_stat(VFS_SD, marker_path, NULL, NULL) != 0) {
+        char text[64];
+        snprintf(text, sizeof(text), "program=%s\n", id);
+        write_text(VFS_SD, marker_path, text);
+    }
     phase(cb, romfs_done ? 0.82f : 0.02f, 0.97f);
     if (d.nup && !romfs_done) {
         if (!nup_romfs(d.nup, nt, part_romfs, scaled, &rr, err, errn)) goto done;
@@ -1368,7 +1520,8 @@ static bool convert_run_impl(Library *L, const ConvertPlan *plan, int program, b
         phase(cb, 0.99f, 1.0f);
         CombinedDlcWrite combined = {d.nup, nt, &stream_dlc};
         bool added = stream ? dlc_add_many_stream(&one, 1, keys_path, folder, gdir, c->program_id, version_code, NULL, 0,
-                                                  scaled, d.nup, combined_dlc_write, &combined, &dr, de, sizeof(de))
+                                                  scaled, d.nup, direct_romfs ? NULL : combined_dlc_write, &combined,
+                                                  direct_romfs, &dr, de, sizeof(de))
                             : dlc_add_many(&one, 1, keys_path, folder, gdir, c->program_id, version_code, NULL, 0, scaled,
                                            &dr, de, sizeof(de));
         if (added) {
@@ -1402,7 +1555,10 @@ static bool convert_run_impl(Library *L, const ConvertPlan *plan, int program, b
     ok = true;
 done:
     stream_dlc_free(&stream_dlc);
-    if (!ok && new_dir) vfs_rmtree(VFS_SD, gdir);
+    if (!gdir_preexisting) {
+        if (ok) vfs_delete(VFS_SD, marker_path);
+        else if (new_dir || vfs_stat(VFS_SD, marker_path, NULL, NULL) == 0) vfs_rmtree(VFS_SD, gdir);
+    }
     free(old_ini);
     free(old_dlc);
     if (have_ctl) pkg_control_free(&ctl);
@@ -1431,8 +1587,45 @@ bool convert_run_direct(Library *L, const ConvertPlan *plan, int program, const 
 }
 
 bool convert_run_stream(Library *L, const ConvertPlan *plan, int program, bool allow_older, const char *keys_path,
-                        NupStream *stream, NupWriteFn tee_write, void *tee_user, bool direct_home, ProgressFn cb,
-                        ConvertResult *res, char *err, size_t errn) {
-    return convert_run_impl(L, plan, program, allow_older, keys_path, stream, tee_write, tee_user, direct_home, cb, res,
-                            err, errn);
+                        NupStream *stream, NupWriteFn tee_write, void *tee_user, bool direct_home,
+                        ProgressFn cb, ConvertResult *res, char *err, size_t errn) {
+    return convert_run_impl(L, plan, program, allow_older, keys_path, stream, tee_write, tee_user, direct_home,
+                            cb, res, err, errn);
+}
+
+static bool is_hex_id16(const char *s) {
+    if (strlen(s) != 16) return false;
+    for (int i = 0; i < 16; i++)
+        if (!((s[i] >= '0' && s[i] <= '9') || (s[i] >= 'a' && s[i] <= 'f'))) return false;
+    return true;
+}
+
+void convert_cleanup_temp_dirs(void) {
+    VfsEntry *ents = NULL;
+    int count = 0;
+    bool is_dir = false;
+    if (vfs_stat(VFS_SD, GAMES_DIR, &is_dir, NULL) || !is_dir) return;
+    if (vfs_list(VFS_SD, GAMES_DIR, &ents, &count)) return;
+    for (int i = 0; i < count; i++) {
+        if (!ents[i].is_dir) continue;
+        char dir[SS_PATH_MAX + 64], marker[SS_PATH_MAX + 96];
+        snprintf(dir, sizeof(dir), "%s/%s", GAMES_DIR, ents[i].name);
+        snprintf(marker, sizeof(marker), "%s/%s", dir, TEMP_DIR_MARKER);
+        bool marked = vfs_stat(VFS_SD, marker, NULL, NULL) == 0;
+        bool empty_id = false;
+        if (!marked && is_hex_id16(ents[i].name)) {
+            VfsEntry *sub = NULL;
+            int n = 0;
+            if (vfs_list(VFS_SD, dir, &sub, &n) == 0) {
+                empty_id = n == 0;
+                free(sub);
+            }
+        }
+        if (!marked && !empty_id) continue;
+        if (vfs_rmtree(VFS_SD, dir) == 0)
+            app_log("MTP: %s cleaned: %s", marked ? "temporary conversion files" : "empty leftover conversion directory", dir);
+        else
+            app_log("ERROR MTP: temporary conversion directory could not be cleaned: %s (%s)", dir, vfs_last_error());
+    }
+    free(ents);
 }

@@ -50,6 +50,8 @@ void nup_stream_init(NupStream *s, const char *name, uint64_t size);
 void nup_stream_destroy(NupStream *s);
 bool nup_stream_prepare(NupStream *s, Nup *n, char *err, size_t errn);
 int nup_stream_read(void *user, uint64_t off, void *buf, size_t n);
+/* Speculative read used during planning: never waits for a far-away span or fails the stream. */
+int nup_stream_read_try(void *user, uint64_t off, void *buf, size_t n);
 int nup_stream_write(NupStream *s, uint64_t off, const void *buf, size_t n);
 void nup_stream_finish(NupStream *s);
 void nup_stream_fail(NupStream *s, const char *reason);

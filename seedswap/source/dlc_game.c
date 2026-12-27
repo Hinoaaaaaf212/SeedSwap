@@ -576,7 +576,7 @@ bool dlc_same_id(uint64_t a, uint64_t b, uint64_t game_id) {
 static bool dlc_add_set(const char *const *paths, int npaths, bool strict, const char *keys_path, const char *folder,
                         const char *game_dir, uint64_t program_id, int64_t version_code, const char *const *siblings,
                         int nsiblings, ProgressFn cb, Nup *stream_nup, DlcStreamFn stream_fn, void *stream_user,
-                        DlcResult *out, char *err, size_t errn) {
+                        bool romfs_done, DlcResult *out, char *err, size_t errn) {
     memset(out, 0, sizeof(*out));
     bool ok = false, header_written = false;
     char *keys = NULL, *ini = NULL, *list = NULL, *signed_list = NULL, *ids_text = NULL, *signed_ids = NULL;
@@ -732,23 +732,31 @@ static bool dlc_add_set(const char *const *paths, int npaths, bool strict, const
         snprintf(err, errn, "None of them could be added. %s", out->skipped);
         goto out;
     }
-    rf = vfs_open(VFS_SD, romfs, true);
-    int64_t romfs_size = rf ? vfs_size(rf) : -1;
-    if (stream_nup && !nids) {
-        uint64_t logical = 0;
-        char le[200];
-        if (!nup_romfs_size(stream_nup, nup_newest(stream_nup), &logical, le, sizeof(le))) {
-            snprintf(err, errn, "The streamed base RomFS size could not be calculated: %s", le);
+    int64_t romfs_size = 0;
+    if (romfs_done) {
+        /* The final RomFS (base + bundled add-ons + /addon/ tables) was already written
+         * straight into HOME; only the DLC answers in exefs.nsp still need patching. */
+        romfs_size = ini_get_i64(ini, "romfs_size", 0);
+        plan.new_size = (uint64_t)romfs_size;
+    } else {
+        rf = vfs_open(VFS_SD, romfs, true);
+        romfs_size = rf ? vfs_size(rf) : -1;
+        if (stream_nup && !nids) {
+            uint64_t logical = 0;
+            char le[200];
+            if (!nup_romfs_size(stream_nup, nup_newest(stream_nup), &logical, le, sizeof(le))) {
+                snprintf(err, errn, "The streamed base RomFS size could not be calculated: %s", le);
+                goto out;
+            }
+            romfs_size = (int64_t)logical;
+        }
+        if (!rf || romfs_size < 0x50 || !read_at(rf, 0, old_header, 0x50)) {
+            snprintf(err, errn, "The game's romfs.bin could not be opened for writing: %s", vfs_last_error());
             goto out;
         }
-        romfs_size = (int64_t)logical;
+        memcpy(base_header, old_header, 0x50);
     }
-    if (!rf || romfs_size < 0x50 || !read_at(rf, 0, old_header, 0x50)) {
-        snprintf(err, errn, "The game's romfs.bin could not be opened for writing: %s", vfs_last_error());
-        goto out;
-    }
-    memcpy(base_header, old_header, 0x50);
-    if (nids) {
+    if (!romfs_done && nids) {
         if (!ini_get(ini, "romfs_base_header", base_hex, sizeof(base_hex)) || !unhex(base_hex, base_header, 0x50)) {
             snprintf(err, errn, "game.ini does not record romfs.bin's header from before its add-on content, so another one "
                      "cannot be added here. Add them together on the PC (prepare_game.py).");
@@ -863,7 +871,9 @@ static bool dlc_add_set(const char *const *paths, int npaths, bool strict, const
             RomfsNewFile tf = files[j]; files[j] = files[j - 1]; files[j - 1] = tf;
         }
 
-    if (!romfs_plan(vfs_cb, rf, base_header, (uint64_t)romfs_size, AOC_DIRECTORY, files, count, &plan, err, errn)) goto out;
+    if (!romfs_done &&
+        !romfs_plan(vfs_cb, rf, base_header, (uint64_t)romfs_size, AOC_DIRECTORY, files, count, &plan, err, errn))
+        goto out;
     out->tail_bytes = (int64_t)(plan.tail_size + plan.streamed);
     int64_t free_space = vfs_free_space(VFS_SD);
     if (free_space >= 0 && free_space < out->tail_bytes + 2 * 33 * 1024 * 1024 + 16 * 1024 * 1024) {
@@ -885,7 +895,7 @@ static bool dlc_add_set(const char *const *paths, int npaths, bool strict, const
     if (stream_fn && !stream_fn(&plan, files, count, rf, stream_user, err, errn)) goto undo;
     if (stream_fn) header_written = true;
     if (cb) cb(0.82f, "Appending the add-on content to romfs.bin…");
-    if (!stream_fn) {
+    if (!romfs_done && !stream_fn) {
         uint8_t want[32], got[32], head[0x50];
         bool w = true;
         int64_t cursor = romfs_size;
@@ -1037,7 +1047,7 @@ static bool dlc_add_set(const char *const *paths, int npaths, bool strict, const
             ini_set(&ini, "exefs_size", v);
         }
         char have[200] = "";
-        if (!ini_get(ini, "romfs_base_header", have, sizeof(have)) || !have[0]) {
+        if (!romfs_done && (!ini_get(ini, "romfs_base_header", have, sizeof(have)) || !have[0])) {
             hexs(old_header, 0x50, hex);
             ini_set(&ini, "romfs_base_header", hex);
             snprintf(v, sizeof(v), "%lld", (long long)romfs_size);
@@ -1098,22 +1108,22 @@ bool dlc_add(const char *nsp_path, const char *keys_path, const char *folder, co
              int64_t version_code, const char *const *siblings, int nsiblings, ProgressFn cb, DlcResult *out, char *err,
              size_t errn) {
     return dlc_add_set(&nsp_path, 1, true, keys_path, folder, game_dir, program_id, version_code, siblings, nsiblings, cb,
-                       NULL, NULL, NULL, out, err, errn);
+                       NULL, NULL, NULL, false, out, err, errn);
 }
 
 bool dlc_add_many(const char *const *nsp_paths, int npaths, const char *keys_path, const char *folder,
                   const char *game_dir, uint64_t program_id, int64_t version_code, const char *const *siblings,
                   int nsiblings, ProgressFn cb, DlcResult *out, char *err, size_t errn) {
     return dlc_add_set(nsp_paths, npaths, false, keys_path, folder, game_dir, program_id, version_code, siblings,
-                       nsiblings, cb, NULL, NULL, NULL, out, err, errn);
+                       nsiblings, cb, NULL, NULL, NULL, false, out, err, errn);
 }
 
 bool dlc_add_many_stream(const char *const *nsp_paths, int npaths, const char *keys_path, const char *folder,
                          const char *game_dir, uint64_t program_id, int64_t version_code, const char *const *siblings,
                          int nsiblings, ProgressFn cb, Nup *stream_nup, DlcStreamFn stream_fn, void *stream_user,
-                         DlcResult *out, char *err, size_t errn) {
+                         bool romfs_done, DlcResult *out, char *err, size_t errn) {
     return dlc_add_set(nsp_paths, npaths, false, keys_path, folder, game_dir, program_id, version_code, siblings,
-                       nsiblings, cb, stream_nup, stream_fn, stream_user, out, err, errn);
+                       nsiblings, cb, stream_nup, stream_fn, stream_user, romfs_done, out, err, errn);
 }
 
 bool dlc_none(const char *folder, const char *game_dir, bool *done, char *err, size_t errn) {

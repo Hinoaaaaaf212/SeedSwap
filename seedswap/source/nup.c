@@ -50,6 +50,7 @@ typedef struct {
 
 struct Nup {
     NupReadFn read;
+    NupReadFn try_read; /* optional non-blocking probe reader for planning */
     void *user;
     uint64_t size;
     uint8_t *toc;
@@ -604,8 +605,13 @@ const NupTitle *nup_addon(const Nup *n, int i) {
 
 void nup_set_reader(Nup *n, NupReadFn read, void *user) {
     n->read = read;
+    n->try_read = NULL;
     n->user = user;
     n->cache_len = 0;
+}
+
+void nup_set_try_reader(Nup *n, NupReadFn try_read) {
+    if (n) n->try_read = try_read;
 }
 
 static const uint8_t *record_field(const uint8_t *b, uint64_t size, uint16_t type, uint32_t *len) {
@@ -906,11 +912,16 @@ static int file_read(Nup *n, const uint8_t *e, uint8_t *out) {
     return r;
 }
 
+/* Use the non-blocking reader when probing NSO headers during stream planning. */
+static int head_read(Nup *n, uint64_t off, void *buf, size_t len) {
+    return n->try_read ? n->try_read(n->user, off, buf, len) : n->read(n->user, off, buf, len);
+}
+
 /* Read just the NSO header (first 0x100 bytes) of a file record, without unpacking the whole blob. */
 static bool file_head(Nup *n, const uint8_t *e, uint8_t out[0x100]) {
     uint64_t size = rd64(e + 8), src = rd64(e + 16), stored = rd64(e + 24);
     if (size < 0x100) return false;
-    if (e[0x40] == CODEC_RAW) return n->read(n->user, src, out, 0x100) == 0;
+    if (e[0x40] == CODEC_RAW) return head_read(n, src, out, 0x100) == 0;
     if (!n->zin && !(n->zin = malloc(ZIN))) return false;
     if (e[0x40] == CODEC_ZSTD) {
         if (!dctx_ready(n)) return false;
@@ -921,7 +932,7 @@ static bool file_head(Nup *n, const uint8_t *e, uint8_t out[0x100]) {
             if (in.pos == in.size) {
                 if (in_at == stored) return false;
                 size_t len = stored - in_at < ZIN ? (size_t)(stored - in_at) : ZIN;
-                if (n->read(n->user, src + in_at, n->zin, len)) return false;
+                if (head_read(n, src + in_at, n->zin, len)) return false;
                 in_at += len;
                 in.size = len;
                 in.pos = 0;
@@ -936,17 +947,17 @@ static bool file_head(Nup *n, const uint8_t *e, uint8_t out[0x100]) {
     }
     if (e[0x40] == CODEC_LZ4B) {
         uint8_t h[LZ4B_HEAD];
-        if (stored < LZ4B_HEAD || n->read(n->user, src, h, sizeof(h))) return false;
+        if (stored < LZ4B_HEAD || head_read(n, src, h, sizeof(h))) return false;
         uint64_t blocks, at, len, raw;
         uint32_t shift;
         if (!lz4b_head(h, size, stored, &blocks, &shift) || (1u << shift) > CHUNK || blocks > ZIN / 8) return false;
-        if (n->read(n->user, src + LZ4B_HEAD, n->zin, (size_t)((blocks + 1) * 8))) return false;
+        if (head_read(n, src + LZ4B_HEAD, n->zin, (size_t)((blocks + 1) * 8))) return false;
         uint8_t *tmp = malloc(1u << shift);
         if (!tmp) return false;
         uint64_t out_at = 0;
         for (uint64_t i = 0; out_at < 0x100 && i < blocks; i++) {
             if (!lz4b_block(n->zin, i, blocks, size, stored, shift, &at, &len, &raw) || len > ZIN ||
-                n->read(n->user, src + at, n->zin, (size_t)len) || !lz4b_unpack_block(n->zin, len, tmp, raw)) {
+                head_read(n, src + at, n->zin, (size_t)len) || !lz4b_unpack_block(n->zin, len, tmp, raw)) {
                 free(tmp);
                 return false;
             }
@@ -1330,6 +1341,25 @@ bool nup_romfs_size(Nup *n, const NupTitle *t, uint64_t *size, char *err, size_t
     return ok;
 }
 
+bool nup_romfs_tables(Nup *n, const NupTitle *t, uint8_t header[0x50], uint8_t **tail, size_t *tail_size,
+                      uint64_t *tables_at, uint64_t *total, char *err, size_t errn) {
+    Build b;
+    if (!build_plan(n, t, &b, err, errn)) return false;
+    uint8_t *copy = malloc(b.tail_size);
+    if (!copy) {
+        build_free(&b);
+        return fail(err, errn, "Not enough memory for the RomFS table copy.");
+    }
+    memcpy(copy, b.tail, b.tail_size);
+    memcpy(header, b.header, 0x50);
+    *tail = copy;
+    *tail_size = b.tail_size;
+    *tables_at = b.tables_at;
+    *total = b.total;
+    build_free(&b);
+    return true;
+}
+
 typedef struct {
     ProgressFn cb;
     NupCopyFn copy;
@@ -1359,6 +1389,7 @@ typedef struct {
     void *user;
     uint64_t to, next;
     FastSha256 *sha;
+    bool sha_by_sink; /* ordered sink already feeds every emitted byte into sha */
 } Writer;
 
 typedef struct {
@@ -1369,7 +1400,7 @@ typedef struct {
 static bool put(Writer *w, uint64_t off, const void *buf, size_t len);
 
 static bool put_group_at(WriterGroup *g, const uint64_t *dsts, uint64_t rel, const void *buf, size_t len) {
-    static const uint8_t zero[4096];
+    static const uint8_t zero[65536];
     for (size_t i = 0; i < g->count; i++) {
         if (dsts[i] == UINT64_MAX) continue;
         Writer *w = &g->writers[i];
@@ -1386,7 +1417,7 @@ static bool put_group_at(WriterGroup *g, const uint64_t *dsts, uint64_t rel, con
 
 static bool put(Writer *w, uint64_t off, const void *buf, size_t len) {
     if (off != w->next) return false;
-    if (w->sha) fsha256_update(w->sha, buf, len);
+    if (w->sha && !w->sha_by_sink) fsha256_update(w->sha, buf, len);
     w->next += len;
     return w->write(w->user, w->to + off, buf, len) == 0;
 }
@@ -1552,7 +1583,7 @@ bool nup_romfs_write(Nup *n, const NupTitle *t, NupWriteFn write, void *wuser, u
     uint8_t *wbuf = malloc(CHUNK), *rbuf = malloc(CHUNK);
     FastSha256 whole;
     fsha256_init(&whole);
-    Writer w = {write, wuser, to, 0, &whole};
+    Writer w = {write, wuser, to, 0, &whole, false};
     Progress pr = {.copy = progress, .puser = puser, .total = b.data_size};
     bool ok = wbuf && rbuf ? write_image(n, &b, wbuf, rbuf, &w, &pr, err, errn) : fail(err, errn, "Not enough memory.");
     if (ok && w.next != b.total) ok = fail(err, errn, "Internal error: the RomFS image came out at the wrong size.");
@@ -1579,34 +1610,200 @@ typedef struct {
     const uint8_t *e;
 } SourceRef;
 
+static MultiOut *g_multi_outs;
 static int cmp_source_ref(const void *a, const void *b) {
     const SourceRef *x = a, *y = b;
     uint64_t xo = rd64(x->e + 16), yo = rd64(y->e + 16), xs = rd64(x->e + 8), ys = rd64(y->e + 8);
     if (xo != yo) return xo < yo ? -1 : 1;
     if (xs != ys) return xs < ys ? -1 : 1;
+    /* Deterministic tie-break by output order, then target offset: pointer order is
+     * arbitrary and can make a sequential HOME sink jump backwards on shared blocks. */
+    ptrdiff_t xout = x->out - g_multi_outs, yout = y->out - g_multi_outs;
+    if (xout != yout) return xout < yout ? -1 : 1;
+    uint64_t xf = x->out->b.file_off[x->index], yf = y->out->b.file_off[y->index];
+    if (xf != yf) return xf < yf ? -1 : 1;
     return x < y ? -1 : x > y;
 }
 
+/* Alignment holes up to 4 KiB between consecutive physical blocks are synthesized as zeros
+ * when emitting a strictly monotonic HOME RomFS stream. */
+#define ORDERED_GAP 4096u
+
+typedef struct {
+    uint64_t at;
+    const uint8_t *data;
+    size_t n;
+} OrderedDesc;
+
+typedef struct {
+    NupWriteFn write;
+    void *user;
+    uint64_t next, limit;
+    OrderedDesc *desc;
+    size_t count, pos;
+    Writer *writers;
+    uint64_t *ends;
+    size_t nouts;
+    bool dry_run;
+    bool failed;
+} OrderedSink;
+
+static void ordered_desc_sort(OrderedDesc *d, size_t n) {
+    for (size_t i = 1; i < n; i++) {
+        OrderedDesc key = d[i];
+        size_t j = i;
+        while (j && d[j - 1].at > key.at) { d[j] = d[j - 1]; j--; }
+        d[j] = key;
+    }
+}
+
+/* Feed every byte emitted to the append-only sink into the matching output's
+ * per-package SHA (the non-sequential path does this inside put()). */
+static void ordered_feed_sha(OrderedSink *s, uint64_t off, const void *buf, size_t n) {
+    if (!s->writers || !n) return;
+    const uint8_t *p = buf;
+    for (size_t i = 0; i < s->nouts; i++) {
+        Writer *w = &s->writers[i];
+        if (!w->sha) continue;
+        uint64_t lo = w->to, hi = s->ends[i];
+        if (off + n <= lo || off >= hi) continue;
+        uint64_t a = off > lo ? off : lo;
+        uint64_t b = off + n < hi ? off + n : hi;
+        fsha256_update(w->sha, p + (a - off), (size_t)(b - a));
+    }
+}
+
+static bool ordered_chunk(OrderedSink *s, uint64_t off, const void *buf, size_t n) {
+    if (n && s->write(s->user, off, buf, n)) { s->failed = true; return false; }
+    ordered_feed_sha(s, off, buf, n);
+    return true;
+}
+
+static bool ordered_pad_to(OrderedSink *s, uint64_t off) {
+    static const uint8_t zero[65536];
+    while (s->next < off) {
+        size_t gap = off - s->next < sizeof(zero) ? (size_t)(off - s->next) : sizeof(zero);
+        if (!ordered_chunk(s, s->next, zero, gap)) return false;
+        s->next += gap;
+    }
+    return true;
+}
+
+static bool ordered_accept(OrderedSink *s, uint64_t off, const void *buf, size_t n) {
+    if (s->failed) return false;
+    if (off < s->next) { s->failed = true; return false; }
+    if (off - s->next > ORDERED_GAP) { s->failed = true; return false; }
+    if (!ordered_pad_to(s, off)) return false;
+    if (n && !ordered_chunk(s, off, buf, n)) return false;
+    s->next = off + n;
+    return true;
+}
+
+static bool ordered_emit(OrderedSink *s, uint64_t off, const void *buf, size_t n) {
+    if (s->failed) return false;
+    while (s->pos < s->count && s->desc[s->pos].at <= off) {
+        OrderedDesc d = s->desc[s->pos++];
+        if (!ordered_accept(s, d.at, d.data, d.n)) return false;
+    }
+    return ordered_accept(s, off, buf, n);
+}
+
+static int ordered_write(void *user, uint64_t off, const void *buf, size_t n) {
+    return ordered_emit(user, off, buf, n) ? 0 : -1;
+}
+
+static bool ordered_flush(OrderedSink *s) {
+    while (!s->failed && s->pos < s->count) {
+        OrderedDesc d = s->desc[s->pos++];
+        if (!ordered_accept(s, d.at, d.data, d.n)) return false;
+    }
+    return !s->failed && ordered_pad_to(s, s->limit);
+}
+
+typedef struct {
+    uint64_t next, limit;
+    int bad;
+    uint64_t bad_off, bad_next;
+} MonoCheck;
+
+static int mono_check_write(void *user, uint64_t off, const void *buf, size_t n) {
+    (void)buf;
+    MonoCheck *m = user;
+    if (off < m->next || off + n > m->limit) {
+        if (!m->bad) { m->bad = 1; m->bad_off = off; m->bad_next = m->next; }
+        return -1;
+    }
+    m->next = off + n;
+    return 0;
+}
+
+static void ordered_sink_free(OrderedSink *os) {
+    free(os);
+}
+
 static bool write_image_multi(Nup *n, MultiOut *outs, Writer *writers, size_t nouts, uint8_t *wbuf, uint8_t *rbuf,
-                              Progress *pr, char *err, size_t errn) {
+                              Progress *pr, bool ordered, bool dry_run, NupWriteFn sink_write, void *sink_user,
+                              const uint8_t *final_header,
+                              const uint8_t *final_tail, uint64_t final_tail_at, size_t final_tail_size,
+                              char *err, size_t errn) {
+    OrderedSink *os = NULL;
+    OrderedDesc *desc = NULL;
+    uint64_t *ends = NULL;
+    if (ordered) {
+        desc = calloc(2 * nouts + 1, sizeof(*desc));
+        os = calloc(1, sizeof(*os));
+        ends = calloc(nouts, sizeof(*ends));
+        if (!desc || !os || !ends) {
+            free(desc); ordered_sink_free(os); free(ends);
+            return fail(err, errn, "Not enough memory for the sequential RomFS plan.");
+        }
+        size_t nd = 0;
+        for (size_t i = 0; i < nouts; i++) {
+            /* The base header carries the final /addon/ table coordinates once add-ons
+             * are merged; emit it lazily at offset 0 instead of the base-only header. */
+            const uint8_t *hdr = (i == 0 && final_header) ? final_header : outs[i].b.header;
+            size_t hdr_n = (i == 0 && final_header) ? 0x50 : DATA_START;
+            desc[nd++] = (OrderedDesc){writers[i].to, hdr, hdr_n};
+            desc[nd++] = (OrderedDesc){writers[i].to + DATA_START + outs[i].b.data_size,
+                                       outs[i].b.tail, outs[i].b.tail_size};
+            /* With a final /addon/ table block, output 0's finished image extends
+             * to the end of that block, not just the base-only total. */
+            ends[i] = (i == 0 && final_tail_size) ? final_tail_at + final_tail_size
+                                                  : writers[i].to + outs[i].b.total;
+            writers[i].next = DATA_START;
+            writers[i].write = ordered_write;
+            writers[i].user = os;
+            writers[i].sha_by_sink = true;
+        }
+        if (final_tail_size)
+            desc[nd++] = (OrderedDesc){final_tail_at, final_tail, final_tail_size};
+        ordered_desc_sort(desc, nd);
+        *os = (OrderedSink){sink_write, sink_user, 0, final_tail_at + final_tail_size,
+                            desc, nd, 0, writers, ends, nouts, dry_run, false};
+    }
     size_t ref_count = 0, ref_cap = 0;
     for (size_t i = 0; i < nouts; i++) ref_cap += outs[i].b.nu;
     SourceRef *refs = malloc(ref_cap * sizeof(*refs));
-    if (!refs) return fail(err, errn, "Not enough memory for the combined RomFS plan.");
+    if (!refs) {
+        free(desc); ordered_sink_free(os); free(ends);
+        return fail(err, errn, "Not enough memory for the combined RomFS plan.");
+    }
     for (size_t i = 0; i < nouts; i++) {
         for (uint32_t k = 0; k < outs[i].b.nu; k++) {
             uint32_t index = outs[i].b.order[k];
             refs[ref_count++] = (SourceRef){&outs[i], index, file_at(n, outs[i].b.file[index])};
         }
     }
+    g_multi_outs = outs;
     qsort(refs, ref_count, sizeof(*refs), cmp_source_ref);
     const uint8_t *bad = NULL;
-    for (size_t i = 0; i < nouts; i++)
-        if (!put(&writers[i], 0, outs[i].b.header, DATA_START)) {
-            free(refs);
-            snprintf(err, errn, "Writing the combined RomFS headers failed (%s).", vfs_last_error());
-            return false;
-        }
+    if (!ordered)
+        for (size_t i = 0; i < nouts; i++)
+            if (!put(&writers[i], 0, outs[i].b.header, DATA_START)) {
+                free(refs); free(desc); ordered_sink_free(os); free(ends);
+                snprintf(err, errn, "Writing the combined RomFS headers failed (%s).", vfs_last_error());
+                return false;
+            }
     uint64_t copied = 0;
     for (size_t first = 0; first < ref_count;) {
         size_t last = first + 1;
@@ -1626,6 +1823,26 @@ static bool write_image_multi(Nup *n, MultiOut *outs, Writer *writers, size_t no
             size_t index = 0;
             for (size_t j = 0; j < nouts; j++) if (&outs[j] == out) { index = j; break; }
             dsts[index] = DATA_START + out->b.file_off[refs[k].index];
+        }
+        if (dry_run) {
+            /* TOC-only monotonicity check: emit the exact write offsets in CHUNK-sized blocks
+             * so the dry-run order matches the real payload emitters. */
+            static const uint8_t zero[CHUNK];
+            WriterGroup group = {writers, nouts};
+            for (uint64_t at = 0; at < size;) {
+                size_t len = size - at < CHUNK ? (size_t)(size - at) : CHUNK;
+                if (!put_group_at(&group, dsts, at, zero, len)) { free(dsts); bad = e; goto write_failed_multi; }
+                at += len;
+            }
+            copied += stored;
+            free(dsts);
+            first = last;
+            continue;
+        }
+        if (!size) { /* zero-length files emit no bytes and must not advance a sequential sink */
+            free(dsts);
+            first = last;
+            continue;
         }
         uint8_t codec = e[0x40];
         bool packed = codec != CODEC_RAW, big = size > CHUNK / 2 || (packed && stored > CHUNK);
@@ -1670,11 +1887,21 @@ static bool write_image_multi(Nup *n, MultiOut *outs, Writer *writers, size_t no
         fsha256_final(&h, digest);
         if (memcmp(digest, e + 0x20, 32)) {
             damaged(n, e, "in the .nup fails its checksum: the dump is damaged. Dump or download it again", err, errn);
-            free(dsts); free(refs); return false;
+            free(dsts); free(refs); free(desc); ordered_sink_free(os); free(ends); return false;
         }
         copied += stored;
         free(dsts);
         first = last;
+    }
+    if (ordered) {
+        if (!ordered_flush(os)) {
+            snprintf(err, errn, "The sequential RomFS output was not monotonic: the NUP's physical order does not "
+                     "match HOME's append-only layout.");
+            free(refs); free(desc); ordered_sink_free(os); free(ends);
+            return false;
+        }
+        free(refs); free(desc); ordered_sink_free(os); free(ends);
+        return true;
     }
     static const uint8_t zero[4096];
     for (size_t i = 0; i < nouts; i++) {
@@ -1705,28 +1932,31 @@ static bool write_image_multi(Nup *n, MultiOut *outs, Writer *writers, size_t no
     return true;
 
 nomem_multi:
-    free(refs);
+    free(refs); free(desc); ordered_sink_free(os); free(ends);
     return fail(err, errn, "Not enough memory.");
 read_failed_multi:
     damaged(n, bad, "could not be read from the .nup", err, errn);
-    free(refs);
+    free(refs); free(desc); ordered_sink_free(os); free(ends);
     return false;
 unpack_failed_multi:
     damaged(n, bad, "could not be decompressed: the dump is damaged. Dump or download it again", err, errn);
-    free(refs);
+    free(refs); free(desc); ordered_sink_free(os); free(ends);
     return false;
 write_failed_multi:
     snprintf(err, errn, "Writing the combined RomFS output failed (%s).", vfs_last_error());
-    free(refs);
+    free(refs); free(desc); ordered_sink_free(os); free(ends);
     return false;
 stopped_multi:
     snprintf(err, errn, "Stopped.");
-    free(refs);
+    free(refs); free(desc); ordered_sink_free(os); free(ends);
     return false;
 }
 
-bool nup_romfs_write_multi(Nup *n, const NupRomfsOutput *outputs, size_t output_count, NupCopyFn copy, void *user,
-                           char *err, size_t errn) {
+static bool nup_romfs_multi_impl(Nup *n, const NupRomfsOutput *outputs, size_t output_count,
+                                 bool ordered, bool dry_run, NupWriteFn sink_write, void *sink_user,
+                                 const uint8_t *final_header,
+                                 const uint8_t *final_tail, uint64_t final_tail_at, size_t final_tail_size,
+                                 NupCopyFn copy, void *user, char *err, size_t errn) {
     if (!n || !outputs || !output_count) return fail(err, errn, "No RomFS outputs were supplied.");
     MultiOut *outs = calloc(output_count, sizeof(*outs));
     Writer *writers = calloc(output_count, sizeof(*writers));
@@ -1743,12 +1973,13 @@ bool nup_romfs_write_multi(Nup *n, const NupRomfsOutput *outputs, size_t output_
     for (size_t i = 0; i < output_count; i++) {
         outs[i].pub = &outputs[i];
         outs[i].w = &writers[i];
-        if (outputs[i].sha256) fsha256_init(&shas[i]);
-        writers[i] = (Writer){outputs[i].write, outputs[i].user, outputs[i].to, 0, outputs[i].sha256 ? &shas[i] : NULL};
+        if (!dry_run && outputs[i].sha256) fsha256_init(&shas[i]);
+        writers[i] = (Writer){outputs[i].write, outputs[i].user, outputs[i].to, ordered ? DATA_START : 0,
+                              !dry_run && outputs[i].sha256 ? &shas[i] : NULL, false};
         if (!build_plan(n, outputs[i].title, &outs[i].b, err, errn)) goto done;
     }
-    uint8_t *wbuf = malloc(CHUNK), *rbuf = malloc(CHUNK);
-    if (!wbuf || !rbuf) {
+    uint8_t *wbuf = dry_run ? NULL : malloc(CHUNK), *rbuf = dry_run ? NULL : malloc(CHUNK);
+    if (!dry_run && (!wbuf || !rbuf)) {
         free(wbuf); free(rbuf);
         snprintf(err, errn, "Not enough memory.");
         goto done;
@@ -1756,10 +1987,12 @@ bool nup_romfs_write_multi(Nup *n, const NupRomfsOutput *outputs, size_t output_
     uint64_t total = 0;
     for (size_t i = 0; i < output_count; i++) total += outs[i].b.data_size;
     Progress pr = {.copy = copy, .puser = user, .total = total};
-    ok = write_image_multi(n, outs, writers, output_count, wbuf, rbuf, &pr, err, errn);
+    ok = write_image_multi(n, outs, writers, output_count, wbuf, rbuf, &pr, ordered, dry_run,
+                           sink_write, sink_user, final_header, final_tail, final_tail_at, final_tail_size,
+                           err, errn);
     if (ok)
         for (size_t i = 0; i < output_count; i++)
-            if (outputs[i].sha256) fsha256_final(&shas[i], outputs[i].sha256);
+            if (!dry_run && outputs[i].sha256) fsha256_final(&shas[i], outputs[i].sha256);
     free(wbuf); free(rbuf);
 done:
     for (size_t i = 0; i < output_count; i++) build_free(&outs[i].b);
@@ -1767,6 +2000,36 @@ done:
     free(outs);
     free(writers);
     return ok;
+}
+
+bool nup_romfs_write_multi(Nup *n, const NupRomfsOutput *outputs, size_t output_count, NupCopyFn copy, void *user,
+                           char *err, size_t errn) {
+    return nup_romfs_multi_impl(n, outputs, output_count, false, false, NULL, NULL, NULL, NULL, 0, 0,
+                                copy, user, err, errn);
+}
+
+bool nup_romfs_write_multi_seq(Nup *n, const NupRomfsOutput *outputs, size_t output_count,
+                               NupWriteFn sink_write, void *sink_user,
+                               const uint8_t *final_header,
+                               const uint8_t *final_tail, uint64_t final_tail_at, size_t final_tail_size,
+                               NupCopyFn copy, void *user, char *err, size_t errn) {
+    return nup_romfs_multi_impl(n, outputs, output_count, true, false, sink_write, sink_user,
+                                final_header, final_tail, final_tail_at, final_tail_size,
+                                copy, user, err, errn);
+}
+
+bool nup_romfs_multi_monotonic(Nup *n, const NupRomfsOutput *outputs, size_t output_count,
+                               const uint8_t *final_header,
+                               const uint8_t *final_tail, uint64_t final_tail_at, size_t final_tail_size,
+                               char *err, size_t errn) {
+    MonoCheck m = {.limit = final_tail_at + final_tail_size};
+    bool ok = nup_romfs_multi_impl(n, outputs, output_count, true, true, mono_check_write, &m,
+                                   final_header, final_tail, final_tail_at, final_tail_size,
+                                   NULL, NULL, err, errn);
+    if (!ok && m.bad)
+        snprintf(err, errn, "HOME needs the RomFS data in physical order, but offset %llu would follow %llu.",
+                 (unsigned long long)m.bad_off, (unsigned long long)m.bad_next);
+    return ok && m.next == m.limit;
 }
 
 typedef struct {
@@ -1823,7 +2086,7 @@ static bool nup_romfs_impl(Nup *n, const NupTitle *t, const char *path, NupWrite
     FastSha256 whole;
     fsha256_init(&whole);
     RomfsFanout fanout = {wb, extra, extra_user, false};
-    Writer w = {extra ? romfs_fanout_sink : wb_sink, extra ? (void *)&fanout : (void *)wb, 0, 0, &whole};
+    Writer w = {extra ? romfs_fanout_sink : wb_sink, extra ? (void *)&fanout : (void *)wb, 0, 0, &whole, false};
     uint64_t t0 = plat_ms();
     if (!write_image(n, &b, wbuf, rbuf, &w, &pr, err, errn)) {
         if (fanout.extra_failed) snprintf(err, errn, "Writing the parallel HOME copy failed.");

@@ -37,7 +37,7 @@ bool dlc_add_many(const char *const *nsp_paths, int npaths, const char *keys_pat
 bool dlc_add_many_stream(const char *const *nsp_paths, int npaths, const char *keys_path, const char *folder,
                          const char *game_dir, uint64_t program_id, int64_t version_code, const char *const *siblings,
                          int nsiblings, ProgressFn cb, Nup *stream_nup, DlcStreamFn stream_fn, void *stream_user,
-                         DlcResult *out, char *err, size_t errn);
+                         bool romfs_done, DlcResult *out, char *err, size_t errn);
 bool dlc_remove(const char *folder, const char *game_dir, char *err, size_t errn);
 bool dlc_none(const char *folder, const char *game_dir, bool *done, char *err, size_t errn);
 

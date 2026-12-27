@@ -17,6 +17,9 @@ int home_prebuild_write(void *user, uint64_t off, const void *buf, size_t n);
 bool home_prebuild_finish_data(HomePrebuild *pb, char *err, size_t errn);
 void home_prebuild_destroy(HomePrebuild *pb, bool delete_placeholder);
 int home_prebuild_cleanup_orphans(void);
+bool home_prebuild_recovery_write(const uint8_t content[16], const uint8_t placeholder[16], HomeWhere where,
+                                  uint64_t program_id, char *err, size_t errn);
+void home_prebuild_recovery_delete(const uint8_t content[16]);
 
 bool home_prebuild_ready(const HomePrebuild *pb);
 const char *home_prebuild_error(const HomePrebuild *pb);

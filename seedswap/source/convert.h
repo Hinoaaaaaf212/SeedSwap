@@ -59,5 +59,10 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
 bool convert_run_direct(Library *L, const ConvertPlan *plan, int program, const char *keys_path, NupWriteFn write,
                         void *user, ProgressFn cb, ConvertResult *res, char *err, size_t errn);
 bool convert_run_stream(Library *L, const ConvertPlan *plan, int program, bool allow_older, const char *keys_path,
-                        NupStream *stream, NupWriteFn tee_write, void *tee_user, bool direct_home, ProgressFn cb,
-                        ConvertResult *res, char *err, size_t errn);
+                        NupStream *stream, NupWriteFn tee_write, void *tee_user, bool direct_home,
+                        ProgressFn cb, ConvertResult *res, char *err, size_t errn);
+/* TOC-only check: can a bundled-DLC NUP be streamed straight into HOME with no romfs.bin.part?
+ * On success *home_romfs_size is the exact final RomFS size including /addon/ tables. */
+bool convert_nup_home_romfs_plan(Nup *n, uint64_t program_id, uint64_t *home_romfs_size, char *err, size_t errn);
+/* Startup recovery: remove GAMES_DIR/<id> folders left behind by an interrupted conversion. */
+void convert_cleanup_temp_dirs(void);

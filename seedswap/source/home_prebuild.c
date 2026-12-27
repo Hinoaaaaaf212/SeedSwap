@@ -74,19 +74,26 @@ static void recovery_path(const uint8_t content[16], char *out, size_t outn) {
     snprintf(out, outn, "%s/%s.ini", dir, h);
 }
 
-static bool recovery_write(const HomePrebuild *pb, char *err, size_t errn) {
-    char content[33], placeholder[33], path[SS_PATH_MAX + 80], dir[SS_PATH_MAX + 32], text[256];
-    hex16(pb->content_id, content);
-    hex16(pb->placeholder, placeholder);
+bool home_prebuild_recovery_write(const uint8_t content[16], const uint8_t placeholder[16], HomeWhere where,
+                                  uint64_t program_id, char *err, size_t errn) {
+    char ch[33], ph[33], path[SS_PATH_MAX + 80], dir[SS_PATH_MAX + 32], text[256];
+    hex16(content, ch);
+    hex16(placeholder, ph);
     recovery_dir(dir);
-    recovery_path(pb->content_id, path, sizeof(path));
+    recovery_path(content, path, sizeof(path));
     snprintf(text, sizeof(text), "content=%s\nplaceholder=%s\nwhere=%s\nprogram=%016llx\n",
-             content, placeholder, pb->where == HOME_NAND ? "nand" : "sd", (unsigned long long)pb->program_id);
+             ch, ph, where == HOME_NAND ? "nand" : "sd", (unsigned long long)program_id);
     if (!mkdirs(VFS_SD, dir) || !write_text(VFS_SD, path, text)) {
-        snprintf(err, errn, "The HOME prebuild recovery note could not be written (%s).", vfs_last_error());
+        snprintf(err, errn, "The HOME recovery note could not be written (%s).", vfs_last_error());
         return false;
     }
     return true;
+}
+
+void home_prebuild_recovery_delete(const uint8_t content[16]) {
+    char path[SS_PATH_MAX + 80];
+    recovery_path(content, path, sizeof(path));
+    vfs_delete(VFS_SD, path);
 }
 
 static void set_error(HomePrebuild *pb, const char *text) {
@@ -230,7 +237,7 @@ HomePrebuild *home_prebuild_start(HomeWhere where, uint64_t program_id, uint64_t
         return NULL;
     }
     pb->created = true;
-    if (!recovery_write(pb, err, errn)) {
+    if (!home_prebuild_recovery_write(pb->content_id, pb->placeholder, pb->where, pb->program_id, err, errn)) {
         home_prebuild_destroy(pb, true);
         return NULL;
     }
@@ -315,11 +322,7 @@ void home_prebuild_destroy(HomePrebuild *pb, bool delete_placeholder) {
         home_placeholder_delete(pb->placeholder);
         home_close();
     }
-    if (delete_placeholder) {
-        char path[SS_PATH_MAX + 80];
-        recovery_path(pb->content_id, path, sizeof(path));
-        vfs_delete(VFS_SD, path);
-    }
+    if (delete_placeholder) home_prebuild_recovery_delete(pb->content_id);
     free(pb);
 }
 
@@ -328,6 +331,8 @@ int home_prebuild_cleanup_orphans(void) {
     recovery_dir(dir);
     VfsEntry *ents = NULL;
     int count = 0, cleaned = 0, resolved = 0, failed = 0;
+    bool is_dir = false;
+    if (vfs_stat(VFS_SD, dir, &is_dir, NULL) || !is_dir) return 0;
     if (vfs_list(VFS_SD, dir, &ents, &count)) return 0;
     for (int i = 0; i < count; i++) {
         if (ents[i].is_dir || strlen(ents[i].name) != 36 || strcmp(ents[i].name + 32, ".ini")) continue;
@@ -349,8 +354,7 @@ int home_prebuild_cleanup_orphans(void) {
             app_log("HOME: prebuild recovery %s could not open content storage (%s)", hc, home_last_error());
         } else {
             int has = home_placeholder_has(placeholder);
-            bool registered = home_content_has(content);
-            if (registered || has == 0) {
+            if (home_content_has(content) == 1 || has == 0) {
                 vfs_delete(VFS_SD, path);
                 resolved++;
             } else if (has == 1 && !home_placeholder_delete(placeholder)) {
