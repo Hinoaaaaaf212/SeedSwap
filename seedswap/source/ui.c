@@ -128,7 +128,8 @@ static struct {
     Image hs_dump_preview;
     char hs_status[300];
     HomeInstall *home_installs;
-    int home_count, home_cap;
+    Image *home_icons;
+    int home_count, home_cap, home_icons_cap;
     int *home_pick, home_pick_count, home_pick_sel, home_pick_top;
     int *link, link_cap, link_rows, link_sel, link_top, link_unknown, link_game;
     uint64_t link_program;
@@ -412,6 +413,8 @@ static bool del_add(const char *path) {
     return true;
 }
 
+static void home_icons_load(void);
+
 static void reload(void) {
     char keep[24] = {0};
     if (U.lib.count) snprintf(keep, sizeof(keep), "%s", U.lib.games[U.sel[TAB_LIBRARY]].id);
@@ -422,6 +425,7 @@ static void reload(void) {
     U.nsp_count = nsp_scan(&U.nsps, &U.nsp_cap);
     if (!nsp_room(U.nsp_count + 1)) U.nsp_count = U.nsp_room ? U.nsp_room - 1 : 0;
     U.home_count = home_list(&U.home_installs, &U.home_cap);
+    home_icons_load();
     U.vl_hidden = home_updates_hidden();
     if (U.sel[TAB_HOME] >= U.home_count + 1) U.sel[TAB_HOME] = U.home_count ? U.home_count - 1 : 0;
     bool named = false;
@@ -505,8 +509,18 @@ void ui_init(void) {
                 signature ? "\n\nAdd to HOME can still use their signatures." : "");
 }
 
+static void home_icons_free(void) {
+    if (U.home_icons) {
+        for (int i = 0; i < U.home_icons_cap; i++) img_free(&U.home_icons[i]);
+        free(U.home_icons);
+    }
+    U.home_icons = NULL;
+    U.home_icons_cap = 0;
+}
+
 void ui_exit(void) {
     mtp_install_stop();
+    home_icons_free();
     lib_free(&U.lib);
     free(U.hs_icon);
     img_free(&U.hs_preview);
@@ -1030,6 +1044,28 @@ static int game_by_title(uint64_t id) {
                 return i;
     }
     return -1;
+}
+
+static void home_icons_load(void) {
+    home_icons_free();
+    if (!U.home_count) return;
+    U.home_icons = calloc((size_t)U.home_count, sizeof(Image));
+    if (!U.home_icons) return;
+    U.home_icons_cap = U.home_count;
+    for (int i = 0; i < U.home_count; i++) {
+        if (game_by_title(U.home_installs[i].app_id) >= 0) continue;
+        char path[SS_PATH_MAX + 80];
+        home_icon_cache_path(U.home_installs[i].app_id, path, sizeof(path));
+        void *blob = NULL;
+        size_t len = 0;
+        if (!read_blob(VFS_SD, path, 512 * 1024, &blob, &len)) continue;
+        Image full;
+        if (img_decode_jpeg(blob, (int)len, &full)) {
+            img_scale(&full, 72, 72, &U.home_icons[i]);
+            img_free(&full);
+        }
+        free(blob);
+    }
 }
 
 static bool game_has_files(const Game *g) { return g->parked || g->active || g->host >= 0; }
@@ -3450,6 +3486,8 @@ static void draw_home(void) {
         const HomeInstall *h = &U.home_installs[i];
         int gi = game_by_title(h->app_id);
         if (gi >= 0) game_icon(&U.lib.games[gi], (Rect){r.x + 14, r.y + 12, 64, 64}, false);
+        else if (U.home_icons && i < U.home_icons_cap && U.home_icons[i].px)
+            gfx_image(&U.home_icons[i], (Rect){r.x + 14, r.y + 12, 64, 64}, 10, 255);
         else {
             gfx_round((Rect){r.x + 14, r.y + 12, 64, 64}, 12, tint(C_ACCENT, 28));
             char ini[4];

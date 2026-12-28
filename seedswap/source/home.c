@@ -463,6 +463,29 @@ static bool write_whole(const char *path, const void *data, size_t n) {
     return ok;
 }
 
+/* SeedSwap's HOME list shows a game's Library icon when one exists. Games
+   installed straight to HOME keep no Library copy, so cache a small JPEG in
+   the same per-app directory as the kept control NCA; undo() removes it. */
+void home_icon_cache_path(uint64_t app, char *out, size_t n) {
+    char dir[SS_PATH_MAX + 32];
+    kept_dir(app & ~0xfffull, dir, sizeof(dir));
+    snprintf(out, n, "%s/icon.jpg", dir);
+}
+
+bool home_icon_cache_set(uint64_t app, const uint8_t *icon, size_t icon_n) {
+    char path[SS_PATH_MAX + 80], dir[SS_PATH_MAX + 32];
+    kept_dir(app & ~0xfffull, dir, sizeof(dir));
+    snprintf(path, sizeof(path), "%s/icon.jpg", dir);
+    if (!icon || !icon_n || icon_n > HOME_ICON_MAX) return false;
+    return mkdirs(VFS_SD, dir) && write_whole(path, icon, icon_n);
+}
+
+void home_icon_cache_clear(uint64_t app) {
+    char path[SS_PATH_MAX + 80];
+    home_icon_cache_path(app, path, sizeof(path));
+    vfs_delete(VFS_SD, path);
+}
+
 static bool write_ini(const Job *j, bool complete) {
     size_t cap = 1024 + (size_t)(j->item_count + j->meta_count + j->program_count) * 48 + (size_t)j->console_n * 128;
     char *t = malloc(cap), line[64];
@@ -3315,6 +3338,10 @@ int home_set_icon(uint64_t app, const char *keys_path, const uint8_t *icon, size
     }
     if (changed && home_control_invalidate(app)) app_log("HOME: name cache not cleared (%s)", home_last_error());
     if (!ic && !failed) snprintf(err, errn, "The game has no control data on HOME.");
+    if (changed && !failed) {
+        if (icon) home_icon_cache_set(app, icon, icon_n);
+        else home_icon_cache_clear(app);
+    }
     r = failed || !ic ? -1 : changed > 0;
 close:
     home_close();

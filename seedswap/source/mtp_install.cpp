@@ -398,8 +398,8 @@ struct MtpJob {
         char stub[96];
         bool stub_ok = nupkg_build_reader(nup_stream_read, &stream, stream.size, stream.name, &style, stub, sizeof(stub),
                                          progress_fn, why, sizeof(why));
-        free(icon);
         if (!stub_ok) {
+            free(icon);
             drop_prebuild(true);
             cleanup_direct_temp();
             fail(why);
@@ -428,9 +428,13 @@ struct MtpJob {
         drop_prebuild(true);
         cleanup_direct_temp();
         if (!installed_ok) {
+            free(icon);
             fail(why);
             return;
         }
+        if (!home_icon_cache_set(app, icon, icon_n))
+            app_log("MTP: HOME icon cache not written for %016llx", (unsigned long long)app);
+        free(icon);
         mutexLock(&mutex);
         set_locked(JobState::Done, "Installed");
         thread_done = true;
