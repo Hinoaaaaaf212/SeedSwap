@@ -441,6 +441,19 @@ static void ini_path(uint64_t app, char *out, size_t n) {
     snprintf(out, n, "%s/%016llx.ini", HOME_DIR, (unsigned long long)app);
 }
 
+/* Switch 2 Editions carry a non-zero program index (e.g. ...001); older
+ * SeedSwap builds named their .ini with the masked base ID (...000). */
+static bool find_ini(uint64_t app, char *out, size_t n) {
+    ini_path(app, out, n);
+    if (vfs_stat(VFS_SD, out, NULL, NULL) == 0) return true;
+    if (app & 0xfffull) {
+        ini_path(app & ~0xfffull, out, n);
+        if (vfs_stat(VFS_SD, out, NULL, NULL) == 0) return true;
+    }
+    ini_path(app, out, n);
+    return false;
+}
+
 static void old_codeinfo_path(uint64_t program, char *out, size_t n) {
     snprintf(out, n, HOME_OLD_CODEINFO_DIR "/%016llx.bin", (unsigned long long)program);
 }
@@ -554,8 +567,7 @@ static bool parse_install(const char *text, HomeInstall *out) {
 
 bool home_is_ours(uint64_t app) {
     char path[96];
-    ini_path(app & ~0xFFFull, path, sizeof(path));
-    return vfs_stat(VFS_SD, path, NULL, NULL) == 0;
+    return find_ini(app, path, sizeof(path));
 }
 
 int home_list(HomeInstall **out, int *cap) {
@@ -576,9 +588,8 @@ int home_list(HomeInstall **out, int *cap) {
 }
 
 bool home_move(uint64_t app, HomeWhere to, ProgressFn cb, HomeInstall *out, char *err, size_t errn) {
-    app &= ~0xfffull;
     char path[96];
-    ini_path(app, path, sizeof(path));
+    find_ini(app, path, sizeof(path));
     char *t = read_text(VFS_SD, path, 64 * 1024);
     HomeInstall in;
     if (!t || !parse_install(t, &in)) {
@@ -586,6 +597,7 @@ bool home_move(uint64_t app, HomeWhere to, ProgressFn cb, HomeInstall *out, char
         free(t);
         return false;
     }
+    app = in.app_id;
     if (!in.complete) {
         snprintf(err, errn, "Its install didn't finish. Remove it from HOME first.");
         free(t);
@@ -878,9 +890,8 @@ static bool move_progress_rest(float f, const char *text) {
 
 bool home_move_full(uint64_t app, HomeWhere to, const char *exefs, const char *romfs, const char *keys_path,
                     bool force, ProgressFn cb, HomeInstall *out, char *err, size_t errn) {
-    app &= ~0xfffull;
     char path[96];
-    ini_path(app, path, sizeof(path));
+    find_ini(app, path, sizeof(path));
     char *t = read_text(VFS_SD, path, 64 * 1024);
     HomeInstall in;
     if (!t || !parse_install(t, &in)) {
@@ -888,6 +899,7 @@ bool home_move_full(uint64_t app, HomeWhere to, const char *exefs, const char *r
         free(t);
         return false;
     }
+    app = in.app_id;
     if (!in.complete) {
         snprintf(err, errn, "Its install didn't finish. Remove it from HOME first.");
         free(t);
@@ -1056,14 +1068,15 @@ bool home_where_ready(HomeWhere where, int64_t *free_bytes, char *err, size_t er
 }
 
 bool home_remove(uint64_t app, char *err, size_t errn) {
-    app &= ~0xfffull;
     char path[96];
-    ini_path(app, path, sizeof(path));
+    find_ini(app, path, sizeof(path));
     char *t = read_text(VFS_SD, path, 64 * 1024);
     if (!t) {
         snprintf(err, errn, "SeedSwap did not install %016llx, so it does not remove it.", (unsigned long long)app);
         return false;
     }
+    HomeInstall in;
+    if (parse_install(t, &in)) app = in.app_id;
     if (!open_where(where_of(t), err, errn)) {
         free(t);
         return false;
@@ -3233,15 +3246,16 @@ done:
 }
 
 int home_set_icon(uint64_t app, const char *keys_path, const uint8_t *icon, size_t icon_n, char *err, size_t errn) {
-    app &= ~0xfffull;
     g_store_languages = 0;
     char path[96];
-    ini_path(app, path, sizeof(path));
+    find_ini(app, path, sizeof(path));
     char *t = read_text(VFS_SD, path, 64 * 1024);
     if (!t) {
         snprintf(err, errn, "SeedSwap didn't put %016llx on HOME.", (unsigned long long)app);
         return -1;
     }
+    HomeInstall in;
+    if (parse_install(t, &in)) app = in.app_id;
     if (icon && icon_n > HOME_ICON_MAX) {
         free(t);
         snprintf(err, errn, "The icon is over %u KB.", HOME_ICON_MAX / 1024);
@@ -3344,9 +3358,8 @@ static bool key_listed(const uint8_t *keys, int n, uint64_t id, uint8_t type) {
 }
 
 bool home_dlc_has(uint64_t app, uint64_t dlc) {
-    app &= ~0xfffull;
     char path[96];
-    ini_path(app, path, sizeof(path));
+    find_ini(app, path, sizeof(path));
     char *t = read_text(VFS_SD, path, 64 * 1024);
     int n = 0;
     uint8_t *k = t ? ini_keys(t, &n) : NULL;
@@ -3700,9 +3713,8 @@ static int dlc_add_beside(uint64_t app, const HomeInstall *in, const char *ini, 
 
 int home_dlc_add(uint64_t app, const char *const *paths, int npaths, const char *keys_path, bool check_only,
                  ProgressFn cb, HomeDlcInfo *info, char *err, size_t errn) {
-    app &= ~0xfffull;
     char path[96];
-    ini_path(app, path, sizeof(path));
+    find_ini(app, path, sizeof(path));
     err[0] = 0;
     memset(info, 0, sizeof(*info));
     char *t = read_text(VFS_SD, path, 64 * 1024), *nt = NULL, *keys = NULL;
@@ -3712,6 +3724,8 @@ int home_dlc_add(uint64_t app, const char *const *paths, int npaths, const char 
         free(t);
         return -1;
     }
+    app = in.app_id;
+    uint64_t base = app & ~0xfffull;
     if (!in.complete) snprintf(err, errn, "Its install didn't finish. Add it to HOME again first.");
     else if (in.files_sd) snprintf(err, errn, "It runs from its library copy, so its DLC goes in there.");
     if (err[0] || !patches_ready(err, errn)) {
@@ -3735,13 +3749,13 @@ int home_dlc_add(uint64_t app, const char *const *paths, int npaths, const char 
     if (!keys) snprintf(err, errn, "prod.keys is needed for DLC (SD:/switch/prod.keys).");
     else if (!listed || !skip) snprintf(err, errn, "Not enough memory.");
     if (err[0] || !open_where(in.where, err, errn)) goto out;
-    int beside = dlc_beside_wanted(app, t, paths, npaths, keys, err, errn);
+    int beside = dlc_beside_wanted(base, t, paths, npaths, keys, err, errn);
     if (beside) {
         if (beside > 0)
-            r = dlc_add_beside(app, &in, t, paths, npaths, keys_path, keys, check_only, cb, info, err, errn);
+            r = dlc_add_beside(base, &in, t, paths, npaths, keys_path, keys, check_only, cb, info, err, errn);
         goto close;
     }
-    if (!dlc_pass(app, in.version, paths, npaths, keys, skip, ns, false, &p, info, NULL, NULL, NULL, err, errn))
+    if (!dlc_pass(base, in.version, paths, npaths, keys, skip, ns, false, &p, info, NULL, NULL, NULL, err, errn))
         goto close;
     info->bytes = p.bytes;
     int64_t room = home_free_space();
@@ -3792,7 +3806,7 @@ int home_dlc_add(uint64_t app, const char *const *paths, int npaths, const char 
     wrote = true;
     app_log("HOME: %016llx: adding %d DLC %s, %d files, %lld bytes", (unsigned long long)app, p.nkeys,
             home_where_name(in.where), p.nids, (long long)p.bytes);
-    if (!dlc_pass(app, in.version, paths, npaths, keys, skip, ns, true, &p, info, cb, &done, &stopped, err, errn))
+    if (!dlc_pass(base, in.version, paths, npaths, keys, skip, ns, true, &p, info, cb, &done, &stopped, err, errn))
         goto close;
     if (cb && !cb(1.0f, "Adding the DLC to HOME")) {
         stopped = true;
@@ -3975,9 +3989,8 @@ bool home_updates_hidden(void) {
 }
 
 bool home_repair_record(uint64_t app, char *err, size_t errn) {
-    app &= ~0xfffull;
     char path[200];
-    snprintf(path, sizeof(path), "%s/%016llx.ini", HOME_DIR, (unsigned long long)app);
+    find_ini(app, path, sizeof(path));
     char *t = read_text(VFS_SD, path, 64 * 1024);
     HomeInstall in;
     if (!t || !parse_install(t, &in) || !in.complete) {
@@ -3985,26 +3998,46 @@ bool home_repair_record(uint64_t app, char *err, size_t errn) {
         snprintf(err, errn, "No completed SeedSwap HOME install for %016llx.", (unsigned long long)app);
         return false;
     }
+    uint64_t id = in.app_id;
     int nl = 0;
     uint8_t *listed = ini_keys(t, &nl);
     if (!listed || !nl) {
         free(listed);
         free(t);
-        snprintf(err, errn, "No content list keys recorded for %016llx.", (unsigned long long)app);
+        snprintf(err, errn, "No content list keys recorded for %016llx.", (unsigned long long)id);
         return false;
     }
     bool ok = open_where(in.where, err, errn);
     if (ok) {
-        if (home_record_exists(app) == 1 && home_record_delete(app)) {
+        if (home_record_exists(id) == 1 && home_record_delete(id)) {
             snprintf(err, errn, "The old HOME entry could not be removed (%s).", home_last_error());
             ok = false;
-        } else if (push_entry(app, listed, nl, t)) {
+        } else if (push_entry(id, listed, nl, t)) {
             snprintf(err, errn, "The HOME entry could not be added again (%s).", home_last_error());
             ok = false;
         } else {
-            home_launch_version(app, in.version);
-            home_control_invalidate(app);
-            app_log("HOME: repaired record for %016llx (%d meta key(s))", (unsigned long long)app, nl);
+            /* Clean up a duplicate masked record created by older builds. */
+            if (app != id && (app & ~0xfffull) == (id & ~0xfffull) && home_record_exists(app) == 1) {
+                uint8_t got[64][24];
+                int ng = 0;
+                if (home_record_list(app, got, 64, &ng) == 0 && ng > 0) {
+                    bool all_ours = true;
+                    for (int i = 0; i < ng && all_ours; i++) {
+                        bool match = false;
+                        for (int k = 0; k < nl && !match; k++)
+                            match = !memcmp(got[i], listed + 16 * k, 16);
+                        if (!match) all_ours = false;
+                    }
+                    if (all_ours && home_record_delete(app) == 0) {
+                        home_control_invalidate(app);
+                        app_log("HOME: removed duplicate masked record %016llx for %016llx",
+                                (unsigned long long)app, (unsigned long long)id);
+                    }
+                }
+            }
+            home_launch_version(id, in.version);
+            home_control_invalidate(id);
+            app_log("HOME: repaired record for %016llx (%d meta key(s))", (unsigned long long)id, nl);
         }
         home_close();
     }
