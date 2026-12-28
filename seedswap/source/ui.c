@@ -816,7 +816,7 @@ static void draw_dialog(void) {
         const char *labels[7] = {"Repair the HOME entry", "Hide the update notice", "Change the icon", "Add DLC",
                                  broken ? "Repair the install" : to_nand ? "Move to system memory" : "Move to the SD card",
                                  "Delete the leftover files", "Remove from HOME"};
-        const char *subs[7] = {"For when HOME says its data is corrupted.", "HOME stops asking to update it.",
+        const char *subs[7] = {"For when HOME says its data is corrupted or needs an update.", "HOME stops asking to update it.",
                                "Download one or pick a picture.", dlc, move_sub,
                                "The dump files and library copy this install doesn't need.",
                                "Its save there is kept."};
@@ -1066,10 +1066,18 @@ static const char *home_start_note(void) {
 
 static void hide_notice(const HomeInstall *res, char *out, size_t n) {
     char e2[300];
+    bool changed = false;
     out[0] = 0;
+    if (res->entry_version != res->version) {
+        snprintf(out, n, "\n\nThe firmware blocks version %u of it. Its files are newer (%s), so its HOME entry says "
+                 "version %u.", res->version, res->display_version, res->entry_version);
+        size_t used = strlen(out);
+        out += used;
+        n -= used;
+    }
     if (!U.home_remove_prompt) return;
-    if (home_hide_update(res->app_id, res->version, e2, sizeof(e2))) {
-        snprintf(out, n, " Its update notice is hidden.");
+    if (home_hide_update(res->app_id, res->entry_version, &changed, e2, sizeof(e2))) {
+        if (changed) snprintf(out, n, " Its update notice is hidden.");
     } else {
         app_log("ERROR HOME: the update notice of %016llx is not hidden: %s", (unsigned long long)res->app_id, e2);
         snprintf(out, n, "\n\nIts update notice is not hidden: %s", e2);
@@ -1733,9 +1741,20 @@ static void run_action(void) {
     }
     case ACT_HOME_UPDATE_PROMPT: {
         begin_progress("Hiding the update notice");
-        bool ok = home_hide_update(U.home.app_id, U.home.version, err, sizeof(err));
+        bool changed = false;
+        bool blocked = false;
+        bool ok = home_hide_update(U.home.app_id, U.home.entry_version, &changed, err, sizeof(err));
+        uint32_t needs = ok ? home_launch_needs(&U.home, &blocked) : 0;
         reload();
-        if (ok) message(C_ACCENT, "Update notice hidden", "No update notice for %s now.", U.home.name);
+        if (blocked)
+            message(C_WARN, needs ? "Repair it instead" : "It needs a real update", "The console's firmware won't start "
+                    "version %u of %s. Hiding the notice doesn't change that.\n\n%s", U.home.entry_version, U.home.name,
+                    needs ? "Its files are newer than that number. Choose Repair the HOME entry."
+                          : "Add it again together with a newer update.");
+        else if (ok && !changed)
+            message(C_WARN, "Nothing to hide", "The console's version list asks for no newer version of %s. If HOME still "
+                    "wants an update, that comes from somewhere else.", U.home.name);
+        else if (ok) message(C_ACCENT, "Update notice hidden", "No update notice for %s now.", U.home.name);
         else message(C_BAD, "Not hidden", "%s", err);
         break;
     }
@@ -1755,9 +1774,13 @@ static void run_action(void) {
         break;
     case ACT_HOME_REPAIR: {
         begin_progress("Repairing the HOME entry");
-        bool ok = home_repair_record(U.home.app_id, err, sizeof(err));
+        uint32_t raised = 0;
+        bool ok = home_repair_record(U.home.app_id, &raised, err, sizeof(err));
         reload();
-        if (ok) message(C_GOOD, "HOME entry repaired", "%s's HOME record was refreshed without touching its files.",
+        if (ok && raised)
+            message(C_GOOD, "HOME entry repaired", "The firmware blocks version %u of %s. Its files are newer, so its HOME "
+                    "entry says version %u now. Its files weren't touched.", U.home.version, U.home.name, raised);
+        else if (ok) message(C_GOOD, "HOME entry repaired", "%s's HOME record was refreshed without touching its files.",
                         U.home.name);
         else message(C_BAD, "Not repaired", "%s", err);
         break;
@@ -4431,7 +4454,7 @@ bool ui_input(uint64_t b) {
             } else {
                 snprintf(U.dlg_title, sizeof(U.dlg_title), "Hide the update notice of %s?", U.home.name);
                 snprintf(U.dlg_body, sizeof(U.dlg_body), "The console then takes version %u as the newest, so HOME "
-                         "stops asking to update it. Y on the HOME page undoes it.", U.home.version);
+                         "stops asking to update it. Y on the HOME page undoes it.", U.home.entry_version);
             }
         } else if (b & BTN_B) U.dlg = DLG_NONE;
         return true;
