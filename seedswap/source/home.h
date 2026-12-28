@@ -11,6 +11,7 @@
 typedef struct {
     uint64_t app_id;
     uint32_t version;
+    uint32_t entry_version;
     char name[128];
     char display_version[32];
     int contents;
@@ -68,7 +69,8 @@ bool home_remove(uint64_t app, char *err, size_t errn);
 bool home_move(uint64_t app, HomeWhere to, ProgressFn cb, HomeInstall *out, char *err, size_t errn);
 bool home_move_full(uint64_t app, HomeWhere to, const char *exefs, const char *romfs, const char *keys_path,
                     bool force, ProgressFn cb, HomeInstall *out, char *err, size_t errn);
-bool home_repair_record(uint64_t app, char *err, size_t errn);
-bool home_hide_update(uint64_t app, uint32_t version, char *err, size_t errn);
+uint32_t home_launch_needs(const HomeInstall *in, bool *blocked);
+bool home_repair_record(uint64_t app, uint32_t *raised, char *err, size_t errn);
+bool home_hide_update(uint64_t app, uint32_t version, bool *changed, char *err, size_t errn);
 int home_show_updates(char *err, size_t errn);
 bool home_updates_hidden(void);

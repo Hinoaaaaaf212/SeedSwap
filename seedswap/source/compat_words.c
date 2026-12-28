@@ -10,6 +10,7 @@
 #endif
 
 #define NAME "ApplicationCompatibilityInfo.json"
+#define BLOCK_NAME "blacklist.json"
 #define ANY_VERSION 0xFFFFFFFFull
 #define PAGE_LIMIT (0x1000u - 0xD8u)
 #define MAX_DATA (16u << 20)
@@ -401,13 +402,14 @@ bool cw_lookup(const CwInfo *info, uint64_t program_id, uint64_t app_id, uint64_
     return false;
 }
 
-static uint8_t *read_source(size_t *n, int *state, char *why, size_t whyn) {
+static uint8_t *read_source(uint64_t id, const char *env, size_t *n, int *state, char *why, size_t whyn) {
     uint8_t *buf = NULL;
 #if defined(__SWITCH__)
+    (void)env;
     FsStorage st;
-    Result rc = fsOpenDataStorageByDataId(&st, CW_DATA_ID, NcmStorageId_BuiltInSystem);
+    Result rc = fsOpenDataStorageByDataId(&st, id, NcmStorageId_BuiltInSystem);
     if (R_FAILED(rc)) {
-        snprintf(why, whyn, "system data 0400000000000848 could not be opened (%08x)", (unsigned)rc);
+        snprintf(why, whyn, "system data %016llx could not be opened (%08x)", (unsigned long long)id, (unsigned)rc);
         *state = CW_UNREADABLE;
         return NULL;
     }
@@ -419,13 +421,14 @@ static uint8_t *read_source(size_t *n, int *state, char *why, size_t whyn) {
     fsStorageClose(&st);
     if (R_FAILED(rc)) {
         free(buf);
-        snprintf(why, whyn, "system data 0400000000000848 could not be read (%08x)", (unsigned)rc);
+        snprintf(why, whyn, "system data %016llx could not be read (%08x)", (unsigned long long)id, (unsigned)rc);
         *state = CW_UNREADABLE;
         return NULL;
     }
     *n = (size_t)size;
 #else
-    const char *path = getenv("SEEDSWAP_COMPAT_INFO");
+    (void)id;
+    const char *path = getenv(env);
     if (!path || !path[0]) {
         *state = CW_UNAVAILABLE;
         return NULL;
@@ -456,7 +459,7 @@ int cw_for_game(uint64_t program_id, uint64_t app_id, uint64_t version, CompatWo
     memset(out, 0, sizeof(*out));
     if (state == -2) {
         size_t n = 0;
-        uint8_t *data = read_source(&n, &state, reason, sizeof(reason));
+        uint8_t *data = read_source(CW_DATA_ID, "SEEDSWAP_COMPAT_INFO", &n, &state, reason, sizeof(reason));
         if (data) {
             state = cw_parse(data, n, &info, reason, sizeof(reason)) ? CW_FOUND : CW_UNREADABLE;
             free(data);
@@ -469,6 +472,104 @@ int cw_for_game(uint64_t program_id, uint64_t app_id, uint64_t version, CompatWo
     if (cw_lookup(&info, program_id, app_id, version, out)) return CW_FOUND;
     snprintf(why, whyn, out->record_id ? "the record has no application-layer settings" : "no record for this game");
     return CW_NONE;
+}
+
+typedef struct {
+    uint64_t app, id, version;
+    bool id_ok, version_ok, launch, update;
+    bool seen, found;
+    uint32_t newest;
+} Block;
+
+static bool block_version_key(Js *j, const char *key, void *user) {
+    Block *b = user;
+    Num n;
+    if (!js_value(j, &n)) return false;
+    if (!strcmp(key, "version")) {
+        b->version = n.value;
+        b->version_ok = n.ok && !n.negative && !n.overflow && n.value <= UINT32_MAX;
+    }
+    return true;
+}
+
+static bool block_record_key(Js *j, const char *key, void *user) {
+    Block *b = user;
+    char text[40];
+    js_ws(j);
+    bool string = j->p < j->end && *j->p == '"';
+    if (string && !strcmp(key, "function_id")) {
+        if (!js_string(j, text, sizeof(text), NULL)) return false;
+        b->launch = !strcmp(text, "Launch");
+        return true;
+    }
+    if (string && !strcmp(key, "type")) {
+        if (!js_string(j, text, sizeof(text), NULL)) return false;
+        b->update = !strcmp(text, "ApplicationUpdateRequired");
+        return true;
+    }
+    if (!strcmp(key, "application") && j->p < j->end && *j->p == '{') return js_object(j, block_version_key, b);
+    if (!strcmp(key, "application_id")) {
+        Num n;
+        if (!js_value(j, &n)) return false;
+        b->id = n.value;
+        b->id_ok = n.ok && !n.negative && !n.overflow;
+        return true;
+    }
+    return js_skip(j);
+}
+
+static bool block_top_key(Js *j, const char *key, void *user) {
+    Block *b = user;
+    js_ws(j);
+    if (strcmp(key, "records") || j->p >= j->end || *j->p != '[') return js_skip(j);
+    b->seen = true;
+    j->p++;
+    js_ws(j);
+    if (j->p < j->end && *j->p == ']') {
+        j->p++;
+        return true;
+    }
+    for (;;) {
+        b->id_ok = b->version_ok = b->launch = b->update = false;
+        if (!js_object(j, block_record_key, b)) return false;
+        if (b->id_ok && b->id == b->app && b->launch && b->update && b->version_ok) {
+            if (!b->found || b->version > b->newest) b->newest = (uint32_t)b->version;
+            b->found = true;
+        }
+        js_ws(j);
+        if (j->p >= j->end) return false;
+        char c = *j->p++;
+        if (c == ']') return true;
+        if (c != ',') return false;
+    }
+}
+
+// The firmware's list of games it won't start before an update: 1 with the newest version it stops, 0 if the game
+// isn't on it, -1 if the list can't be read.
+int cw_launch_block(uint64_t app_id, uint32_t *version, char *why, size_t whyn) {
+    *version = 0;
+    if (whyn) why[0] = 0;
+    size_t n = 0, size = 0;
+    int state = CW_NONE;
+    uint8_t *data = read_source(CW_BLOCK_DATA_ID, "SEEDSWAP_BLACKLIST", &n, &state, why, whyn);
+    if (!data) return state == CW_UNAVAILABLE ? 0 : -1;
+    const uint8_t *json = data;
+    size = n;
+    if (n >= 8 && rd64(data) == 0x50 && !romfs_find(data, n, BLOCK_NAME, &json, &size)) {
+        snprintf(why, whyn, "the system data holds no " BLOCK_NAME);
+        free(data);
+        return -1;
+    }
+    Js j = {(const char *)json, (const char *)json + size, 0};
+    Block b = {.app = app_id};
+    bool ok = js_object(&j, block_top_key, &b) && b.seen;
+    free(data);
+    if (!ok) {
+        snprintf(why, whyn, BLOCK_NAME " is not in the form SeedSwap knows");
+        return -1;
+    }
+    *version = b.newest;
+    return b.found;
 }
 
 enum { X1 = 1, X9 = 9, X10 = 10, X11 = 11, HEAD_WORDS = 10 };
