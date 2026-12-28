@@ -338,7 +338,11 @@ static Result openRo(Service* ro) {
     if (R_FAILED(rc)) return rc;
     static const char Name[] = "ldr:ro";
     Handle session = INVALID_HANDLE;
-    rc = nnSmGetServiceHandle(&session, Name, sizeof(Name) - 1);
+    for (u32 attempt = 0; attempt < 20; attempt++) {
+        rc = nnSmGetServiceHandle(&session, Name, sizeof(Name) - 1);
+        if (R_SUCCEEDED(rc)) break;
+        svcSleepThread(10000000LL);
+    }
     nnSmFinalize();
     if (R_SUCCEEDED(rc)) serviceCreate(ro, session);
     return rc;

@@ -133,12 +133,42 @@ static void owner_drop(char *owners, const char *owner) {
     strcpy(owners, kept);
 }
 
+static bool is_standin_file(const char *path) {
+    bool is_dir = false;
+    int64_t sz = 0;
+    if (pvfs_stat(VFS_SD, path, &is_dir, &sz) != 0 || is_dir || sz < 0x100 || sz > 65536) return false;
+    PVfsFile *f = pvfs_open(VFS_SD, path, false);
+    if (!f) return false;
+    uint8_t *buf = malloc((size_t)sz);
+    size_t got = 0;
+    bool ok = buf && pvfs_read(f, 0, buf, (size_t)sz, &got) == 0 && got == (size_t)sz;
+    pvfs_close(f);
+    bool match = false;
+    if (ok) {
+        static const char PREFIX[] = "NX2STANDIN-";
+        for (size_t k = 0; k + (sizeof(PREFIX) - 1) <= got; k++) {
+            if (!memcmp(buf + k, PREFIX, sizeof(PREFIX) - 1)) {
+                match = true;
+                break;
+            }
+        }
+    }
+    free(buf);
+    return match;
+}
+
 static void remove_module(const char *dir, const char *module) {
     char p[200], folder[176];
     snprintf(folder, sizeof(folder), "%s/exefs", dir);
     snprintf(p, sizeof(p), "%s/%s", folder, module);
     bool d = false;
-    if (pvfs_stat(VFS_SD, p, &d, NULL) == 0 && !d) pvfs_delete(VFS_SD, p);
+    if (pvfs_stat(VFS_SD, p, &d, NULL) == 0 && !d) {
+        if (!is_standin_file(p)) {
+            app_log("stand-in: keeping %s (not a SeedSwap stand-in)", p);
+            return;
+        }
+        pvfs_delete(VFS_SD, p);
+    }
     VfsEntry *e = NULL;
     int count = 0;
     if (pvfs_list(VFS_SD, folder, &e, &count) == 0 && !count) pvfs_rmtree(VFS_SD, folder);
@@ -184,16 +214,34 @@ bool stand_apply(const char *dir, const uint8_t *game, size_t gn, const uint8_t 
                  const char *owner) {
     char names[400];
     int missing = gn >= 0x10 && (game[0x0c] & 1) ? stand_missing(game, gn, run, rn, names, sizeof(names)) : 0;
-    int slot = 9;
-    while (slot >= 0 && used_slots >> slot & 1) slot--;
+    char module[16], owners[256], want[16], folder[176], p[200];
+    bool had = mark_read(dir, module, sizeof(module), owners, sizeof(owners));
+    for (int k = 0; k < 10; k++) {
+        if (used_slots >> k & 1) continue;
+        char cand[16], cp[200];
+        bool cd = false;
+        snprintf(cand, sizeof(cand), "subsdk%d", k);
+        snprintf(cp, sizeof(cp), "%s/exefs/%s", dir, cand);
+        if (pvfs_stat(VFS_SD, cp, &cd, NULL) == 0) {
+            if (had && !strcmp(module, cand) && !cd && is_standin_file(cp)) continue;
+            used_slots |= 1u << k;
+        }
+    }
+    int slot = -1;
+    for (int k = 0; k < 10; k++) {
+        if (!(used_slots >> k & 1)) {
+            slot = k;
+            break;
+        }
+    }
     if (!missing || slot < 0) {
-        if (missing) app_log("stand-in: %s: the game uses every module slot, so none is left for it", dir);
+        if (missing)
+            app_log("stand-in: %s: the game and existing SD exefs mods use every module slot, so none is left for it",
+                    dir);
         stand_clear(dir, owner);
         return false;
     }
-    char module[16], owners[256], want[16], folder[176], p[200];
     snprintf(want, sizeof(want), "subsdk%d", slot);
-    bool had = mark_read(dir, module, sizeof(module), owners, sizeof(owners));
     if (had && strcmp(module, want)) {
         remove_module(dir, module);
         owners[0] = 0;
