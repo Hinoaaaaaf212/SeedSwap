@@ -4017,10 +4017,11 @@ bool home_repair_record(uint64_t app, char *err, size_t errn) {
             ok = false;
         } else {
             /* Clean up a duplicate masked record created by older builds. */
-            if (app != id && (app & ~0xfffull) == (id & ~0xfffull) && home_record_exists(app) == 1) {
+            uint64_t masked = id & ~0xfffull;
+            if (masked != id && home_record_exists(masked) == 1) {
                 uint8_t got[64][24];
                 int ng = 0;
-                if (home_record_list(app, got, 64, &ng) == 0 && ng > 0) {
+                if (home_record_list(masked, got, 64, &ng) == 0 && ng > 0) {
                     bool all_ours = true;
                     for (int i = 0; i < ng && all_ours; i++) {
                         bool match = false;
@@ -4028,10 +4029,10 @@ bool home_repair_record(uint64_t app, char *err, size_t errn) {
                             match = !memcmp(got[i], listed + 16 * k, 16);
                         if (!match) all_ours = false;
                     }
-                    if (all_ours && home_record_delete(app) == 0) {
-                        home_control_invalidate(app);
+                    if (all_ours && home_record_delete(masked) == 0) {
+                        home_control_invalidate(masked);
                         app_log("HOME: removed duplicate masked record %016llx for %016llx",
-                                (unsigned long long)app, (unsigned long long)id);
+                                (unsigned long long)masked, (unsigned long long)id);
                     }
                 }
             }
