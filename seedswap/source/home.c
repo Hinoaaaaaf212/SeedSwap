@@ -20,6 +20,7 @@
 #include "pkg.h"
 #include "stage.h"
 #include "stand.h"
+#include "titleinfo.h"
 
 #define MAX_METAS 2
 #define STORAGE_NAND 4
@@ -476,7 +477,20 @@ bool home_icon_cache_set(uint64_t app, const uint8_t *icon, size_t icon_n) {
     char path[SS_PATH_MAX + 80], dir[SS_PATH_MAX + 32];
     kept_dir(app & ~0xfffull, dir, sizeof(dir));
     snprintf(path, sizeof(path), "%s/icon.jpg", dir);
-    if (!icon || !icon_n || icon_n > HOME_ICON_MAX) return false;
+    if (!icon || !icon_n || icon_n > 2u * 1024 * 1024) return false;
+    /* NUP icons are often >128 KB (e.g. Stardew Valley 200 KB). The HOME
+       control NCA shrinks them through the same pipeline; do so here too so
+       the cache stays small and matches the icon shown on the console HOME. */
+    uint8_t *owned = NULL;
+    size_t size = 0;
+    if (titleinfo_icon_from_image(icon, icon_n, &owned, &size) &&
+        titleinfo_icon_fit(&owned, &size, HOME_ICON_MAX)) {
+        bool ok = mkdirs(VFS_SD, dir) && write_whole(path, owned, size);
+        free(owned);
+        return ok;
+    }
+    free(owned);
+    if (icon_n > 512 * 1024) return false;
     return mkdirs(VFS_SD, dir) && write_whole(path, icon, icon_n);
 }
 
