@@ -1035,6 +1035,14 @@ extern const uint8_t seedswap_sig_nso[];
 extern const uint8_t seedswap_sig_nso_end[];
 
 int plat_signature_plugin_install(void) {
+    static const char *const LEGACY_WAKE[] = {
+        "/kaihen/plugins/seedswap-wake.nso",
+        "/kaihen/plugins/seedswap-wake/seedswap-wake.nso",
+        "/kaihen/plugins/seedswap-wake/seedswap-wake.nsp",
+    };
+    for (size_t i = 0; i < sizeof(LEGACY_WAKE) / sizeof(LEGACY_WAKE[0]); i++) {
+        if (vfs_stat(VFS_SD, LEGACY_WAKE[i], NULL, NULL) == 0) vfs_delete(VFS_SD, LEGACY_WAKE[i]);
+    }
     size_t n = (size_t)(seedswap_sig_nso_end - seedswap_sig_nso);
     VfsFile *f = vfs_open(VFS_SD, SIGCMD_PLUGIN_FILE, false);
     if (f) {
