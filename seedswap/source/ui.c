@@ -3415,7 +3415,14 @@ static void home_style_open(int nsp, int app_idx) {
     U.hs_name[0] = U.hs_publisher[0] = U.hs_status[0] = 0;
     U.hs_name_typed = false;
     U.hs_store_languages = 0;
-    snprintf(U.hs_dump_name, sizeof(U.hs_dump_name), "%s", n->name[0] ? n->name : n->file);
+    /* The dialog is for the picked application, so its fallback name is
+       that application's own name, not the dump's (a multi-app dump's
+       file name names the whole bundle). Fall back to the dump only
+       when the picker found no name for this application. */
+    if (U.hs_pick_app >= 0 && U.app_rows[U.hs_pick_app].name[0])
+        snprintf(U.hs_dump_name, sizeof(U.hs_dump_name), "%s", U.app_rows[U.hs_pick_app].name);
+    else
+        snprintf(U.hs_dump_name, sizeof(U.hs_dump_name), "%s", n->name[0] ? n->name : n->file);
     if (!U.hs_icon_only && nup_is_name(n->path)) {
         VfsFile *f = vfs_open(VFS_SD, n->path, false);
         if (f) {
