@@ -127,7 +127,12 @@ static struct {
     char conv_failures[APP_PICK_MAX * 220];
     char conv_successes[APP_PICK_MAX * 200];
     int conv_success_n;
-    int home_queue[APP_PICK_MAX], home_queue_n;
+    int home_queue[APP_PICK_MAX], home_queue_n, home_queue_i, home_ok_n;
+    bool home_queue_active, home_queue_in_style, home_queue_waiting;
+    uint64_t home_queue_app;
+    char home_queue_name[128];
+    bool home_queue_pending_ok;
+    char home_queue_pending_why[400];
     char home_results[APP_PICK_MAX * 420];
     bool home_all_usb;
     char home_base[320], home_update[320];
@@ -155,6 +160,7 @@ static struct {
     HomeInstall *home_installs;
     int home_count, home_cap;
     int *home_pick, home_pick_count, home_pick_sel, home_pick_top;
+    bool *home_pick_partial;
     int *link, link_cap, link_rows, link_sel, link_top, link_unknown, link_game;
     uint64_t link_program;
     bool *home_pick_added;
@@ -216,6 +222,12 @@ static void list_append(char *dst, size_t n, const char *line) {
 
 static void message(Color c, const char *title, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
 static void conv_queue_summary(void);
+static bool home_added_title(uint64_t id);
+static int dump_app_count(NspInfo *n);
+static bool dump_all_added(NspInfo *n);
+static bool dump_some_added(NspInfo *n);
+static void home_queue_next(void);
+static void home_queue_skip(void);
 
 static void conv_queue_clear(void) {
     U.conv_queue_active = false;
@@ -507,13 +519,15 @@ static bool nsp_room(int need) {
     if (pick) U.home_pick = pick;
     bool *added = realloc(U.home_pick_added, (size_t)need * sizeof(bool));
     if (added) U.home_pick_added = added;
+    bool *partial = realloc(U.home_pick_partial, (size_t)need * sizeof(bool));
+    if (partial) U.home_pick_partial = partial;
     int *dlc = realloc(U.home_dlc, (size_t)need * sizeof(int));
     if (dlc) U.home_dlc = dlc;
     const char **paths = realloc(U.nsp_paths, (size_t)need * sizeof(char *));
     if (paths) U.nsp_paths = paths;
     const char **sibs = realloc(U.nsp_sibs, (size_t)need * sizeof(char *));
     if (sibs) U.nsp_sibs = sibs;
-    if (!pick || !added || !dlc || !paths || !sibs) return false;
+    if (!pick || !added || !partial || !dlc || !paths || !sibs) return false;
     U.nsp_room = need;
     return true;
 }
@@ -782,20 +796,30 @@ static void draw_dialog(void) {
             Rect row = {r.x + pad, y + 32 + 58 * k, w - pad * 2, 52};
             card_row(row, i == U.app_sel, false);
             char title[160], sub[200];
+            bool added = false;
             if (!i) {
+                int have = 0;
+                for (int q = 0; q < U.app_pick_n; q++) have += home_added_title(U.app_rows[q].title_id);
+                added = have == U.app_pick_n;
                 snprintf(title, sizeof(title), "All games (%d)", U.app_pick_n);
                 if (U.app_pick_total > U.app_pick_n)
                     snprintf(sub, sizeof(sub), "First %d of %d games in this dump", U.app_pick_n, U.app_pick_total);
+                else if (added)
+                    snprintf(sub, sizeof(sub), "All %d games already on HOME", U.app_pick_n);
+                else if (have)
+                    snprintf(sub, sizeof(sub), "%d of %d games already on HOME", have, U.app_pick_n);
                 else
                     snprintf(sub, sizeof(sub), "Install each game separately");
             } else {
                 const AppPickRow *a = &U.app_rows[i - 1];
+                added = home_added_title(a->title_id);
                 snprintf(title, sizeof(title), "%s", a->name[0] ? a->name : "Game");
-                snprintf(sub, sizeof(sub), "%016llX  v%u%s", (unsigned long long)a->title_id, a->version,
-                         a->programs > 1 ? "  \xe2\x80\xa2  several programs" : "");
+                snprintf(sub, sizeof(sub), "%016llX  v%u%s%s", (unsigned long long)a->title_id, a->version,
+                         a->programs > 1 ? "  \xe2\x80\xa2  several programs" : "",
+                         added ? "  \xe2\x80\xa2  Already on HOME" : "");
             }
-            gfx_text_ellipsis(FONT_BODY_BOLD, row.x + 16, row.y + 4, row.w - 32, C_TEXT, title);
-            gfx_text_ellipsis(FONT_SMALL, row.x + 16, row.y + 28, row.w - 32, C_DIM, sub);
+            gfx_text_ellipsis(FONT_BODY_BOLD, row.x + 16, row.y + 4, row.w - 32, added ? C_FAINT : C_TEXT, title);
+            gfx_text_ellipsis(FONT_SMALL, row.x + 16, row.y + 28, row.w - 32, added ? C_FAINT : C_DIM, sub);
         }
         bx -= hint_w("B", "Cancel");
         hint(bx, by, "B", "Cancel");
@@ -878,13 +902,14 @@ static void draw_dialog(void) {
         for (int k = 0; k < HOST_ROWS && U.home_pick_top + k < U.home_pick_count; k++) {
             int i = U.home_pick_top + k;
             const NspInfo *n = &U.nsps[U.home_pick[i]];
-            bool added = U.home_pick_added[i];
+            bool added = U.home_pick_added[i], partial = U.home_pick_partial[i];
             Rect row = {r.x + pad, y + 32 + 58 * k, w - pad * 2, 52};
             card_row(row, i == U.home_pick_sel, added);
             if (added && i != U.home_pick_sel) gfx_round(row, 14, RGBA(0, 0, 0, 75));
-            gfx_text_ellipsis(FONT_BODY_BOLD, row.x + 16, row.y + 4, row.w - 32, added ? C_FAINT : C_TEXT,
+            gfx_text_ellipsis(FONT_BODY_BOLD, row.x + 16, row.y + 4, row.w - 32, added ? C_FAINT : partial ? C_DIM : C_TEXT,
                               n->name[0] ? n->name : n->file);
-            gfx_text_ellipsis(FONT_SMALL, row.x + 16, row.y + 28, row.w - 32, added ? C_FAINT : C_DIM, n->path);
+            gfx_text_ellipsis(FONT_SMALL, row.x + 16, row.y + 28, row.w - 32, added ? C_FAINT : C_DIM,
+                              partial ? "Some games in this dump are already on HOME" : n->path);
         }
         bx -= hint_w("B", "Cancel");
         hint(bx, by, "B", "Cancel");
@@ -2793,9 +2818,29 @@ static void draw_convert(void) {
         snprintf(v, sizeof(v), "%s (%s)", dump_kind(n), n->container);
         info_row(x, y, w, "Content", v, C_TEXT);
         y += INFO_H;
-        if (n->title_id) snprintf(v, sizeof(v), "%016llX", (unsigned long long)n->title_id);
-        else snprintf(v, sizeof(v), "unknown");
-        info_row(x, y, w, "Title ID", v, C_TEXT);
+        int app_count = n->ok && n->kind != NSP_DLC ? dump_app_count(n) : 0;
+        if (app_count > 1) {
+            /* A multi-game dump: list every application, not just the one
+               nsp_inspect happened to record first. */
+            v[0] = 0;
+            int shown = 0;
+            for (int i = 0; i < app_count && shown < 5; i++) {
+                char one[24];
+                snprintf(one, sizeof(one), "%s%016llX", shown ? ", " : "", (unsigned long long)n->app_ids[i]);
+                if (strlen(v) + strlen(one) + 1 < sizeof(v)) { strncat(v, one, sizeof(v) - strlen(v) - 1); shown++; }
+            }
+            if (app_count > shown) {
+                char more[24];
+                snprintf(more, sizeof(more), " +%d more", app_count - shown);
+                strncat(v, more, sizeof(v) - strlen(v) - 1);
+            }
+            info_row(x, y, w, "Title IDs", v, C_TEXT);
+        } else {
+            if (app_count == 1) snprintf(v, sizeof(v), "%016llX", (unsigned long long)n->app_ids[0]);
+            else if (n->title_id) snprintf(v, sizeof(v), "%016llX", (unsigned long long)n->title_id);
+            else snprintf(v, sizeof(v), "unknown");
+            info_row(x, y, w, "Title ID", v, C_TEXT);
+        }
         y += INFO_H;
         fmt_bytes(n->size, sz, sizeof(sz));
         if (n->ok && nup_is_name(n->path)) snprintf(v, sizeof(v), "%s, game files", sz);
@@ -3830,6 +3875,36 @@ static bool home_added_title(uint64_t id) {
     return false;
 }
 
+/* Every META_APPLICATION in the dump, enumerated once and cached in the
+   NspInfo. 0 when the dump could not be opened or holds no base game. */
+static int dump_app_count(NspInfo *n) { return nsp_app_ids(n, U.keys_path); }
+
+/* True when every application in the dump is already on HOME. Falls back
+   to the single inspected title ID when the dump could not be enumerated. */
+static bool dump_all_added(NspInfo *n) {
+    int count = dump_app_count(n);
+    if (count > 0) {
+        for (int i = 0; i < count; i++)
+            if (!home_added_title(n->app_ids[i])) return false;
+        return true;
+    }
+    return n->title_id && home_added_title(n->title_id);
+}
+
+/* True when the dump holds several games and at least one, but not all,
+   of them is already on HOME. */
+static bool dump_some_added(NspInfo *n) {
+    int count = dump_app_count(n);
+    if (count <= 1) return false;
+    bool any = false, all = true;
+    for (int i = 0; i < count; i++) {
+        bool added = home_added_title(n->app_ids[i]);
+        any |= added;
+        all &= added;
+    }
+    return any && !all;
+}
+
 static void usb_delete(const char *path);
 static void usb_kept(void);
 static bool usb_drop(const char *path);
@@ -3849,9 +3924,10 @@ static const NspInfo *home_base_nsp(void) {
     return &missing;
 }
 
-static void home_all_run(void) {
-    char usb_updates[APP_PICK_MAX][320];
-    int usb_updates_n = 0;
+/* Summed-space pre-check for a batch of applications, shared by the USB
+   batch and the prompted "All games" queue. On failure it reports and
+   returns false, having installed nothing. */
+static bool home_all_space_ok(void) {
     int64_t sum_sd = 0, sum_nand = 0;
     /* A USB batch keeps the destination the user picked for the file, as
        usb_game_resume() does for a single game; no SD-first fallback. */
@@ -3903,8 +3979,19 @@ static void home_all_run(void) {
         message(C_WARN, "Not enough free space", "All %d games do not fit:\n%s\n\nNothing was added. Pick the games "
                 "individually, or free up space first.", U.home_queue_n, body);
         if (usb) usb_kept();
-        return;
+        return false;
     }
+    return true;
+}
+
+/* USB "All games" batch: the destination folder already chose the
+   storage, so games are installed in turn without per-game prompts,
+   deleting the sent file only after every selected game succeeds. */
+static void home_all_run(void) {
+    char usb_updates[APP_PICK_MAX][320];
+    int usb_updates_n = 0;
+    HomeWhere usb_where = U.app_pick_usb_item.where == HOME_NAND ? HOME_NAND : HOME_SD;
+    if (!home_all_space_ok()) return;
     U.home_results[0] = 0;
     int n_ok = 0;
     for (int qi = 0; qi < U.home_queue_n; qi++) {
@@ -4008,6 +4095,105 @@ static void home_all_run(void) {
             U.home_results);
 }
 
+static int home_base_nsp_index(void) {
+    for (int i = 0; i < U.nsp_count; i++)
+        if (!strcmp(U.nsps[i].path, U.home_base)) return i;
+    return U.sel[TAB_CONVERT] >= 0 && U.sel[TAB_CONVERT] < U.nsp_count ? U.sel[TAB_CONVERT] : 0;
+}
+
+static const char *home_queue_name_for(int app_idx) {
+    return app_idx >= 0 && app_idx < U.app_pick_n && U.app_rows[app_idx].name[0] ? U.app_rows[app_idx].name : "Game";
+}
+
+static void home_queue_finish(void) {
+    U.home_queue_active = false;
+    U.home_queue_in_style = false;
+    U.home_queue_waiting = false;
+    bool truncated = U.app_pick_total > U.app_pick_n;
+    if (truncated) {
+        char line[200];
+        snprintf(line, sizeof(line), "%d game(s) in this dump beyond the first %d were not installed.\n",
+                 U.app_pick_total - U.app_pick_n, U.app_pick_n);
+        list_append(U.home_results, sizeof(U.home_results), line);
+    }
+    bool all_done = U.home_ok_n == U.home_queue_n && !truncated;
+    message(all_done ? C_ACCENT : U.home_ok_n ? C_WARN : C_BAD, all_done ? "Added to HOME" : "Some games not added",
+            "%s", U.home_results);
+}
+
+static void home_queue_record_dispatch(void) {
+    char line[420];
+    if (U.home_queue_pending_ok) {
+        U.home_ok_n++;
+        snprintf(line, sizeof(line), "%s: on HOME.\n", U.home_queue_name);
+    } else if (U.home_queue_pending_why[0])
+        snprintf(line, sizeof(line), "%s: not added (%s).\n", U.home_queue_name, U.home_queue_pending_why);
+    else
+        snprintf(line, sizeof(line), "%s: not added.\n", U.home_queue_name);
+    list_append(U.home_results, sizeof(U.home_results), line);
+}
+
+static void home_queue_next(void) {
+    if (!U.home_queue_active || U.home_queue_i >= U.home_queue_n) {
+        home_queue_finish();
+        return;
+    }
+    int app_idx = U.home_queue[U.home_queue_i++];
+    U.home_app_idx = app_idx;
+    const NspInfo *n = home_base_nsp();
+    home_where_probe();
+    char ue[400];
+    if (home_update_for_app(app_idx, ue, sizeof(ue)) < 0) {
+        char line[260];
+        snprintf(line, sizeof(line), "%s: not added (%s).\n", home_queue_name_for(app_idx), ue);
+        list_append(U.home_results, sizeof(U.home_results), line);
+        home_queue_next();
+        return;
+    }
+    for (HomeWhere w = HOME_SD; w <= HOME_NAND; w++) home_choice_check(w, n, app_idx);
+    if (!U.home_ok[HOME_SD] && !U.home_ok[HOME_NAND]) {
+        char line[260];
+        snprintf(line, sizeof(line), "%s: not added (%s).\n", home_queue_name_for(app_idx), U.home_why[HOME_SD]);
+        list_append(U.home_results, sizeof(U.home_results), line);
+        home_queue_next();
+        return;
+    }
+    /* Prompt for this game exactly as a single pick does: style first,
+       then "Add {Name} to HOME?" with the storage choice. B on either
+       skips this game and moves to the next one. */
+    snprintf(U.home_queue_name, sizeof(U.home_queue_name), "%s", home_queue_name_for(app_idx));
+    U.home_queue_app = app_idx < U.app_pick_n ? U.app_rows[app_idx].title_id : 0;
+    U.home_queue_in_style = true;
+    U.home_queue_waiting = false;
+    home_style_open(home_base_nsp_index(), app_idx);
+}
+
+static void home_queue_skip(void) {
+    if (!U.home_queue_active || U.home_queue_i == 0) return;
+    int app_idx = U.home_queue[U.home_queue_i - 1];
+    char line[260];
+    snprintf(line, sizeof(line), "%s: skipped by user.\n", home_queue_name_for(app_idx));
+    list_append(U.home_results, sizeof(U.home_results), line);
+    app_log("HOME: application %d skipped by user", app_idx);
+    U.home_queue_in_style = false;
+    U.home_queue_waiting = false;
+    home_queue_next();
+}
+
+static void home_queue_start(void) {
+    U.home_queue_i = 0;
+    U.home_ok_n = 0;
+    U.home_results[0] = 0;
+    U.home_queue_active = true;
+    U.home_queue_in_style = false;
+    U.home_queue_waiting = false;
+    if (!home_all_space_ok()) {
+        U.home_queue_active = false;
+        return;
+    }
+    home_queue_next();
+}
+
 static void home_add_open(void) {
     U.home_pick_count = 0;
     int unread = 0;
@@ -4021,10 +4207,14 @@ static void home_add_open(void) {
                 nsp_inspect(n);
             }
             if (!n->ok || n->kind == NSP_DLC) continue;
-            bool added = home_added_title(n->title_id);
+            /* Grayed out only when every game in the dump is already on
+               HOME; a dump holding some, but not all, of its games stays
+               in the first pass and is marked partial. */
+            bool added = dump_all_added(n);
             if (added != (pass == 1)) continue;
             U.home_pick[U.home_pick_count] = i;
             U.home_pick_added[U.home_pick_count] = added;
+            U.home_pick_partial[U.home_pick_count] = dump_some_added(n);
             U.home_pick_count++;
         }
     if (!U.home_pick_count) {
@@ -4063,7 +4253,12 @@ static void app_pick_choose(void) {
         U.home_queue_n = U.app_pick_n;
         for (int i = 0; i < U.app_pick_n; i++) U.home_queue[i] = i;
         U.home_all_usb = usb;
-        home_all_run();
+        /* From the SD card, "All games" prompts for each game (style,
+           then the storage confirm) like a single pick; over USB the
+           destination folder already chose the storage, so the batch
+           installs in turn. */
+        if (usb) home_all_run();
+        else home_queue_start();
         return;
     }
     U.home_app_idx = sel - 1;
@@ -5126,7 +5321,11 @@ bool ui_input(uint64_t b) {
     if (U.dlg == DLG_MESSAGE) {
         if (b & (BTN_A | BTN_B)) {
             U.dlg = DLG_NONE;
-            if (U.start_pick) start_pick();
+            if (U.home_queue_waiting) {
+                U.home_queue_waiting = false;
+                home_queue_record_dispatch();
+                home_queue_next();
+            } else if (U.start_pick) start_pick();
         }
         return true;
     }
@@ -5172,11 +5371,27 @@ bool ui_input(uint64_t b) {
                 }
                 U.dlg = DLG_NONE;
                 U.sel[TAB_CONVERT] = U.hs_nsp;
+                bool queued = U.home_queue_active && U.home_queue_in_style;
+                U.home_queue_in_style = false;
                 if (nup_is_name(U.nsps[U.hs_nsp].path)) {
                     U.home_style_first = false;
                     home_offer_go();
                 } else
                     home_offer_go_app(&U.nsps[U.hs_nsp], U.hs_pick_app >= 0 ? U.hs_pick_app : 0);
+                if (queued && U.dlg == DLG_MESSAGE) {
+                    /* The offer failed before the storage confirm: record
+                       it and move on when the message is dismissed. */
+                    U.home_queue_pending_ok = U.dlg_color != C_BAD && U.home_queue_app && home_added_title(U.home_queue_app);
+                    U.home_queue_pending_why[0] = 0;
+                    if (U.dlg_color == C_BAD && U.dlg_body[0]) {
+                        const char *nl = strchr(U.dlg_body, '\n');
+                        size_t n = nl ? (size_t)(nl - U.dlg_body) : strlen(U.dlg_body);
+                        if (n >= sizeof(U.home_queue_pending_why)) n = sizeof(U.home_queue_pending_why) - 1;
+                        memcpy(U.home_queue_pending_why, U.dlg_body, n);
+                        U.home_queue_pending_why[n] = 0;
+                    }
+                    U.home_queue_waiting = true;
+                }
             }
         } else if (b & BTN_X) {
             if (row == 1) {
@@ -5186,7 +5401,8 @@ bool ui_input(uint64_t b) {
             }
             if (row == 2) hs_icon_clear();
         } else if (b & BTN_B) {
-            U.dlg = DLG_NONE;
+            if (U.home_queue_active && U.home_queue_in_style) home_queue_skip();
+            else U.dlg = DLG_NONE;
         }
         return true;
     }
@@ -5316,9 +5532,33 @@ bool ui_input(uint64_t b) {
         if (U.act == ACT_HOME_ADD && (b & (BTN_A | BTN_X))) {
             HomeWhere w = b & BTN_X ? HOME_SD : HOME_NAND;
             if (U.home_ok[w]) {
+                bool queued = U.home_queue_active;
+                uint64_t qapp = U.home_info[w].app_id;
+                char qname[128];
+                snprintf(qname, sizeof(qname), "%s", U.home_info[w].name[0] ? U.home_info[w].name : U.home_queue_name);
                 U.home_where = w;
                 U.home = U.home_info[w];
                 run_action();
+                if (queued) {
+                    /* Judge by what the dispatch reported, not by presence
+                       alone: a failed reinstall leaves the old install. */
+                    snprintf(U.home_queue_name, sizeof(U.home_queue_name), "%s", qname);
+                    U.home_queue_app = qapp;
+                    U.home_queue_pending_ok = U.dlg_color != C_BAD && home_added_title(qapp);
+                    U.home_queue_pending_why[0] = 0;
+                    if (U.dlg_color == C_BAD && U.dlg_body[0]) {
+                        const char *nl = strchr(U.dlg_body, '\n');
+                        size_t n = nl ? (size_t)(nl - U.dlg_body) : strlen(U.dlg_body);
+                        if (n >= sizeof(U.home_queue_pending_why)) n = sizeof(U.home_queue_pending_why) - 1;
+                        memcpy(U.home_queue_pending_why, U.dlg_body, n);
+                        U.home_queue_pending_why[n] = 0;
+                    }
+                    if (U.dlg == DLG_MESSAGE) U.home_queue_waiting = true;
+                    else {
+                        home_queue_record_dispatch();
+                        home_queue_next();
+                    }
+                }
             }
         } else if (b & BTN_A) run_action();
         else if ((b & BTN_X) && U.act == ACT_DLC_ADD && U.dlc_all_n > 1) {
@@ -5339,8 +5579,10 @@ bool ui_input(uint64_t b) {
                 home_stub_drop();
                 U.home_nup[0] = 0;
             }
+            bool queued = U.act == ACT_HOME_ADD && U.home_queue_active;
             U.act = ACT_NONE;
             if (was_convert) conv_queue_skip();
+            if (queued) home_queue_skip();
             if (back) open_users_at(U.users[U.user_sel].hex);
             if (back_hosts) { open_hosts(); U.host_sel = sel; U.host_top = top; }
         }
