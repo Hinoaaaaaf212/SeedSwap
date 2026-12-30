@@ -12,12 +12,12 @@
 ## You need
 
 - A Switch 2 on **firmware 23.0.1** that runs
-  **[kaiHEN 20261201.1](https://github.com/ouncebrew/kaihen/releases/tag/20261201.1)**. Start it with
+  **[kaiHEN 1.0.0](https://github.com/ouncebrew/kaihen/releases/tag/1.0.0)** or newer. Start it with
   one of these, following its own steps:
   - rushinz's [seedsow-semi-untethered](https://gitlab.com/rushinz/seedsow-semi-untethered), with
     Seedsow Lullaby.
   - kurumuz's [ns2jb](https://gitlab.com/kurumuz/ns2jb), with SmileBASIC 4 and a computer:
-    `node hen.cjs --dir <the unzipped kaiHEN 20261201.1>`.
+    `node hen.cjs --dir <the unzipped kaiHEN 1.0.0 or newer>`.
   - A CivSwitch-based tool, or any other way.
 - **`seedswap.nro`** from the [latest release](../../releases/latest). That's all SeedSwap needs.
 
@@ -134,7 +134,7 @@ A card that has an `SD:/seedswap/` folder from an older SeedSwap keeps everythin
   and press **X**. That needs internet on the console, so use a PC if you keep it offline. The old version
   stays next to it as `seedswap.nro.bak`.
 - **From 1.1.0 or older:** SeedSwap no longer has a Seedsow save, loader or SmileBASIC command of its
-  own. Start kaiHEN 20261201.1 with rushinz's seedsow-semi-untethered (update your Seedsow save with its
+  own. Start kaiHEN 1.0.0 or newer with rushinz's seedsow-semi-untethered (update your Seedsow save with its
   uploader, as its README says) or with ns2jb. On its first start, SeedSwap deletes its old loader's
   files and shows what it deleted. Your games, saves and hosts stay.
 
@@ -145,10 +145,10 @@ Don't install system updates: kaiHEN needs firmware 23.0.1.
 | Problem | Fix |
 |---|---|
 | The Homebrew Menu doesn't open | kaiHEN isn't running. Start it first, then hold **R** while you start a game. |
-| "kaiHEN's LayeredFS isn't on" | Use kaiHEN 20261201.1. `SD:/kaihen/layeredfs/status.txt` says why it's off. |
+| "kaiHEN's LayeredFS isn't on" | Use kaiHEN 1.0.0 or newer. `SD:/kaihen/layeredfs/status.txt` says why it's off. |
 | A game finds no save | Start the host on the play user. |
 | A game on HOME doesn't start | Open SeedSwap once, then start it again. Added with SeedSwap 1.1.0 or older? Add it again. |
 | Black screen and the console stops after you put a game on HOME with SeedSwap 1.3.0 | On a PC, delete `SD:/kaihen/plugins/seedswap-sig.nso` and copy SeedSwap 1.3.1 to the SD card. |
-| "Games on HOME need kaiHEN 20261201.1 or newer" | Update kaiHEN to 20261201.1, then restart. |
+| "Games on HOME need kaiHEN 1.0.0 or newer" | Update kaiHEN to 1.0.0 or newer, then restart. |
 | A dump doesn't convert | SeedSwap says why. The **Log** page has details. |
 | The Library shows "Unrecognised game" | Pick it and press **A**. Choose the game it is, or add it as a new game. |

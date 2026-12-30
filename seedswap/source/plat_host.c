@@ -563,7 +563,7 @@ SigSource plat_signature_source(void) {
 
 int plat_hen_protocol(void) {
     const char *p = getenv("SEEDSWAP_HEN_PROTOCOL");
-    return p ? atoi(p) : 14;
+    return p ? atoi(p) : 15;
 }
 
 static const char *signature_setting(void) {
