@@ -14,6 +14,7 @@
 #include "crypto.h"
 #include "hosts.h"
 #include "model.h"
+#include "nsdpkg.h"
 #include "nsp.h"
 #include "nup.h"
 #include "nupkg.h"
@@ -76,6 +77,7 @@ typedef struct {
     bool program;
     bool donor_sig;
     bool self_sig;
+    uint8_t own_info[0x1a4];
     uint64_t program_id;
 } Item;
 
@@ -364,6 +366,11 @@ static bool job_open(const char *base_path, const char *update_path, const char 
             if (f) vfs_close(f);
         }
     }
+    if (j->pkg[1] && (j->pkg[0]->nsd || j->pkg[1]->nsd)) {
+        snprintf(err, errn, "An .nsd has the game with its update, so another update can't be added to it.");
+        job_close(j);
+        return false;
+    }
     Pkg *base = j->pkg[0], *upd = j->pkg[1] ? j->pkg[1] : base;
     const PkgMeta *app = pkg_meta(base, META_APPLICATION, 0), *patch = NULL;
     if (!app) {
@@ -430,10 +437,12 @@ static bool job_open(const char *base_path, const char *update_path, const char 
                 job_close(j);
                 return false;
             }
-            if (j->self_info_set && read && npdm_code_info_ok(npdm, nn, j->self_info, sizeof(j->self_info))) {
+            const uint8_t *own_info = it->pkg->entries[it->entry].code_info;
+            if (!own_info && j->self_info_set) own_info = j->self_info;
+            if (own_info && read && npdm_code_info_ok(npdm, nn, own_info, sizeof(it->own_info))) {
                 it->donor_sig = true;
                 it->self_sig = true;
-                if (!in->signer[0]) snprintf(in->signer, sizeof(in->signer), "the game's own codeinfo");
+                memcpy(it->own_info, own_info, sizeof(it->own_info));
                 app_log("HOME: %016llx: signed from its own codeinfo, no donor needed",
                         (unsigned long long)it->program_id);
             } else if (s2 || (read && !own_sig)) {
@@ -1378,7 +1387,8 @@ static int control_fix(Nca *n, uint8_t h[0xc00], Deltas *ds, char *name) {
     bool have_acd1 = acd1_nacp && acd1_len >= 0x4000;
     int w_root = have_root ? nacp_what(root_nacp, name) : 0;
     uint32_t root_langs = g_languages;
-    if (have_root && !have_acd1 && nacp_needs_root_acd_fix(root_nacp, tid)) w_root |= CONTROL_ACD;
+    // An .nsd has the game's own control data. HOME reads the software type and the startup logo from it.
+    if (have_root && !have_acd1 && !n->pkg->nsd && nacp_needs_root_acd_fix(root_nacp, tid)) w_root |= CONTROL_ACD;
     int w_acd1 = have_acd1 ? nacp_what(acd1_nacp, name) : 0;
     uint32_t acd1_langs = g_languages;
     int what = w_root | w_acd1;
@@ -2167,8 +2177,8 @@ static bool header_finish(Job *j, const Item *it, const Nca *n, uint8_t h[0xc00]
                           uint8_t enc[0xc00]) {
     /* A self-signed item is marked from the game's own codeinfo, exactly
        as a donor-signed one is from the donor's. */
-    const uint8_t *signed_info = it->self_sig && j->self_info_set ? j->self_info : j->donor.info;
-    const char *signed_name = it->self_sig && j->self_info_set ? "the game's own codeinfo" : j->donor.name;
+    const uint8_t *signed_info = it->self_sig ? it->own_info : j->donor.info;
+    const char *signed_name = it->self_sig ? "the game's own codeinfo" : j->donor.name;
     CodeInfo *ci = it->plain && h[0x205] == NCA_PROGRAM ? info_add(j) : NULL;
     if (ci) {
         ci->program = rd64(h + 0x210);
@@ -2580,7 +2590,7 @@ static bool install_item(Job *j, int index, ProgressFn cb, int64_t *done, bool *
     if (control & CONTROL_ACD) app_log("HOME: %s: control data cleared stale ACD/multi-program fields", n.e->name);
     bool signed_by_donor = false;
     if (it->plain && h[0x205] == NCA_PROGRAM && it->donor_sig) {
-        if (it->self_sig && j->self_info_set) {
+        if (it->self_sig) {
             /* The game's own ACID stays as dumped: only the ACI0
                program-ID mask may have changed, outside the signed region.
                header_finish marks the header from its own codeinfo. */
@@ -2607,7 +2617,8 @@ static bool install_item(Job *j, int index, ProgressFn cb, int64_t *done, bool *
         nca_close(&n);
         return ok;
     }
-    changed = header_finish(j, it, &n, h, changed, signed_by_donor, enc);
+    const bool hash = nsdpkg_hash_begin(&n);
+    if (!hash) changed = header_finish(j, it, &n, h, changed, signed_by_donor, enc);
     uint64_t total = built ? built_n : n.size;
     it->size = total;
     uint8_t ph[16];
@@ -2635,7 +2646,12 @@ static bool install_item(Job *j, int index, ProgressFn cb, int64_t *done, bool *
             break;
         }
         deltas_apply(&ds, off, buf, k);
-        if (!off && changed) memcpy(buf, enc, k < sizeof(enc) ? k : sizeof(enc));
+        if (!off && changed && !hash) memcpy(buf, enc, k < sizeof(enc) ? k : sizeof(enc));
+        if (hash && !nsdpkg_hash_feed(&n, off, buf, k)) {
+            snprintf(err, errn, "Not enough memory for the game's hash table.");
+            ok = false;
+            break;
+        }
         if (!wb_put(w, off, k)) {
             snprintf(err, errn, "Writing the game data failed (%s).", wb_error(w));
             ok = false;
@@ -2648,6 +2664,15 @@ static bool install_item(Job *j, int index, ProgressFn cb, int64_t *done, bool *
             snprintf(err, errn, "Stopped.");
             ok = false;
         }
+    }
+    if (ok && hash && (ok = nsdpkg_hash_end(&n, h, err, errn))) {
+        uint64_t at;
+        const void *data;
+        size_t k;
+        for (int i = 0; ok && nsdpkg_hash_piece(&n, i, &at, &data, &k); i++) ok = wb_write(w, at, data, k);
+        header_finish(j, it, &n, h, true, signed_by_donor, enc);
+        ok = ok && wb_write(w, 0, enc, sizeof(enc));
+        if (!ok) snprintf(err, errn, "Writing the game data failed (%s).", wb_error(w));
     }
     if (ok && !wb_finish(w)) {
         snprintf(err, errn, "Writing the game data failed (%s).", wb_error(w));

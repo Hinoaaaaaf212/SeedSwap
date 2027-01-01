@@ -38,7 +38,7 @@ Start kaiHEN every time you turn the console on.
 
 1. Copy your `prod.keys` to `SD:/switch/prod.keys`.
 2. Copy your dumps to `SD:/switch/seedswap/nsp/`, with their updates and DLC. SeedSwap reads `.nsp`,
-   `.nsz`, `.xci`, `.xcz` and `.nup`. On a FAT32 card, a dump over 4 GB can be a split folder
+   `.nsz`, `.xci`, `.xcz`, `.nup` and `.nsd`. On a FAT32 card, a dump over 4 GB can be a split folder
    (`game.nsp/00`, `01`, ...). You can also add extra dump folders (for example `dump_dirs=/games` or a
    comma-separated list) in `SD:/config/seedswap/config.ini`.
 3. In SeedSwap, open **Convert**, pick the game and press **A**. Its update goes in too.
@@ -97,7 +97,7 @@ A game can go on HOME straight from a computer.
 
 1. Connect the console to the computer with a USB cable, open SeedSwap's **USB** page and press **A**.
 2. On the computer, copy the game into **Add Home (SD)** or **Add Home (Internal)** (system memory):
-   a `.nup`, `.nsp`, `.nsz`, `.xci` or `.xcz`. Copy its update and DLC with it.
+   a `.nup`, `.nsd`, `.nsp`, `.nsz`, `.xci` or `.xcz`. Copy its update and DLC with it.
 3. Wait for the page to say the game is on HOME, then start it from HOME.
 
 A `.nup` goes on HOME as it arrives. The other dumps are copied to the SD card first, then go on HOME
