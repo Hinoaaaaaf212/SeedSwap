@@ -991,6 +991,8 @@ static bool progress_cb(float frac, const char *text);
 #endif
 
 static void home_stub_drop(void) {
+    char sidecar[112];
+    if (U.home_stub[0] && snprintf(sidecar, sizeof(sidecar), "%s.codeinfo", U.home_stub) > 0) vfs_delete(VFS_SD, sidecar);
     if (U.home_stub[0]) vfs_delete(VFS_SD, U.home_stub);
     U.home_stub[0] = 0;
 }
