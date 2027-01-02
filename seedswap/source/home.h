@@ -11,6 +11,7 @@
 typedef struct {
     uint64_t app_id;
     uint32_t version;
+    uint32_t entry_version;
     char name[128];
     char display_version[32];
     int contents;
@@ -46,10 +47,11 @@ typedef struct {
 
 bool home_where_ready(HomeWhere where, int64_t *free_bytes, char *err, size_t errn);
 const char *home_where_name(HomeWhere where);
-bool home_check(const char *base_path, const char *update_path, const char *keys_path, const HomeTarget *t,
+bool home_check(const char *base_path, const char *update_path, const char *keys_path, int app_idx, const HomeTarget *t,
                 HomeInstall *out, char *err, size_t errn);
-bool home_install(const char *base_path, const char *update_path, const char *keys_path, const HomeTarget *t,
+bool home_install(const char *base_path, const char *update_path, const char *keys_path, int app_idx, const HomeTarget *t,
                   const uint8_t *icon, size_t icon_n, ProgressFn cb, HomeInstall *out, char *err, size_t errn);
+bool home_kept_icon(uint64_t app, void **jpeg, size_t *n);
 int home_set_icon(uint64_t app, const char *keys_path, const uint8_t *icon, size_t icon_n, char *err, size_t errn);
 typedef struct {
     int64_t bytes;
@@ -68,7 +70,8 @@ bool home_remove(uint64_t app, char *err, size_t errn);
 bool home_move(uint64_t app, HomeWhere to, ProgressFn cb, HomeInstall *out, char *err, size_t errn);
 bool home_move_full(uint64_t app, HomeWhere to, const char *exefs, const char *romfs, const char *keys_path,
                     bool force, ProgressFn cb, HomeInstall *out, char *err, size_t errn);
-bool home_repair_record(uint64_t app, char *err, size_t errn);
-bool home_hide_update(uint64_t app, uint32_t version, char *err, size_t errn);
+uint32_t home_launch_needs(const HomeInstall *in, bool *blocked);
+bool home_repair_record(uint64_t app, uint32_t *raised, char *err, size_t errn);
+bool home_hide_update(uint64_t app, uint32_t version, bool *changed, char *err, size_t errn);
 int home_show_updates(char *err, size_t errn);
 bool home_updates_hidden(void);

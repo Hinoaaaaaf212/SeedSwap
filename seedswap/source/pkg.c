@@ -653,6 +653,20 @@ const PkgMeta *pkg_meta(const Pkg *p, int type, int nth) {
     return NULL;
 }
 
+bool pkg_patch_version(const Pkg *p, uint64_t app_title_id, uint32_t *version) {
+    bool found = false;
+    uint32_t best = 0;
+    for (int k = 0; pkg_meta(p, META_PATCH, k); k++) {
+        const PkgMeta *m = pkg_meta(p, META_PATCH, k);
+        if (m->other_id == app_title_id && (!found || m->version > best)) {
+            found = true;
+            best = m->version;
+        }
+    }
+    if (found && version) *version = best;
+    return found;
+}
+
 int pkg_content_entry(const Pkg *p, const PkgContent *c) {
     char hex[33];
     for (int b = 0; b < 16; b++) snprintf(hex + 2 * b, 3, "%02x", c->id[b]);
@@ -669,8 +683,22 @@ const PkgContent *pkg_meta_content(const PkgMeta *m, int type, int index) {
     return NULL;
 }
 
-int pkg_programs(Pkg *base, Pkg *update, PkgProgram *out, int max) {
-    const PkgMeta *app = pkg_meta(base, META_APPLICATION, 0);
+int pkg_apps(const Pkg *p, PkgAppInfo *out, int max) {
+    int n = 0;
+    for (int nth = 0; n < max; nth++) {
+        const PkgMeta *m = pkg_meta(p, META_APPLICATION, nth);
+        if (!m) break;
+        out[n].title_id = m->title_id;
+        out[n].version = m->version;
+        out[n].programs = 0;
+        for (int k = 0; k < m->count; k++) out[n].programs += m->contents[k].type == CONTENT_PROGRAM;
+        n++;
+    }
+    return n;
+}
+
+int pkg_programs(Pkg *base, Pkg *update, int app_idx, PkgProgram *out, int max) {
+    const PkgMeta *app = pkg_meta(base, META_APPLICATION, app_idx);
     if (!app) return 0;
     const PkgMeta *patch = NULL;
     for (int k = 0; update && pkg_meta(update, META_PATCH, k); k++)
@@ -948,8 +976,8 @@ static bool read_control(Pkg *p, int entry, int index, PkgControl *out) {
     return true;
 }
 
-bool pkg_control(Pkg *base, Pkg *update, int index, PkgControl *out) {
-    const PkgMeta *app = pkg_meta(base, META_APPLICATION, 0);
+bool pkg_control(Pkg *base, Pkg *update, int app_idx, int index, PkgControl *out) {
+    const PkgMeta *app = pkg_meta(base, META_APPLICATION, app_idx);
     if (!app) return false;
     for (int round = 0; round < 2; round++) {
         Pkg *p = round == 0 ? update : base;
@@ -958,6 +986,7 @@ bool pkg_control(Pkg *base, Pkg *update, int index, PkgControl *out) {
             const PkgMeta *m = pkg_meta(p, round == 0 ? META_PATCH : META_APPLICATION, k);
             if (!m) break;
             if (round == 0 && m->other_id != app->title_id) continue;
+            if (round == 1 && k != app_idx) continue;
             for (int pass = 0; pass < 2; pass++) {
                 const PkgContent *c = pkg_meta_content(m, CONTENT_CONTROL, pass ? 0 : index);
                 int e = c ? pkg_content_entry(p, c) : -1;

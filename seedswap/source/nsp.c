@@ -9,6 +9,7 @@
 
 #include "nsdpkg.h"
 #include "nup.h"
+#include "pkg.h"
 #include "util.h"
 
 static bool ends_with(const char *s, const char *suffix) {
@@ -407,4 +408,53 @@ bool nsp_inspect(NspInfo *n) {
     if (end > n->size) { snprintf(n->err, sizeof(n->err), "file is cut short (%lld of %lld bytes)", (long long)n->size, (long long)end); return false; }
     n->ok = true;
     return true;
+}
+
+static int app_ids_read(void *user, uint64_t off, void *buf, size_t n) {
+    size_t got = 0;
+    return vfs_read((VfsFile *)user, (int64_t)off, buf, n, &got) != 0 || got != n;
+}
+
+int nsp_app_ids(NspInfo *n, const char *keys_path) {
+    if (!n || n->app_ids_tried) return n ? n->app_n : 0;
+    if (!n->inspected) nsp_inspect(n);
+    if (!n->ok || nup_is_name(n->path)) {
+        n->app_ids_tried = true;
+        n->app_n = 0;
+        return 0;
+    }
+    bool needs_open = !nsd_is_name(n->path) && (!strcmp(n->container, ".xci") || !strcmp(n->container, ".xcz") || n->cnmts >= 2 ||
+                      n->with_update || !n->title_id);
+    if (!needs_open) {
+        n->app_ids_tried = true;
+        if (n->title_id && n->kind != NSP_UPDATE) {
+            n->app_ids[0] = n->title_id;
+            n->app_n = 1;
+        } else
+            n->app_n = 0;
+        return n->app_n;
+    }
+    if (!keys_path || !keys_path[0]) return 0;
+    n->app_ids_tried = true;
+    n->app_n = 0;
+    char *keys = keys_read(keys_path);
+    if (!keys) return 0;
+    VfsFile *f = vfs_open(VFS_SD, n->path, false);
+    if (!f) {
+        memset(keys, 0, strlen(keys));
+        free(keys);
+        return 0;
+    }
+    char e[300];
+    Pkg *p = pkg_open(app_ids_read, f, (uint64_t)vfs_size(f), keys, e, sizeof(e));
+    memset(keys, 0, strlen(keys));
+    free(keys);
+    vfs_close(f);
+    if (!p) return 0;
+    PkgAppInfo infos[NSP_APP_MAX];
+    int count = pkg_apps(p, infos, NSP_APP_MAX);
+    pkg_close(p);
+    for (int i = 0; i < count; i++) n->app_ids[i] = infos[i].title_id;
+    n->app_n = count;
+    return n->app_n;
 }

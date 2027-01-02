@@ -9,6 +9,7 @@
 #define CW_FIELDS 4
 #define CW_ID "compat-words"
 #define CW_DATA_ID 0x0400000000000848ull
+#define CW_BLOCK_DATA_ID 0x0400000000000828ull
 
 typedef struct {
     uint64_t id;
@@ -34,6 +35,7 @@ bool cw_parse(const uint8_t *data, size_t size, CwInfo *out, char *err, size_t e
 void cw_free(CwInfo *info);
 bool cw_lookup(const CwInfo *info, uint64_t program_id, uint64_t app_id, uint64_t version, CompatWords *out);
 int cw_for_game(uint64_t program_id, uint64_t app_id, uint64_t version, CompatWords *out, char *why, size_t whyn);
+int cw_launch_block(uint64_t app_id, uint32_t *version, char *why, size_t whyn);
 bool cw_apply(FixModule *mods, int count, const CompatWords *w, FixRecord *r, unsigned *changed);
 void cw_describe(const uint64_t words[CW_FIELDS], char *out, size_t n);
 void cw_ini_value(const uint64_t words[CW_FIELDS], char *out, size_t n);
