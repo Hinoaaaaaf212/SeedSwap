@@ -423,7 +423,7 @@ struct MtpJob {
         target.romfs = romfs;
         target.prebuild = prebuild;
         HomeInstall installed;
-        bool installed_ok = home_install(stub, NULL, ui_keys_path(), &target, NULL, 0,
+        bool installed_ok = home_install(stub, NULL, ui_keys_path(), 0, &target, NULL, 0,
                                          progress_fn, &installed, why, sizeof(why));
         drop_prebuild(true);
         cleanup_direct_temp();

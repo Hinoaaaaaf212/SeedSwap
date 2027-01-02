@@ -132,6 +132,7 @@ typedef struct {
     uint8_t *dump_icon;
     size_t dump_icon_n;
     HomeTarget t;
+    int app_idx;
     uint8_t (*console)[24];
     int console_n, console_cap;
     bool *keep;
@@ -325,9 +326,10 @@ static bool add_meta(Job *j, Pkg *p, const PkgMeta *want, char *err, size_t errn
     return false;
 }
 
-static bool job_open(const char *base_path, const char *update_path, const char *keys_path, Job *j, char *err,
-                     size_t errn) {
+static bool job_open(const char *base_path, const char *update_path, const char *keys_path, int app_idx, Job *j,
+                     char *err, size_t errn) {
     memset(j, 0, sizeof(*j));
+    j->app_idx = app_idx;
     if (nup_is_name(base_path) || (update_path && nup_is_name(update_path))) {
         snprintf(err, errn, "A .nup holds the game's files, not the packages HOME needs. Add it to the library instead.");
         return false;
@@ -374,11 +376,17 @@ static bool job_open(const char *base_path, const char *update_path, const char 
         return false;
     }
     Pkg *base = j->pkg[0], *upd = j->pkg[1] ? j->pkg[1] : base;
-    const PkgMeta *app = pkg_meta(base, META_APPLICATION, 0), *patch = NULL;
+    const PkgMeta *app = pkg_meta(base, META_APPLICATION, app_idx), *patch = NULL;
     if (!app) {
         snprintf(err, errn, "%s holds no base game.", base_name(base_path));
         job_close(j);
         return false;
+    }
+    if (j->pkg[1]) {
+        uint32_t embedded = 0, external = 0;
+        if (pkg_patch_version(base, app->title_id, &embedded) && pkg_patch_version(j->pkg[1], app->title_id, &external) &&
+            embedded > external)
+            upd = base;
     }
     for (int k = 0; pkg_meta(upd, META_PATCH, k); k++)
         if (pkg_meta(upd, META_PATCH, k)->other_id == app->title_id) patch = pkg_meta(upd, META_PATCH, k);
@@ -400,7 +408,7 @@ static bool job_open(const char *base_path, const char *update_path, const char 
         if (j->items[i].program && (j->items[i].program_id >> 56) == 0x04 && (j->items[i].program_id & 0xfff) > 0)
             s2_edition = true;
     PkgControl ctl;
-    if (pkg_control(base, patch ? upd : NULL, s2_edition ? 1 : 0, &ctl)) {
+    if (pkg_control(base, patch ? upd : NULL, app_idx, s2_edition ? 1 : 0, &ctl)) {
         snprintf(in->name, sizeof(in->name), "%s", ctl.name);
         snprintf(in->display_version, sizeof(in->display_version), "%s", ctl.display_version);
         j->device_size = (int64_t)ctl.save_device;
@@ -1088,7 +1096,7 @@ bool home_move_full(uint64_t app, HomeWhere to, const char *exefs, const char *r
     target.exefs = exefs;
     target.romfs = romfs;
     HomeInstall res;
-    ok = home_install(pkg, NULL, keys_path, &target, NULL, 0, move_progress_rest, &res, err, errn);
+    ok = home_install(pkg, NULL, keys_path, 0, &target, NULL, 0, move_progress_rest, &res, err, errn);
     g_move_progress = NULL;
     vfs_delete(VFS_SD, pkg);
     if (ok && out) *out = res;
@@ -2907,11 +2915,12 @@ static bool job_base_only(Job *j, const char *base_path, const char *keys_path, 
     int n = j->console_n, cap = j->console_cap;
     uint8_t (*c)[24] = j->console;
     bool *keep = j->keep;
+    int app_idx = j->app_idx;
     j->console = NULL;
     j->keep = NULL;
     j->console_n = j->console_cap = 0;
     job_close(j);
-    bool ok = job_open(base_path, NULL, keys_path, j, err, errn) && job_target(j, &t, err, errn);
+    bool ok = job_open(base_path, NULL, keys_path, app_idx, j, err, errn) && job_target(j, &t, err, errn);
     free(j->console);
     free(j->keep);
     j->console = c;
@@ -3098,13 +3107,13 @@ static bool job_target(Job *j, const HomeTarget *t, char *err, size_t errn) {
     return true;
 }
 
-bool home_check(const char *base_path, const char *update_path, const char *keys_path, const HomeTarget *t,
-                HomeInstall *out, char *err, size_t errn) {
+bool home_check(const char *base_path, const char *update_path, const char *keys_path, int app_idx,
+                const HomeTarget *t, HomeInstall *out, char *err, size_t errn) {
     if (!patches_ready(err, errn)) return false;
     Job *j = calloc(1, sizeof(Job));
     if (!j) { snprintf(err, errn, "Not enough memory."); return false; }
     HomeWhere where = t->where;
-    bool opened = job_open(base_path, update_path, keys_path, j, err, errn), ok = opened && job_target(j, t, err, errn);
+    bool opened = job_open(base_path, update_path, keys_path, app_idx, j, err, errn), ok = opened && job_target(j, t, err, errn);
     int64_t room = -1;
     if (ok && home_open(where)) {
         int64_t unused;
@@ -3135,11 +3144,12 @@ bool home_check(const char *base_path, const char *update_path, const char *keys
     return ok;
 }
 
-bool home_install(const char *base_path, const char *update_path, const char *keys_path, const HomeTarget *t,
-                  const uint8_t *icon, size_t icon_n, ProgressFn cb, HomeInstall *out, char *err, size_t errn) {
+bool home_install(const char *base_path, const char *update_path, const char *keys_path, int app_idx,
+                  const HomeTarget *t, const uint8_t *icon, size_t icon_n, ProgressFn cb, HomeInstall *out, char *err,
+                  size_t errn) {
     HomeWhere where = t->where;
     g_store_languages = t->store_languages;
-    if (!home_check(base_path, update_path, keys_path, t, NULL, err, errn)) return false;
+    if (!home_check(base_path, update_path, keys_path, app_idx, t, NULL, err, errn)) return false;
     if (plat_signature_patches() != 1) {
         int rc = plat_signature_patches_set(true);
         if (plat_signature_patches() != 1) {
@@ -3151,7 +3161,7 @@ bool home_install(const char *base_path, const char *update_path, const char *ke
     }
     Job *j = calloc(1, sizeof(Job));
     if (!j) { snprintf(err, errn, "Not enough memory."); return false; }
-    if (!job_open(base_path, update_path, keys_path, j, err, errn)) { free(j); return false; }
+    if (!job_open(base_path, update_path, keys_path, app_idx, j, err, errn)) { free(j); return false; }
     if (!job_target(j, t, err, errn)) {
         job_close(j);
         free(j);

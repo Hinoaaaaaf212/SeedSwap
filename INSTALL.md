@@ -43,6 +43,7 @@ Start kaiHEN every time you turn the console on.
    (`game.nsp/00`, `01`, ...). You can also add extra dump folders (for example `dump_dirs=/games` or a
    comma-separated list) in `SD:/config/seedswap/config.ini`.
 3. In SeedSwap, open **Convert**, pick the game and press **A**. Its update goes in too.
+    - If the dump holds several games, SeedSwap asks which one to add. You can also add all of them.
    - To add a DLC, pick it and press **A**. A game can have up to 100. Press A again to remove one.
    - To add all of a game's DLC at once, pick one of its DLC, press **A**, then **X**. Afterwards
      SeedSwap offers to delete the DLC dumps. Keep them if you'll update the game here later.
@@ -80,6 +81,7 @@ the ban warning at the top first.
    start kaiHEN, open SeedSwap and do step 2 again.
 4. Start the game from HOME.
 
+- If a dump holds several games, SeedSwap asks which one to add, or all of them. Each gets its own HOME entry.
 - A Switch 2 game needs the signature of a Switch 2 game installed on the console. Add that one as a host first
   (**-** in **Library**). A game with its Switch 2 Edition installed works too, and you don't have to add it. If
   SeedSwap can't read the Edition, hold R while you start it, open SeedSwap from there once and try again.
@@ -100,7 +102,8 @@ A game can go on HOME straight from a computer.
 
 1. Connect the console to the computer with a USB cable, open SeedSwap's **USB** page and press **A**.
 2. On the computer, copy the game into **Add Home (SD)** or **Add Home (Internal)** (system memory):
-   a `.nup`, `.nsd`, `.nsp`, `.nsz`, `.xci` or `.xcz`. Copy its update and DLC with it.
+   a `.nup`, `.nsd`, `.nsp`, `.nsz`, `.xci` or `.xcz`. Copy its update and DLC with it. If it holds
+   several games, SeedSwap asks which one to add, and deletes the file only once they're all on HOME.
 3. Wait for the page to say the game is on HOME, then start it from HOME.
 
 A `.nup` goes on HOME as it arrives. The other dumps are copied to the SD card first, then go on HOME
