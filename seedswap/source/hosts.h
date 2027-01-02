@@ -52,6 +52,21 @@ bool npdm_for_game(const uint8_t *host, size_t hn, const uint8_t *game, size_t g
 
 bool hosts_npdm(const Host *h, uint8_t **out, size_t *n, char *err, size_t errn);
 int hosts_import(HostSet *s);
+
+typedef enum { COVERS_ITSELF, COVERS_SOME, COVERS_MOST } Coverage;
+typedef enum { SIG_FROM_CONSOLE, SIG_FROM_DUMP, SIG_FROM_HOME } SigFrom;
+typedef struct {
+    uint64_t id;
+    bool s2;
+    SigFrom from;
+    Coverage covers;
+    char name[64];
+    char host[64];
+    uint8_t info[0x1a4];
+} Signature;
+
+int hosts_signatures(const HostSet *s, Signature **out, int *cap);
+bool hosts_signature_remove(const Signature *sig, char *err, size_t errn);
 void hosts_forget_asked(uint64_t id);
 void hosts_mark_stale(uint64_t id);
 bool hosts_request(const Host *h);

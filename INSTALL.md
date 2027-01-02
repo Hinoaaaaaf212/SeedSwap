@@ -85,7 +85,8 @@ the ban warning at the top first.
   (**-** in **Library**). A game with its Switch 2 Edition installed works too, and you don't have to add it. If
   SeedSwap can't read the Edition, hold R while you start it, open SeedSwap from there once and try again.
 - A dump with its own signature (some `.nsd` and `.nup` files) needs no host. Once it's on HOME, SeedSwap keeps
-  its signature and can use it for your other games of the same console.
+  its signature and can use it for your other games of the same console. To see or remove the signatures it
+  keeps, open **Hosts** (**-** in **Library**) and press **Y**.
 - It starts only while kaiHEN runs. If it doesn't start after a restart, open SeedSwap once, then start
   the game.
 - It works next to [sw2-home-tiles](https://github.com/ItsNerisma/sw2-home-tiles). Restart the console after you add

@@ -476,6 +476,118 @@ static bool kept_same(const Host *h, const uint8_t *npdm, size_t nn, const uint8
     return same;
 }
 
+static bool signature_read(const char *folder, uint8_t info[0x1a4], uint8_t **npdm, size_t *n) {
+    char p[160], why[120];
+    uint64_t id;
+    void *a = NULL, *b = NULL;
+    size_t in = 0;
+    if (!parse_id(folder, &id)) return false;
+    snprintf(p, sizeof(p), "%s/%s/codeinfo.bin", HOSTS_DIR, folder);
+    bool ok = read_blob(VFS_SD, p, 0x1000, &a, &in) && in == 0x1a4;
+    snprintf(p, sizeof(p), "%s/%s/main.npdm", HOSTS_DIR, folder);
+    ok = ok && read_blob(VFS_SD, p, 0x10000, &b, n) &&
+         npdm_acid_key_bits(b, *n) == (id >> 56 == 0x04 ? 3072u : 2048u) && npdm_host_ok(b, *n, id, a, in, why, sizeof(why));
+    if (ok) {
+        memcpy(info, a, in);
+        *npdm = b;
+    } else {
+        free(b);
+    }
+    free(a);
+    return ok;
+}
+
+static Coverage signature_covers(const uint8_t *npdm, size_t n, uint64_t id) {
+    NpdmView v;
+    if (!npdm_view(npdm, n, &v)) return COVERS_ITSELF;
+    uint64_t low = rd64(v.acid + v.hdr + 0x10), high = rd64(v.acid + v.hdr + 0x18);
+    uint64_t first = id >> 56 << 56, last = first | 0xffffffffffffull;
+    if (high - low < 0x10000) return COVERS_ITSELF;
+    if (low < first) low = first;
+    if (high > last) high = last;
+    return high > low && high - low >= (last - first) / 4 * 3 ? COVERS_MOST : COVERS_SOME;
+}
+
+static int signature_order(const void *a, const void *b) {
+    const Signature *x = a, *y = b;
+    return x->s2 != y->s2 ? (int)x->s2 - (int)y->s2 : strcasecmp(x->name, y->name);
+}
+
+int hosts_signatures(const HostSet *s, Signature **out, int *cap) {
+    VfsEntry *ents = NULL;
+    int count = 0, n = 0;
+    if (vfs_list(VFS_SD, HOSTS_DIR, &ents, &count) != 0) count = 0;
+    for (int i = 0; i < count; i++) {
+        Signature x = {0};
+        uint8_t *npdm = NULL;
+        size_t size = 0;
+        if (!ents[i].is_dir || !signature_read(ents[i].name, x.info, &npdm, &size)) continue;
+        parse_id(ents[i].name, &x.id);
+        x.s2 = x.id >> 56 == 0x04;
+        x.covers = signature_covers(npdm, size, x.id);
+        free(npdm);
+        char p[160], from[64] = "", own[8] = "";
+        snprintf(p, sizeof(p), "%s/%s/host.ini", HOSTS_DIR, ents[i].name);
+        char *ini = read_text(VFS_SD, p, 4096);
+        if (ini) {
+            ini_get(ini, "name", x.name, sizeof(x.name));
+            ini_get(ini, "npdm_from", from, sizeof(from));
+            ini_get(ini, "signature", own, sizeof(own));
+        }
+        free(ini);
+        if (!x.name[0]) hosts_hex(x.id, x.name);
+        x.from = strcmp(from, "HOME install") ? SIG_FROM_CONSOLE : !strcmp(own, "own") ? SIG_FROM_DUMP : SIG_FROM_HOME;
+        for (int k = 0; k < s->count; k++)
+            if (s->list[k].id == x.id || s->list[k].run == x.id) snprintf(x.host, sizeof(x.host), "%s", s->list[k].name);
+        int at = 0;
+        while (at < n && memcmp((*out)[at].info, x.info, sizeof(x.info))) at++;
+        if (at < n) {
+            Signature *y = &(*out)[at];
+            if (!x.host[0]) memcpy(x.host, y->host, sizeof(x.host));
+            if (x.from < y->from) *y = x;
+            else memcpy(y->host, x.host, sizeof(y->host));
+        } else if (grow(out, cap, n + 1, sizeof(**out))) {
+            (*out)[n++] = x;
+        }
+    }
+    free(ents);
+    if (n > 1) qsort(*out, (size_t)n, sizeof(**out), signature_order);
+    return n;
+}
+
+bool hosts_signature_remove(const Signature *sig, char *err, size_t errn) {
+    static const char *const FILES[] = {"codeinfo.bin", "main.npdm", "host.ini"};
+    VfsEntry *ents = NULL;
+    int count = 0;
+    bool ok = true;
+    if (vfs_list(VFS_SD, HOSTS_DIR, &ents, &count) != 0) count = 0;
+    for (int i = 0; ok && i < count; i++) {
+        uint8_t info[0x1a4], *npdm = NULL;
+        size_t n = 0;
+        uint64_t id;
+        char p[160];
+        if (!ents[i].is_dir || !signature_read(ents[i].name, info, &npdm, &n)) continue;
+        free(npdm);
+        if (memcmp(info, sig->info, sizeof(info))) continue;
+        for (int k = 0; ok && k < 3; k++) {
+            snprintf(p, sizeof(p), "%s/%s/%s", HOSTS_DIR, ents[i].name, FILES[k]);
+            if (vfs_stat(VFS_SD, p, NULL, NULL) == 0 && vfs_delete(VFS_SD, p) != 0) {
+                snprintf(err, errn, "SD:%s couldn't be deleted: %s", p, vfs_last_error());
+                ok = false;
+            }
+        }
+        snprintf(p, sizeof(p), "%s/%s", HOSTS_DIR, ents[i].name);
+        VfsEntry *left = NULL;
+        int rest = -1;
+        if (ok && vfs_list(VFS_SD, p, &left, &rest) == 0 && !rest) vfs_rmtree(VFS_SD, p);
+        free(left);
+        if (parse_id(ents[i].name, &id)) hosts_forget_asked(id);
+        app_log("%ssignature of %s: SD:%s %s", ok ? "" : "ERROR ", sig->name, p, ok ? "deleted" : "not deleted");
+    }
+    free(ents);
+    return ok;
+}
+
 static uint64_t *g_refused;
 static int g_refused_count, g_refused_cap;
 

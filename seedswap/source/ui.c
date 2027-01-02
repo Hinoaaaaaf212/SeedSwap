@@ -47,7 +47,7 @@ static const Color SEL_RING[] = {HEX(0x3ddc97), HEX(0x40d9c6), HEX(0x4cc3ff), HE
 
 enum { TAB_LIBRARY, TAB_CONVERT, TAB_HOME, TAB_SAVES, TAB_MODS, TAB_MTP, TAB_LOG, TAB_COUNT };
 static const char *TAB_NAMES[TAB_COUNT] = {"Library", "Convert", "HOME", "Saves", "Mods", "USB", "Log"};
-typedef enum { DLG_NONE, DLG_CONFIRM, DLG_MESSAGE, DLG_PROGRESS, DLG_CHOOSE, DLG_USERS, DLG_HOSTS, DLG_HOMESTYLE,
+typedef enum { DLG_NONE, DLG_CONFIRM, DLG_MESSAGE, DLG_PROGRESS, DLG_CHOOSE, DLG_USERS, DLG_HOSTS, DLG_SIGNATURES, DLG_HOMESTYLE,
                DLG_ICONS, DLG_HOME_PICK, DLG_HOME_ACTION, DLG_LINK, DLG_DLC_PICK, DLG_UPDATE, DLG_APP_PICK } DlgKind;
 #define APP_PICK_MAX 16
 typedef struct {
@@ -60,7 +60,8 @@ enum { APP_PICK_CONVERT, APP_PICK_HOME };
 typedef struct { int game; uint64_t home; } DlcPlace;
 typedef enum {
     ACT_NONE, ACT_SWITCH, ACT_BACKUP, ACT_RESTORE, ACT_COMPAT, ACT_COMPAT_REVERT, ACT_DLC_ADD, ACT_DLC_REMOVE, ACT_CONVERT,
-    ACT_DELETE_DUMPS, ACT_SET_USER, ACT_ADD_HOST, ACT_REMOVE_HOST, ACT_MOVE, ACT_HOME_ADD, ACT_HOME_REMOVE, ACT_HOME_MOVE,
+    ACT_DELETE_DUMPS, ACT_SET_USER, ACT_ADD_HOST, ACT_REMOVE_HOST, ACT_REMOVE_SIGNATURE, ACT_MOVE, ACT_HOME_ADD, ACT_HOME_REMOVE,
+    ACT_HOME_MOVE,
     ACT_HOME_CLEAN, ACT_HOME_DLC, ACT_HOME_UPDATE_PROMPT, ACT_HOME_RESTORE_LIST, ACT_HOME_REPAIR, ACT_MODS_APPLY,
     ACT_DELETE_GAME, ACT_ADOPT, ACT_LINK, ACT_MTP_STOP
 } Action;
@@ -197,6 +198,8 @@ static struct {
     int user_count, user_sel;
     HostRow *host_rows;
     int host_row_count, host_row_cap, host_sel, host_top;
+    Signature *sigs;
+    int sig_count, sig_cap, sig_s1, sig_sel, sig_top;
     AppEntry *apps;
     int app_count;
     ModSet *mod_sets;
@@ -740,6 +743,31 @@ static void host_line(int i, char *out, size_t n) {
              L->play_user_set && !h->user_save ? "  \xe2\x80\xa2  no save for the play user yet" : "");
 }
 
+static int sig_row(int i) { return i + (i < U.sig_s1 ? 1 : 2); }
+
+static void sig_header(Rect row, bool s2) {
+    int n = s2 ? U.sig_count - U.sig_s1 : U.sig_s1;
+    gfx_text(FONT_BODY_BOLD, row.x, row.y + 4, C_ACCENT, s2 ? "Switch 2" : "Switch 1");
+    gfx_text_ellipsis(FONT_SMALL, row.x, row.y + 28, row.w, C_DIM,
+                      n ? (s2 ? "These can sign Switch 2 games." : "These can sign Switch 1 games.")
+                      : s2 ? "None yet. Add a Switch 2 host, or a .nsd or .nup with its own signature."
+                           : "None yet. Add a Switch 1 host, or a dump with its own signature.");
+}
+
+static void sig_card(Rect row, int i) {
+    static const char *const FROM[] = {"From an installed game", "From a dump", "From a game on HOME"};
+    static const char *const COVERS[] = {"Only itself", "Some games", "Most games"};
+    const Signature *s = &U.sigs[i];
+    Color c = s->covers == COVERS_MOST ? C_ACCENT : s->covers == COVERS_SOME ? C_TEXT : C_FAINT;
+    int tw = gfx_text_width(FONT_SMALL, COVERS[s->covers]) + 22;
+    char sub[160];
+    card_row(row, i == U.sig_sel, false);
+    gfx_text_ellipsis(FONT_BODY_BOLD, row.x + 16, row.y + 4, row.w - tw - 40, C_TEXT, s->name);
+    snprintf(sub, sizeof(sub), "%s%s", FROM[s->from], s->host[0] ? "  \xe2\x80\xa2  used by a host" : "");
+    gfx_text_ellipsis(FONT_SMALL, row.x + 16, row.y + 28, row.w - tw - 40, C_DIM, sub);
+    pill(row.x + row.w - tw - 12, row.y + 12, COVERS[s->covers], tint(c, 40), c);
+}
+
 static bool home_code_only(const HomeInstall *h);
 static bool dlc_place_has(const DlcPlace *p, uint64_t dlc);
 static const char *dlc_place_name(const DlcPlace *p);
@@ -806,6 +834,7 @@ static void draw_dialog(void) {
     int body_h = U.dlg == DLG_PROGRESS ? 96 : U.dlg == DLG_CHOOSE ? 58 * U.plan.count + 40
                : U.dlg == DLG_USERS ? user_pitch() * U.user_count + 40 + 66
                : U.dlg == DLG_HOSTS ? 58 * (U.host_row_count < HOST_ROWS ? U.host_row_count : HOST_ROWS) + 40
+               : U.dlg == DLG_SIGNATURES ? 58 * (U.sig_count + 2 < HOST_ROWS ? U.sig_count + 2 : HOST_ROWS) + 40
                : U.dlg == DLG_HOMESTYLE ? 58 * hs_rows() + 40
                : U.dlg == DLG_ICONS ? 58 * (U.icon_count < HOST_ROWS ? U.icon_count : HOST_ROWS) + 40
                : U.dlg == DLG_HOME_PICK ? 58 * (U.home_pick_count < HOST_ROWS ? U.home_pick_count : HOST_ROWS) + 40
@@ -1118,8 +1147,26 @@ static void draw_dialog(void) {
             bx -= 28 + hint_w("X", "Remove");
             hint(bx, by, "X", "Remove");
         }
+        bx -= 28 + hint_w("Y", "Signatures");
+        hint(bx, by, "Y", "Signatures");
         bx -= 28 + hint_w("A", "Choose");
         hint(bx, by, "A", "Choose");
+        return;
+    }
+    if (U.dlg == DLG_SIGNATURES) {
+        gfx_text(FONT_SMALL, r.x + pad, y, C_DIM, "Add to HOME signs a game with one of these if it has none of its own.");
+        for (int k = 0; k < HOST_ROWS && U.sig_top + k < U.sig_count + 2; k++) {
+            int at = U.sig_top + k;
+            Rect row = {r.x + pad, y + 32 + 58 * k, w - pad * 2, 52};
+            if (!at || at == U.sig_s1 + 1) sig_header(row, at > 0);
+            else sig_card(row, at - (at <= U.sig_s1 ? 1 : 2));
+        }
+        bx -= hint_w("B", "Back");
+        hint(bx, by, "B", "Back");
+        if (U.sig_count) {
+            bx -= 28 + hint_w("X", "Remove");
+            hint(bx, by, "X", "Remove");
+        }
         return;
     }
     if (U.dlg == DLG_USERS) {
@@ -1180,7 +1227,7 @@ static void draw_dialog(void) {
                        : U.act == ACT_MTP_STOP ? "Stop"
                        : U.act == ACT_DELETE_DUMPS || U.act == ACT_DELETE_GAME || U.act == ACT_HOME_CLEAN ? "Delete"
                        : U.act == ACT_SET_USER ? "Choose"
-                       : U.act == ACT_REMOVE_HOST ? "Remove"
+                       : U.act == ACT_REMOVE_HOST || U.act == ACT_REMOVE_SIGNATURE ? "Remove"
                        : U.act == ACT_ADD_HOST ? "Set up" : U.act == ACT_MOVE ? "Move"
                        : U.act == ACT_MODS_APPLY ? (mods_on(&U.mod_sets[U.act_arg])
                                                         ? (row_kaihen(U.act_arg) ? "Copy" : "Build in") : "Take off")
@@ -2284,6 +2331,13 @@ static void run_action(void) {
         else message(C_BAD, "Not removed", "%s", err);
         break;
     }
+    case ACT_REMOVE_SIGNATURE: {
+        const Signature *s = &U.sigs[U.act_arg];
+        if (hosts_signature_remove(s, err, sizeof(err)))
+            message(C_ACCENT, "Signature removed", "SeedSwap won't sign other games with %s anymore.", s->name);
+        else message(C_BAD, "Not removed", "%s", err);
+        break;
+    }
     case ACT_MOVE: {
         char name[128], host[64];
         snprintf(name, sizeof(name), "%s", L->games[U.act_arg].name);
@@ -2726,6 +2780,42 @@ static void remove_host_confirm(void) {
     snprintf(U.dlg_body, sizeof(U.dlg_body), "%s\n\nAfter this, Add to HOME can't use its signature. The game itself, "
              "its save and your library stay.\n\nYou can add it again while the game is on the console. If it's on a game card, "
              "put the card in first.", U.lib.hs.list[i].name);
+}
+
+static void sigs_scroll(void) {
+    int at = U.sig_count ? sig_row(U.sig_sel) : 0;
+    if (U.sig_sel == 0 || U.sig_sel == U.sig_s1) at--;
+    if (at < 0) at = 0;
+    if (at < U.sig_top) U.sig_top = at;
+    if (U.sig_count && sig_row(U.sig_sel) >= U.sig_top + HOST_ROWS) U.sig_top = sig_row(U.sig_sel) - HOST_ROWS + 1;
+}
+
+static void open_signatures(int sel) {
+    U.sig_count = hosts_signatures(&U.lib.hs, &U.sigs, &U.sig_cap);
+    U.sig_s1 = 0;
+    while (U.sig_s1 < U.sig_count && !U.sigs[U.sig_s1].s2) U.sig_s1++;
+    U.sig_sel = sel < U.sig_count ? sel : 0;
+    U.sig_top = 0;
+    sigs_scroll();
+    U.dlg = DLG_SIGNATURES;
+    U.dlg_color = C_ACCENT;
+    snprintf(U.dlg_title, sizeof(U.dlg_title), "Signatures");
+}
+
+static void remove_signature_confirm(void) {
+    if (!U.sig_count) return;
+    const Signature *s = &U.sigs[U.sig_sel];
+    if (s->host[0]) {
+        message(C_WARN, "Can't remove it", "%s is a host and uses this signature. Remove the host first.", s->host);
+        return;
+    }
+    U.act = ACT_REMOVE_SIGNATURE;
+    U.act_arg = U.sig_sel;
+    U.dlg = DLG_CONFIRM;
+    U.dlg_color = C_WARN;
+    snprintf(U.dlg_title, sizeof(U.dlg_title), "Remove this signature?");
+    snprintf(U.dlg_body, sizeof(U.dlg_body), "%s\n\nAfter this, Add to HOME can't use it. Games already on HOME keep "
+             "working.\n\nTo get it back, add the game to HOME or to Hosts again.", s->name);
 }
 
 static void hosts_choose(void) {
@@ -5447,7 +5537,16 @@ bool ui_input(uint64_t b) {
         if (U.host_sel >= U.host_top + HOST_ROWS) U.host_top = U.host_sel - HOST_ROWS + 1;
         if (b & BTN_A) hosts_choose();
         else if (b & BTN_X) remove_host_confirm();
+        else if (b & BTN_Y) open_signatures(0);
         else if (b & BTN_B) U.dlg = DLG_NONE;
+        return true;
+    }
+    if (U.dlg == DLG_SIGNATURES) {
+        int dy = (b & BTN_DOWN ? 1 : 0) - (b & BTN_UP ? 1 : 0);
+        if (dy && U.sig_count) U.sig_sel = (U.sig_sel + dy + U.sig_count) % U.sig_count;
+        if (dy) sigs_scroll();
+        if (b & BTN_X) remove_signature_confirm();
+        else if (b & BTN_B) open_hosts();
         return true;
     }
     if (U.dlg == DLG_USERS) {
@@ -5595,6 +5694,7 @@ bool ui_input(uint64_t b) {
             home_add_text();
         } else if (b & BTN_B) {
             bool back = U.act == ACT_SET_USER, back_hosts = U.act == ACT_ADD_HOST || U.act == ACT_REMOVE_HOST;
+            bool back_sigs = U.act == ACT_REMOVE_SIGNATURE;
             bool was_convert = U.act == ACT_CONVERT;
             int sel = U.host_sel, top = U.host_top;
             U.dlg = DLG_NONE;
@@ -5608,6 +5708,7 @@ bool ui_input(uint64_t b) {
             if (queued) home_queue_skip();
             if (back) open_users_at(U.users[U.user_sel].hex);
             if (back_hosts) { open_hosts(); U.host_sel = sel; U.host_top = top; }
+            if (back_sigs) open_signatures(U.act_arg);
         }
         return true;
     }
