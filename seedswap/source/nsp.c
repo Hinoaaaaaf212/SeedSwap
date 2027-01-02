@@ -7,6 +7,7 @@
 #include <string.h>
 #include <strings.h>
 
+#include "nsdpkg.h"
 #include "nup.h"
 #include "util.h"
 
@@ -86,7 +87,8 @@ static void parse_file_name(NspInfo *n) {
 }
 
 bool nsp_is_dump(const char *f) {
-    return ends_with(f, ".nsp") || ends_with(f, ".nsz") || ends_with(f, ".xci") || ends_with(f, ".xcz") || ends_with(f, ".nup");
+    return ends_with(f, ".nsp") || ends_with(f, ".nsz") || ends_with(f, ".xci") || ends_with(f, ".xcz") || ends_with(f, ".nup") ||
+           ends_with(f, ".nsd");
 }
 
 static void scan_dir(const char *dir, NspInfo **out, int *cap, int *count) {
@@ -103,7 +105,7 @@ static void scan_dir(const char *dir, NspInfo **out, int *cap, int *count) {
         snprintf(n.path, sizeof(n.path), "%s/%s", strcmp(dir, "/") ? dir : "", e[i].name);
         n.size = e[i].size;
         parse_file_name(&n);
-        if (!strcmp(n.container, ".nup")) nsp_inspect(&n);
+        if (!strcmp(n.container, ".nup") || !strcmp(n.container, ".nsd")) nsp_inspect(&n);
         if (grow(out, cap, *count + 1, sizeof(NspInfo))) (*out)[(*count)++] = n;
     }
     free(e);
@@ -213,10 +215,32 @@ static uint32_t nup_edition_code(const NupFolders *t, uint32_t root) {
     return nup_folder(t, one, "exefs");
 }
 
+static int file_read(void *user, uint64_t off, void *buf, size_t n) {
+    size_t got = 0;
+    return vfs_read(user, (int64_t)off, buf, n, &got) == 0 && got == n ? 0 : -1;
+}
+
+static bool nsd_inspect(NspInfo *n, VfsFile *f) {
+    NsdInfo in;
+    if (!nsdpkg_info(file_read, f, (uint64_t)vfs_size(f), &in, n->err, sizeof(n->err))) return false;
+    n->title_id = in.game ? in.app_id : in.addon_id;
+    n->kind = in.game ? NSP_BASE : NSP_DLC;
+    n->with_update = in.update;
+    n->addons = in.game ? in.addons : 0;
+    n->ncas = in.contents;
+    snprintf(n->version, sizeof(n->version), "v%u", in.game ? in.version : in.addon_version);
+    return n->ok = true;
+}
+
 bool nsp_inspect(NspInfo *n) {
     n->inspected = true;
     VfsFile *f = vfs_open(VFS_SD, n->path, false);
     if (!f) { snprintf(n->err, sizeof(n->err), "cannot open: %s", vfs_last_error()); return false; }
+    if (nsd_is_name(n->path)) {
+        bool read = nsd_inspect(n, f);
+        vfs_close(f);
+        return read;
+    }
     uint8_t h[0x400];
     size_t got = 0;
     bool ok = vfs_read(f, 0, h, sizeof(h), &got) == 0 && got == sizeof(h) && !memcmp(h, "PFS0", 4);

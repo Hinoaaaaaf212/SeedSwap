@@ -8,6 +8,7 @@
 
 #include "compat/nsofile.h"
 #include "crypto.h"
+#include "nsdpkg.h"
 #include "stb_cfg.h"
 
 static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
@@ -28,8 +29,8 @@ static void gb(uint64_t n, char *out, size_t sz) {
 }
 
 const char *pkg_kind_name(int kind) {
-    static const char *N[] = {".nsp", ".nsz", ".xci", ".xcz"};
-    return kind >= 0 && kind < 4 ? N[kind] : "dump";
+    static const char *N[] = {".nsp", ".nsz", ".xci", ".xcz", ".nsd"};
+    return kind >= 0 && kind < 5 ? N[kind] : "dump";
 }
 
 static bool room(void *list, int *cap, int need, size_t size) {
@@ -57,6 +58,10 @@ static bool add_entry(Pkg *p, const char *name, uint64_t offset, uint64_t size) 
     e->size = size;
     e->ncz = ends_with(name, ".ncz");
     return true;
+}
+
+PkgEntry *pkg_entry_add(Pkg *p, const char *name) {
+    return add_entry(p, name, 0, 0) ? &p->entries[p->count - 1] : NULL;
 }
 
 static bool read_pfs0(Pkg *p, char *err, size_t errn) {
@@ -274,6 +279,7 @@ bool nca_open(Pkg *p, int entry, Nca *n, char *err, size_t errn) {
     }
     n->pkg = p;
     n->e = &p->entries[entry];
+    if (p->nsd && !nsdpkg_prepare(p->nsd, entry, err, errn)) return false;
     bool plain = false;
     if (!header_of(p, n->e, n->header, &plain)) {
         if (!p->have_header_key)
@@ -300,6 +306,7 @@ bool nca_open(Pkg *p, int entry, Nca *n, char *err, size_t errn) {
 
 void nca_close(Nca *n) {
     if (n->ncz) ncz_close(n->ncz);
+    if (n->pkg && n->pkg->nsd) nsdpkg_release(n);
     memset(n, 0, sizeof(*n));
 }
 
@@ -507,6 +514,10 @@ static Pkg *open_pkg(PkgReadFn read, void *user, uint64_t size, const char *keys
     if (!memcmp(head, "PFS0", 4)) {
         if (!read_pfs0(p, err, errn)) goto fail;
         p->kind = PKG_NSP;
+        bool nsd = false;
+        for (int i = 0; i < p->count; i++) nsd |= ends_with(p->entries[i].name, ".ncd");
+        if (nsd && !nsdpkg_open(p, err, errn)) goto fail;
+        size = p->size;
     } else {
         uint8_t h2[0x200];
         uint64_t base = !memcmp(head + 0x100, "HEAD", 4) ? 0
@@ -515,7 +526,7 @@ static Pkg *open_pkg(PkgReadFn read, void *user, uint64_t size, const char *keys
             if (!memcmp(head, "PK", 2) || !memcmp(head, "Rar!", 4) || !memcmp(head, "7z\xbc\xaf\x27\x1c", 6))
                 snprintf(err, errn, "This is an archive (zip, rar or 7z). Unpack it and use the .nsp, .nsz, .xci or "
                          ".xcz inside.");
-            else snprintf(err, errn, "This is not a game dump (.nsp, .nsz, .xci or .xcz).");
+            else snprintf(err, errn, "This is not a game dump (.nsp, .nsz, .xci, .xcz or .nsd).");
             goto fail;
         }
         if (!read_xci(p, base, err, errn)) goto fail;
@@ -551,6 +562,10 @@ static Pkg *open_pkg(PkgReadFn read, void *user, uint64_t size, const char *keys
         PkgEntry *e = &p->entries[i];
         if (!ends_with(e->name, ".nca") && !e->ncz) continue;
         ncas++;
+        if (p->nsd) {
+            opened++;
+            continue;
+        }
         uint8_t h[0xc00];
         if (!header_of(p, e, h, &e->plain)) continue;
         opened++;
@@ -605,6 +620,7 @@ void pkg_close(Pkg *p) {
     if (p->tickets) memset(p->tickets, 0, (size_t)p->ticket_cap * sizeof(PkgTicket));
     free(p->tickets);
     free(p->entries);
+    nsdpkg_close(p->nsd);
     memset(p, 0, sizeof(*p));
     free(p);
 }

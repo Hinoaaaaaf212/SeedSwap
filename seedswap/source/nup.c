@@ -729,6 +729,7 @@ bool nup_control(const Nup *n, const NupTitle *t, NupControl *out) {
     out->publisher.data = field(b, size, 6, &out->publisher.size);
     out->names.data = field(b, size, 9, &out->names.size);
     out->icons.data = field(b, size, 10, &out->icons.size);
+    out->codeinfo.data = field(b, size, NUP_TLV_CODEINFO, &out->codeinfo.size);
     return true;
 }
 

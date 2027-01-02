@@ -44,9 +44,11 @@ typedef struct {
     uint32_t size;
 } NupField;
 
+#define NUP_TLV_CODEINFO 0x000B
+
 typedef struct {
     uint8_t *record;
-    NupField nacp, version, name, publisher, icon, names, icons;
+    NupField nacp, version, name, publisher, icon, names, icons, codeinfo;
 } NupControl;
 
 bool nup_control(const Nup *n, const NupTitle *t, NupControl *out);

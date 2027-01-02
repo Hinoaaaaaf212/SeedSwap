@@ -9,7 +9,7 @@
 typedef int (*PkgReadFn)(void *user, uint64_t off, void *buf, size_t n);
 
 
-enum { PKG_NSP, PKG_NSZ, PKG_XCI, PKG_XCZ };
+enum { PKG_NSP, PKG_NSZ, PKG_XCI, PKG_XCZ, PKG_NSD };
 enum { META_APPLICATION = 0x80, META_PATCH = 0x81, META_AOC = 0x82 };
 enum { CONTENT_META = 0, CONTENT_PROGRAM = 1, CONTENT_DATA = 2, CONTENT_CONTROL = 3 };
 enum { NCA_PROGRAM = 0, NCA_META = 1, NCA_CONTROL = 2, NCA_MANUAL = 3, NCA_DATA = 4, NCA_PUBLIC_DATA = 5 };
@@ -24,7 +24,10 @@ typedef struct {
     uint64_t program_id;
     uint8_t rights_id[16];
     int key_generation;
+    const uint8_t *code_info;
 } PkgEntry;
+
+typedef struct NsdPkg NsdPkg;
 
 typedef struct {
     uint8_t id[16];
@@ -63,11 +66,13 @@ typedef struct Pkg {
     char *keys;
     uint8_t header_key[32];
     bool have_header_key;
+    NsdPkg *nsd;
 } Pkg;
 
 Pkg *pkg_open(PkgReadFn read, void *user, uint64_t size, const char *keys_text, char *err, size_t errn);
 Pkg *pkg_open_loose(PkgReadFn read, void *user, uint64_t size, const char *keys_text, char *err, size_t errn);
 void pkg_close(Pkg *p);
+PkgEntry *pkg_entry_add(Pkg *p, const char *name);
 const char *pkg_kind_name(int kind);
 void pkg_describe(const Pkg *p, char *out, size_t n);
 const PkgMeta *pkg_meta(const Pkg *p, int type, int nth);

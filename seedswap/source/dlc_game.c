@@ -13,6 +13,7 @@
 #include "crypto.h"
 #include "dlcpkg.h"
 #include "dumpcheck.h"
+#include "nsdpkg.h"
 #include "nup.h"
 #include "stage.h"
 
@@ -629,6 +630,13 @@ static bool dlc_add_set(const char *const *paths, int npaths, bool strict, const
     for (int k = 0; k < npaths; k++) {
         const char *base = strrchr(paths[k], '/');
         const char *short_name = base ? base + 1 : paths[k];
+        if (nsd_is_name(paths[k])) {
+            char e[400];
+            snprintf(e, sizeof(e), "%s is an .nsd: DLC in an .nsd only works for games on HOME.", short_name);
+            if (strict) { snprintf(err, errn, "%s", e); goto out; }
+            skip_note(out, e);
+            continue;
+        }
         if (cb && npaths > 1) cb(0.01f + 0.02f * (float)k / (float)npaths, "Reading the add-on content…");
         VfsFile *nf = stream_nup ? NULL : vfs_open(VFS_SD, paths[k], false);
         if (!stream_nup && !nf) {
