@@ -123,10 +123,17 @@ bool npdm_signs_header(const uint8_t *npdm, size_t n, const uint8_t *header) {
     return rsa2048_pss_sha256_verify_digest(v.acid + v.key, header + 0x100, digest);
 }
 
-bool npdm_acid_covers(const uint8_t *npdm, size_t n, uint64_t id) {
+bool npdm_acid_ids(const uint8_t *npdm, size_t n, uint64_t *lowest, uint64_t *highest) {
     NpdmView v;
-    if (!npdm_view(npdm, n, &v) || !id) return false;
-    return id >= rd64(v.acid + v.hdr + 0x10) && id <= rd64(v.acid + v.hdr + 0x18);
+    if (!npdm_view(npdm, n, &v)) return false;
+    *lowest = rd64(v.acid + v.hdr + 0x10);
+    *highest = rd64(v.acid + v.hdr + 0x18);
+    return true;
+}
+
+bool npdm_acid_covers(const uint8_t *npdm, size_t n, uint64_t id) {
+    uint64_t lowest, highest;
+    return id && npdm_acid_ids(npdm, n, &lowest, &highest) && id >= lowest && id <= highest;
 }
 
 bool npdm_host_ok(const uint8_t *npdm, size_t n, uint64_t id, const uint8_t *info, size_t in, char *why, size_t whyn) {

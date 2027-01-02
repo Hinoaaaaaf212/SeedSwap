@@ -82,6 +82,7 @@ void save_unmount(void);
 int save_get_size(const Uid *uid, int64_t *data, int64_t *journal);
 int save_extend(const Uid *uid, int64_t data, int64_t journal);
 int save_create_device(uint64_t title, int64_t size, int64_t journal);
+int save_create_users(uint64_t title, int64_t size, int64_t journal);
 bool user_name(const Uid *uid, char *out, size_t n);
 
 typedef struct { uint64_t id; char name[64]; int platform; uint64_t edition; } AppEntry;

@@ -103,6 +103,7 @@ typedef struct {
     uint8_t *npdm;
     size_t n;
     uint8_t info[0x1a4];
+    uint64_t runs_as;
 } Donor;
 
 typedef struct {
@@ -124,7 +125,7 @@ typedef struct {
     size_t fitted_npdm_n;
     Donor own[2];
     bool device_save;
-    int64_t device_size, device_journal;
+    int64_t device_size, device_journal, user_size, user_journal;
     uint8_t *stand_game;
     size_t stand_game_n;
     unsigned stand_slots;
@@ -478,6 +479,9 @@ static bool job_open(const char *base_path, const char *update_path, const char 
         snprintf(in->display_version, sizeof(in->display_version), "%s", ctl.display_version);
         j->device_size = (int64_t)ctl.save_device;
         j->device_journal = (int64_t)ctl.save_device_journal;
+        j->user_size = (int64_t)(ctl.save_user_max > ctl.save_user ? ctl.save_user_max : ctl.save_user);
+        j->user_journal = (int64_t)(ctl.save_user_journal_max > ctl.save_user_journal ? ctl.save_user_journal_max
+                                                                                      : ctl.save_user_journal);
         j->dump_icon = ctl.icon;
         j->dump_icon_n = ctl.icon_size;
         ctl.icon = NULL;
@@ -1908,8 +1912,13 @@ static void no_donor(bool s1, bool seen, char *why, size_t whyn) {
                           "again.");
 }
 
-static bool pick_donor(const uint8_t *game, size_t gn, uint64_t room, bool s1, bool editions, Donor *d, char *why,
-                       size_t whyn) {
+static uint64_t spare_id(const uint8_t *npdm, size_t n, uint64_t game) {
+    uint64_t block = npdm_program(npdm, n) & ~0xfffull, id = block | (0x900 + (game >> 12) % 0x600);
+    return npdm_acid_covers(npdm, n, id) ? id : 0;
+}
+
+static bool pick_donor(const uint8_t *game, size_t gn, uint64_t room, bool s1, bool editions, bool spare, Donor *d,
+                       char *why, size_t whyn) {
     memset(d, 0, sizeof(*d));
     VfsEntry *ents = NULL;
     int count = 0, seen = 0;
@@ -2000,10 +2009,17 @@ static bool pick_donor(const uint8_t *game, size_t gn, uint64_t room, bool s1, b
     free(ents);
     if (d->npdm) {
         bool covers = npdm_acid_covers(d->npdm, d->n, gid);
-        app_log("HOME: donor %s (%016llx): its ACID %s %016llx%s", d->name, (unsigned long long)d->id,
-                covers ? "allows" : "does not allow", (unsigned long long)gid,
-                covers ? "" : " -- Loader will refuse the launch");
+        uint64_t lowest = 0, highest = 0;
+        npdm_acid_ids(d->npdm, d->n, &lowest, &highest);
+        app_log("HOME: donor %s (%016llx): its ACID (%016llx to %016llx) %s %016llx", d->name, (unsigned long long)d->id,
+                (unsigned long long)lowest, (unsigned long long)highest,
+                covers ? "allows" : "does not allow", (unsigned long long)gid);
         if (covers) return true;
+        if (spare && (d->runs_as = spare_id(d->npdm, d->n, gid))) {
+            app_log("HOME: %016llx will run as %016llx, which %s's ACID allows", (unsigned long long)gid,
+                    (unsigned long long)d->runs_as, d->name);
+            return true;
+        }
         free(d->npdm);
         memset(d, 0, sizeof(*d));
         not_covered(s1, why, whyn);
@@ -2021,11 +2037,15 @@ static void edition_unread(const char *name, char *why, size_t whyn) {
 
 static bool find_donor(const uint8_t *game, size_t gn, uint64_t room, bool s1, Donor *d, char *why, size_t whyn) {
     uint32_t off, size;
-    if (pick_donor(game, gn, room, s1, false, d, why, whyn)) return true;
-    if (s1 || !acid_range(game, gn, &off, &size)) return false;
     char unread[96], other[300];
+    if (pick_donor(game, gn, room, s1, false, false, d, why, whyn)) return true;
+    if (!acid_range(game, gn, &off, &size)) return false;
+    if (s1) return pick_donor(game, gn, room, s1, false, true, d, other, sizeof(other));
     lib_learn_editions(unread, sizeof(unread));
-    if (pick_donor(game, gn, room, false, true, d, other, sizeof(other))) return true;
+    if (pick_donor(game, gn, room, false, true, false, d, other, sizeof(other)) ||
+        pick_donor(game, gn, room, false, false, true, d, other, sizeof(other)) ||
+        pick_donor(game, gn, room, false, true, true, d, other, sizeof(other)))
+        return true;
     if (unread[0]) edition_unread(unread, why, whyn);
     return false;
 }
@@ -2047,7 +2067,7 @@ static bool any_host(uint64_t app, bool s1, char *why, size_t whyn) {
         ok = ok && read_blob(VFS_SD, p, 0x1000, (void **)&info, &in) && in == 0x1a4 &&
              npdm_acid_key_bits(npdm, n) == (s1 ? 2048u : 3072u) && npdm_host_ok(npdm, n, id, info, in, w, sizeof(w));
         seen |= ok;
-        covers = ok && npdm_acid_covers(npdm, n, app);
+        covers = ok && (npdm_acid_covers(npdm, n, app) || spare_id(npdm, n, app));
         free(npdm);
         free(info);
     }
@@ -2254,6 +2274,7 @@ static int donor_npdm(Nca *n, uint8_t h[0xc00], Deltas *ds, const Donor *d, uint
             goto done;
         }
     }
+    if (d->runs_as) wr64(cur + rd32(cur + 0x70) + 0x10, d->runs_as);
     uint8_t *fs = h + 0x400 + 0x200 * s.index;
     uint32_t bs = rd32(fs + 0x28), layers = rd32(fs + 0x2c);
     uint64_t ht_off = rd64(fs + 0x30), ht_size = rd64(fs + 0x38), pfs_off = rd64(fs + 0x40), pfs_size = rd64(fs + 0x48);
@@ -3191,6 +3212,11 @@ static bool job_target(Job *j, const HomeTarget *t, char *err, size_t errn) {
     j->t = *t;
     j->info.where = t->where;
     j->info.files_sd = t->files == HOME_FILES_STUB || (t->files == HOME_FILES_DUMP && t->stub_package);
+    if (j->donor.runs_as && j->info.files_sd) {
+        snprintf(err, errn, "No signature allows this game's ID, so the whole game has to be installed. Use system "
+                            "memory.");
+        return false;
+    }
     if (t->files == HOME_FILES_DUMP) return true;
     uint64_t files = 0x10000, extra = 0;
     if (t->files == HOME_FILES_LIBRARY) {
@@ -3373,6 +3399,19 @@ bool home_install(const char *base_path, const char *update_path, const char *ke
             app_log("HOME: %016llx: the device save could not be made (%s)", (unsigned long long)app, vfs_last_error());
         else
             app_log("HOME: %016llx: device save %s", (unsigned long long)app, made ? "made" : "already there");
+    }
+    if (j->donor.runs_as) {
+        int made = j->user_size > 0 ? save_create_users(j->donor.runs_as, j->user_size, j->user_journal) : 0;
+        if (made >= 0 && j->device_save) {
+            int device = save_create_device(j->donor.runs_as, j->device_size, j->device_journal);
+            made = device < 0 ? device : made + device;
+        }
+        if (made < 0)
+            app_log("HOME: %016llx: saves for %016llx could not be made (%s)", (unsigned long long)app,
+                    (unsigned long long)j->donor.runs_as, vfs_last_error());
+        else
+            app_log("HOME: %016llx: %d saves made for %016llx", (unsigned long long)app, made,
+                    (unsigned long long)j->donor.runs_as);
     }
     if (home_launch_version(app, j->info.entry_version)) app_log("HOME: launch version not set (%s)", home_last_error());
     if (home_control_invalidate(app)) app_log("HOME: name cache not cleared (%s)", home_last_error());
