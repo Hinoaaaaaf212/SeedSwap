@@ -750,8 +750,7 @@ static void sig_header(Rect row, bool s2) {
     gfx_text(FONT_BODY_BOLD, row.x, row.y + 4, C_ACCENT, s2 ? "Switch 2" : "Switch 1");
     gfx_text_ellipsis(FONT_SMALL, row.x, row.y + 28, row.w, C_DIM,
                       n ? (s2 ? "These can sign Switch 2 games." : "These can sign Switch 1 games.")
-                      : s2 ? "None yet. Add a Switch 2 host, or a .nsd or .nup with its own signature."
-                           : "None yet. Add a Switch 1 host, or a dump with its own signature.");
+                      : "None yet. SeedSwap reads them from your installed games when it needs one.");
 }
 
 static void sig_card(Rect row, int i) {
@@ -1117,7 +1116,7 @@ static void draw_dialog(void) {
     }
     if (U.dlg == DLG_HOSTS) {
         const Library *L = &U.lib;
-        gfx_text(FONT_SMALL, r.x + pad, y, C_DIM, "Your games run as the host. Pick one.");
+        gfx_text(FONT_SMALL, r.x + pad, y, C_DIM, "Library games run as the host you pick. Add to HOME doesn't need one.");
         for (int k = 0; k < HOST_ROWS && U.host_top + k < U.host_row_count; k++) {
             int i = U.host_top + k;
             Rect row = {r.x + pad, y + 32 + 58 * k, w - pad * 2, 52};
@@ -1127,8 +1126,9 @@ static void draw_dialog(void) {
                 const AppEntry *a = &U.apps[U.host_rows[i].i];
                 hosts_hex(a->id, hex);
                 gfx_text_ellipsis(FONT_BODY_BOLD, row.x + 16, row.y + 4, row.w - 32, C_TEXT, a->name[0] ? a->name : hex);
-                gfx_text_ellipsis(FONT_SMALL, row.x + 16, row.y + 28, row.w - 32, C_FAINT,
-                                  a->edition ? "Not set up yet  \xe2\x80\xa2  Switch 2 Edition" : "Not set up yet");
+                snprintf(sub, sizeof(sub), "%s  \xe2\x80\xa2  %s", a->id >> 56 == 0x04 ? "Switch 2"
+                         : a->edition ? "Switch 2 Edition" : "Switch 1", a->ours ? "Added with SeedSwap" : "Not set up yet");
+                gfx_text_ellipsis(FONT_SMALL, row.x + 16, row.y + 28, row.w - 32, C_FAINT, sub);
                 continue;
             }
             int hi = U.host_rows[i].i;
@@ -2777,9 +2777,8 @@ static void remove_host_confirm(void) {
     U.dlg = DLG_CONFIRM;
     U.dlg_color = C_WARN;
     snprintf(U.dlg_title, sizeof(U.dlg_title), "Remove this host?");
-    snprintf(U.dlg_body, sizeof(U.dlg_body), "%s\n\nAfter this, Add to HOME can't use its signature. The game itself, "
-             "its save and your library stay.\n\nYou can add it again while the game is on the console. If it's on a game card, "
-             "put the card in first.", U.lib.hs.list[i].name);
+    snprintf(U.dlg_body, sizeof(U.dlg_body), "%s\n\nThe game itself, its save and your library stay.\n\n"
+             "You can add it again while the game is on the console. If it's on a game card, put the card in first.", U.lib.hs.list[i].name);
 }
 
 static void sigs_scroll(void) {
@@ -2814,8 +2813,8 @@ static void remove_signature_confirm(void) {
     U.dlg = DLG_CONFIRM;
     U.dlg_color = C_WARN;
     snprintf(U.dlg_title, sizeof(U.dlg_title), "Remove this signature?");
-    snprintf(U.dlg_body, sizeof(U.dlg_body), "%s\n\nAfter this, Add to HOME can't use it. Games already on HOME keep "
-             "working.\n\nTo get it back, add the game to HOME or to Hosts again.", s->name);
+    snprintf(U.dlg_body, sizeof(U.dlg_body), "%s\n\nGames already on HOME keep working.\n\nIf this game is still installed, "
+             "SeedSwap can read its signature again when Add to HOME needs it.", s->name);
 }
 
 static void hosts_choose(void) {
@@ -3819,7 +3818,7 @@ static void home_add_text(void) {
     char ver[48], signer[96] = "";
     if (in->display_version[0]) snprintf(ver, sizeof(ver), "v%s", in->display_version);
     else snprintf(ver, sizeof(ver), "Version %u", in->version);
-    if (in->signer[0]) snprintf(signer, sizeof(signer), " It starts with the signature of host %s.", in->signer);
+    if (in->signer[0]) snprintf(signer, sizeof(signer), " It starts with the signature of %s.", in->signer);
     home_where_text(HOME_SD, convert);
     home_where_text(HOME_NAND, convert);
     snprintf(U.dlg_body, sizeof(U.dlg_body), "%s, with its own icon and save. It starts only while kaiHEN is running.%s%s",

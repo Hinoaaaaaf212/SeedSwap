@@ -1086,6 +1086,16 @@ void lib_learn_editions(char *unread, size_t n) {
     }
 }
 
+void lib_learn_installed(bool s1) {
+    int n;
+    const AppEntry *apps = console_apps(&n);
+    for (int i = 0; i < n; i++) {
+        uint64_t id = apps[i].id;
+        if (id >> 56 != (s1 ? 0x01 : 0x04) || (id & 0xfff) || (s1 && apps[i].platform > 0)) continue;
+        if (!edition_in(apps, n, id) && !home_is_ours(id)) hosts_learn(id, apps[i].name);
+    }
+}
+
 bool lib_name_ok(const char *s) {
     if (!s[0] || nsp_name_is_id(s)) return false;
     for (const uint8_t *p = (const uint8_t *)s; *p;) {
@@ -1718,6 +1728,14 @@ void lib_set_host(Library *L, int host) {
     lib_load(L);
 }
 
+static int candidate_order(const void *a, const void *b) {
+    const AppEntry *x = a, *y = b;
+    if (x->ours != y->ours) return x->ours - y->ours;
+    if (x->id >> 56 != y->id >> 56) return x->id >> 56 > y->id >> 56 ? -1 : 1;
+    if (!x->name[0] != !y->name[0]) return !x->name[0] - !y->name[0];
+    return strcasecmp(x->name, y->name);
+}
+
 int lib_host_candidates(const Library *L, AppEntry **out) {
     AppEntry *all = NULL;
     *out = NULL;
@@ -1748,6 +1766,8 @@ int lib_host_candidates(const Library *L, AppEntry **out) {
         if (grow(out, &cap, k + 1, sizeof(AppEntry))) (*out)[k++] = all[i];
     }
     free(all);
+    for (int i = 0; i < k; i++) (*out)[i].ours = home_is_ours((*out)[i].id);
+    if (k > 1) qsort(*out, (size_t)k, sizeof(**out), candidate_order);
     static bool logged;
     if (n >= 0 && !logged && (mismatch || unknown || s2[0] || editions)) {
         logged = true;

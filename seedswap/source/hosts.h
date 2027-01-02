@@ -71,6 +71,7 @@ bool hosts_signature_remove(const Signature *sig, char *err, size_t errn);
 void hosts_forget_asked(uint64_t id);
 void hosts_mark_stale(uint64_t id);
 bool hosts_request(const Host *h);
+bool hosts_learn(uint64_t program, const char *name);
 bool hosts_learn_edition(uint64_t program, const char *name);
 
 bool exefs_read_npdm(const char *path, uint8_t **npdm, size_t *n);
