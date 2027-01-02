@@ -12,8 +12,9 @@
 ## You need
 
 - A Switch 2 on **firmware 23.0.1** that runs
-  **[kaiHEN 1.0.0](https://github.com/ouncebrew/kaihen/releases/tag/1.0.0)** or newer. Start it with
-  one of these, following its own steps:
+  **[kaiHEN 1.0.0](https://github.com/ouncebrew/kaihen/releases/tag/1.0.0)** or newer. 20261201.1, the release
+  before it, still works too. Start it with one of these, following its own steps (update the one you use
+  first: older ones may not start kaiHEN 1.0.0):
   - rushinz's [seedsow-semi-untethered](https://gitlab.com/rushinz/seedsow-semi-untethered), with
     Seedsow Lullaby.
   - kurumuz's [ns2jb](https://gitlab.com/kurumuz/ns2jb), with SmileBASIC 4 and a computer:

@@ -4,6 +4,7 @@
 
 #define SIGCMD_PLUGIN_NAME "seedswap-sig"
 #define SIGCMD_PLUGIN_FILE "/kaihen/plugins/seedswap-sig.nso"
+#define SIGCMD_PLUGIN_FOLDER_FILE "/kaihen/plugins/seedswap-sig/seedswap-sig.nso"
 #define SIGCMD_VERSION 5
 #define SIGCMD_SETTING "/kaihen/config/seedswap-sig.txt"
 #define SIGCMD_STATUS_FILE "/kaihen/seedswap-sig-status.txt"

@@ -962,7 +962,7 @@ static bool plugin_status(SigCmdStatus *st) {
 
 static void plugin_give_fs(void) {
     static bool tried;
-    if (tried || plat_hen_protocol() < 15) return;
+    if (tried || plat_hen_protocol() < 14) return;
     tried = true;
     Service hen, p;
     Handle fs = INVALID_HANDLE;
@@ -994,7 +994,7 @@ SigSource plat_signature_source(void) {
         if (!plugin_status(&st)) return SIGSRC_NONE;
     }
     if (st.flags & SIGCMD_HAS_FS) return SIGSRC_PLUGIN;
-    return plat_hen_protocol() < 15 ? SIGSRC_PLUGIN_OLD_HEN : SIGSRC_PLUGIN_NO_FS;
+    return plat_hen_protocol() < 14 ? SIGSRC_PLUGIN_OLD_HEN : SIGSRC_PLUGIN_NO_FS;
 }
 
 int plat_hen_protocol(void) {
@@ -1041,21 +1041,26 @@ int plat_signature_patches_set(bool on) {
 extern const uint8_t seedswap_sig_nso[];
 extern const uint8_t seedswap_sig_nso_end[];
 
+static bool plugin_same(const char *path, size_t n) {
+    VfsFile *f = vfs_open(VFS_SD, path, false);
+    if (!f) return false;
+    bool same = vfs_size(f) == (int64_t)n;
+    uint8_t *have = same ? malloc(n) : NULL;
+    size_t got = 0;
+    same = have && vfs_read(f, 0, have, n, &got) == 0 && got == n && !memcmp(have, seedswap_sig_nso, n);
+    free(have);
+    vfs_close(f);
+    return same;
+}
+
 int plat_signature_plugin_install(void) {
     size_t n = (size_t)(seedswap_sig_nso_end - seedswap_sig_nso);
-    VfsFile *f = vfs_open(VFS_SD, SIGCMD_PLUGIN_FILE, false);
-    if (f) {
-        bool same = vfs_size(f) == (int64_t)n;
-        uint8_t *have = same ? malloc(n) : NULL;
-        size_t got = 0;
-        same = have && vfs_read(f, 0, have, n, &got) == 0 && got == n && !memcmp(have, seedswap_sig_nso, n);
-        free(have);
-        vfs_close(f);
-        if (same) return 0;
-    }
+    bool loose = vfs_stat(VFS_SD, SIGCMD_PLUGIN_FILE, NULL, NULL) == 0;
+    if (plugin_same(loose || plat_hen_protocol() < 15 ? SIGCMD_PLUGIN_FILE : SIGCMD_PLUGIN_FOLDER_FILE, n)) return 0;
     mkdirs(VFS_SD, "/kaihen/plugins");
-    if (vfs_stat(VFS_SD, SIGCMD_PLUGIN_FILE, NULL, NULL) == 0) vfs_delete(VFS_SD, SIGCMD_PLUGIN_FILE);
-    f = vfs_create(VFS_SD, SIGCMD_PLUGIN_FILE, (int64_t)n) == 0 ? vfs_open(VFS_SD, SIGCMD_PLUGIN_FILE, true) : NULL;
+    if (loose) vfs_delete(VFS_SD, SIGCMD_PLUGIN_FILE);
+    VfsFile *f = vfs_create(VFS_SD, SIGCMD_PLUGIN_FILE, (int64_t)n) == 0 ? vfs_open(VFS_SD, SIGCMD_PLUGIN_FILE, true)
+                                                                          : NULL;
     bool ok = f && vfs_write(f, 0, seedswap_sig_nso, n) == 0 && vfs_flush(f) == 0;
     if (f) vfs_close(f);
     return ok ? 1 : -1;

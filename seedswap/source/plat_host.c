@@ -589,7 +589,8 @@ int plat_signature_patches_set(bool on) {
 
 int plat_signature_plugin_install(void) {
     static const char stand_in[] = "seedswap-sig (PC preview)\n";
-    char *t = read_text(VFS_SD, SIGCMD_PLUGIN_FILE, 64);
+    bool loose = vfs_stat(VFS_SD, SIGCMD_PLUGIN_FILE, NULL, NULL) == 0;
+    char *t = read_text(VFS_SD, loose || plat_hen_protocol() < 15 ? SIGCMD_PLUGIN_FILE : SIGCMD_PLUGIN_FOLDER_FILE, 64);
     bool same = t && !strcmp(t, stand_in);
     free(t);
     if (same) return 0;

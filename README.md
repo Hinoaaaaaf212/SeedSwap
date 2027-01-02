@@ -3,7 +3,7 @@
 Play Switch 1 and Switch 2 games on a Switch 2. SeedSwap runs them in place of Seedsow Lullaby or
 another game you have installed, or puts them on the HOME menu with their own icon.
 
-Needs firmware 23.0.1 and kaiHEN 1.0.0 or newer.
+Needs firmware 23.0.1 and kaiHEN 1.0.0 or newer. kaiHEN 20261201.1, the release before it, still works too.
 
 > [!WARNING]
 > **SeedSwap can brick your console.** It's rare, but it can happen. It runs under kaiHEN, with full

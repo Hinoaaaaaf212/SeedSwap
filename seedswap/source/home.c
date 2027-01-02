@@ -162,7 +162,7 @@ static bool patches_ready(char *err, size_t errn) {
     int put = plat_signature_plugin_install();
     if (put >= 0) app_log("HOME: signature patch plugin %s SD:" SIGCMD_PLUGIN_FILE, put ? "put on" : "already on");
     else app_log("ERROR HOME: SD:" SIGCMD_PLUGIN_FILE " could not be written: %s", vfs_last_error());
-    bool old_hen = src == SIGSRC_PLUGIN_OLD_HEN || plat_hen_protocol() < 15;
+    bool old_hen = src == SIGSRC_PLUGIN_OLD_HEN || plat_hen_protocol() < 14;
     if (put < 0)
         snprintf(err, errn, "Games on HOME need SeedSwap's signature patch plugin, which couldn't be put on the "
                  "SD card (SD:" SIGCMD_PLUGIN_FILE ").");

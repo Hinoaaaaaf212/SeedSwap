@@ -346,7 +346,7 @@ static char g_kaihen_text[96];
 static void kaihen_text_update(void) {
     static const struct { int64_t size; const char *name; } HENS[] = {
         {213444, "20261128"}, {213395, "20261128.1"}, {227537, "20261128.1 with PR 34"}, {224304, "20261201"},
-        {224355, "20261201.1"},
+        {224355, "20261201.1"}, {284448, "1.0.0"},
     };
     int level = klfs_level();
     const char *name = NULL;
@@ -357,10 +357,12 @@ static void kaihen_text_update(void) {
     char kai[48];
     if (level < 0) snprintf(kai, sizeof(kai), "kaiHEN isn't running");
     else if (name) snprintf(kai, sizeof(kai), "kaiHEN %s", name);
-    else snprintf(kai, sizeof(kai), "kaiHEN%s", level >= 3 ? " 1.0.0 or newer" : "");
+    else snprintf(kai, sizeof(kai), "kaiHEN%s", plat_hen_protocol() >= 15 ? " 1.0.0 or newer"
+                                                : level >= 3 ? " 20261201 or newer" : "");
     const char *sig = "";
     static bool plugin_checked;
-    if (level >= 0 && !plugin_checked && vfs_stat(VFS_SD, SIGCMD_PLUGIN_FILE, NULL, NULL) == 0) {
+    if (level >= 0 && !plugin_checked && (vfs_stat(VFS_SD, SIGCMD_PLUGIN_FILE, NULL, NULL) == 0 ||
+                                         vfs_stat(VFS_SD, SIGCMD_PLUGIN_FOLDER_FILE, NULL, NULL) == 0)) {
         plugin_checked = true;
         int put = plat_signature_plugin_install();
         if (put > 0) app_log("signature plugin: SD:" SIGCMD_PLUGIN_FILE " replaced with this build");
