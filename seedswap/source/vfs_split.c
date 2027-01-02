@@ -46,7 +46,7 @@ static bool dump_name(const char *path) {
     const char *dot = strrchr(path, '.'), *slash = strrchr(path, '/');
     if (!dot || (slash && dot < slash)) return false;
     return !strcasecmp(dot, ".nsp") || !strcasecmp(dot, ".nsz") || !strcasecmp(dot, ".xci") || !strcasecmp(dot, ".xcz") ||
-           !strcasecmp(dot, ".nup");
+           !strcasecmp(dot, ".nup") || !strcasecmp(dot, ".nsd");
 }
 
 static bool parts_folder_name(const char *path) {

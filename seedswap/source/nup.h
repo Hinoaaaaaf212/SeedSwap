@@ -44,9 +44,14 @@ typedef struct {
     uint32_t size;
 } NupField;
 
+/* NUP meta TLV 0x000B: raw FsCodeInfo (0x1A4 bytes on Switch 2) returned
+   by the fsp-ldr code-filesystem open, only when signed. KaiDump emits it;
+   readers that do not know the type skip it. */
+#define NUP_TLV_CODEINFO 0x000B
+
 typedef struct {
     uint8_t *record;
-    NupField nacp, version, name, publisher, icon, names, icons;
+    NupField nacp, version, name, publisher, icon, names, icons, codeinfo;
 } NupControl;
 
 bool nup_control(const Nup *n, const NupTitle *t, NupControl *out);

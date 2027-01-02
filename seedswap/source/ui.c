@@ -11,6 +11,7 @@
 #include "model.h"
 #include "mtp_install.h"
 #include "nsp.h"
+#include "nsdpkg.h"
 #include "nup.h"
 #include "nup_home.h"
 #include "nupkg.h"
@@ -991,6 +992,8 @@ static bool progress_cb(float frac, const char *text);
 #endif
 
 static void home_stub_drop(void) {
+    char sidecar[112];
+    if (U.home_stub[0] && snprintf(sidecar, sizeof(sidecar), "%s.codeinfo", U.home_stub) > 0) vfs_delete(VFS_SD, sidecar);
     if (U.home_stub[0]) vfs_delete(VFS_SD, U.home_stub);
     U.home_stub[0] = 0;
 }
@@ -1351,14 +1354,21 @@ static void home_add_full(const HomeTarget *t0) {
     g_step_to = 1;
     bool ok = home_install(U.home_base, home_update_path(), U.keys_path, &t, nup ? NULL : U.hs_icon,
                            nup ? 0 : U.hs_icon_n, step_progress, &res, err, sizeof(err));
-    char hidden[400] = "";
+    char hidden[400] = "", addons[480] = "";
     if (ok) hide_notice(&res, hidden, sizeof(hidden));
+    if (ok && nsd_is_name(U.home_base)) {
+        const char *path = U.home_base;
+        HomeDlcInfo in;
+        int r = home_dlc_add(app, &path, 1, U.keys_path, false, progress_cb, &in, err, sizeof(err));
+        if (r > 0) snprintf(addons, sizeof(addons), "\n\n%d DLC in the same file went with it.", r);
+        else if (r < 0) snprintf(addons, sizeof(addons), "\n\nThe DLC in the same file wasn't added: %s", err);
+    }
     reload();
     if (!ok) message(C_BAD, "Not added", "%s%s%s", err, converted ? "\n\nThe game is in the library." : "",
                      unhosted ? "\n\nIts files were moved back from its own host to the library." : "");
     else message(conv_warn[0] ? C_WARN : C_ACCENT, "Added to HOME",
                  "%s is on the HOME menu, all of it %s. %s\n\nIt has its own save there, "
-                 "separate from SeedSwap's.%s%s%s%s", res.name, home_where_name(res.where), home_start_note(), hidden,
+                 "separate from SeedSwap's.%s%s%s%s%s", res.name, home_where_name(res.where), home_start_note(), addons, hidden,
                  res.icon < 0 ? "\n\nIt has the dump's icon: the new one couldn't be put in." : "",
                  nup ? "\n\nIts copy in the library isn't needed for this (Library, Y deletes it)." : "", conv_warn);
 out:
@@ -2550,7 +2560,7 @@ static void draw_convert(void) {
         panel((Rect){area.x, area.y, area.w, LIST_H - 8});
         gfx_text(FONT_BODY_BOLD, area.x + 28, area.y + 28, C_TEXT, "No game dumps found");
         char hint[220];
-        snprintf(hint, sizeof(hint), "Put your dumps (.nsp, .nsz, .xci, .xcz or .nup) in SD:%s or the root of the SD "
+        snprintf(hint, sizeof(hint), "Put your dumps (.nsp, .nsz, .xci, .xcz, .nup or .nsd) in SD:%s or the root of the SD "
                  "card, then press Y.", NSP_DIR);
         gfx_text_wrap(FONT_SMALL, area.x + 28, area.y + 64, area.w - 56, 6, C_DIM, hint);
     }
@@ -2591,6 +2601,7 @@ static void draw_convert(void) {
         y += INFO_H;
         fmt_bytes(n->size, sz, sizeof(sz));
         if (n->ok && nup_is_name(n->path)) snprintf(v, sizeof(v), "%s, game files", sz);
+        else if (n->ok && nsd_is_name(n->path)) snprintf(v, sizeof(v), "%s, %d contents", sz, n->ncas);
         else if (n->ok && !n->files) snprintf(v, sizeof(v), "%s, cartridge image", sz);
         else if (n->ok) snprintf(v, sizeof(v), "%s, %d NCA%s%s%s", sz, n->ncas, n->ncas == 1 ? "" : "s", n->ticket ? ", ticket" : ", no ticket",
                             n->cnmt ? "" : ", no CNMT");
@@ -2641,7 +2652,7 @@ static void draw_convert(void) {
     else if (sel && sel->kind == NSP_UPDATE)
         notice_bottom(d.x + 20, d.y + d.h - 20, d.w - 40, C_INFO, "Update",
                "Press A to update the game. The base game's dump has to be on the SD card too. Your save is kept.");
-    else if (sel && nup_is_name(sel->path))
+    else if (sel && (nup_is_name(sel->path) || nsd_is_name(sel->path)))
         notice_bottom(d.x + 20, d.y + d.h - 20, d.w - 40, C_GOOD, "Game",
                sel->with_update ? "Press A to add this game to the library. The update in the file is included."
                                 : "Press A to add this game to the library.");
@@ -2654,6 +2665,10 @@ static void convert_confirm(int k);
 
 static bool pick_dumps(const NspInfo *n, const NspInfo **base, const NspInfo **update) {
     *base = *update = NULL;
+    if (nsd_is_name(n->path)) {  // its update is already in it
+        *base = n;
+        return true;
+    }
     uint64_t game = n->title_id ? nsp_base_id(n->title_id) : 0;
     if (n->kind == NSP_UPDATE) *update = n;
     else *base = n;
@@ -2766,8 +2781,8 @@ static void convert_confirm(int k) {
     }
     char size[32], ver[96], lib[560] = "";
     fmt_bytes((int64_t)p->romfs_size, size, sizeof(size));
-    bool upd = U.plan.has_update && p->with_update;
-    unsigned code = upd ? U.plan.update_version : U.plan.base_version;
+    bool upd = (U.plan.has_update && p->with_update) || (nsd_is_name(U.plan.base_path) && U.plan.base_version);
+    unsigned code = U.plan.has_update && p->with_update ? U.plan.update_version : U.plan.base_version;
     if (U.plan.display_version[0])
         snprintf(ver, sizeof(ver), "v%s (%s v%u)", U.plan.display_version, upd ? "update" : "base game", code);
     else snprintf(ver, sizeof(ver), "%s v%u", upd ? "Update" : "Base game", code);
@@ -3224,7 +3239,7 @@ static void home_add_open(void) {
             U.home_pick_count++;
         }
     if (!U.home_pick_count) {
-        message(C_WARN, "No games to add", "Put a game dump (.nsp, .xci or .nup) on the SD card first.");
+        message(C_WARN, "No games to add", "Put a game dump (.nsp, .xci, .nup or .nsd) on the SD card first.");
         return;
     }
     U.home_pick_sel = U.home_pick_top = 0;
@@ -3248,7 +3263,11 @@ static void home_dlc_find(void) {
             nsp_inspect(n);
         }
         bool base_ok = dlc_for_game(nsp_base_id(n->title_id), h->app_id);
-        if (!n->ok || n->kind != NSP_DLC || !base_ok) continue;
+        if (!code_only && n->ok && n->title_id == h->app_id && n->addons > h->dlc) {
+            U.home_dlc[U.home_dlc_n++] = i;
+            continue;
+        }
+        if (!n->ok || n->kind != NSP_DLC || !base_ok || (code_only && nsd_is_name(n->path))) continue;
         if (code_only ? !g || lib_dlc_built_in(g, n->title_id)
                       : (nup_is_name(n->path) && h->app_id >> 56 != 0x04) || home_dlc_has(h->app_id, n->title_id))
             continue;
@@ -4017,8 +4036,8 @@ static void usb_page_draw(void) {
     bool slow = mtp_install_slow_sd();
     const char *sd = slow ? "Add Home (SD, slower)" : "Add Home (SD)";
     char text[400];
-    snprintf(text, sizeof(text), "On the computer, copy a game into %s or Add Home (Internal): .nup, .nsp, .nsz, .xci or "
-             ".xcz. Send its update and DLC with it. A .nup goes on HOME as it arrives; the others are copied to the SD "
+    snprintf(text, sizeof(text), "On the computer, copy a game into %s or Add Home (Internal): .nup, .nsd, .nsp, .nsz, .xci "
+             "or .xcz. Send its update and DLC with it. A .nup goes on HOME as it arrives; the others are copied to the SD "
              "card first.", sd);
     y += gfx_text_wrap(FONT_BODY, x, y, w, 4, HEX(0xa4a4a6), text) + 12;
     if (slow) {

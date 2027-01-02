@@ -42,7 +42,7 @@ All you need is **`seedswap.nro`** from the [latest release](../../releases/late
 - Switches between games. Each game keeps its own save.
 - Runs your games in place of Seedsow or any game you have installed (the host).
 - Puts a game on the HOME menu with its own icon, on the SD card or in system memory, with its DLC.
-- Puts a game on HOME straight from a computer over USB (`.nup`, `.nsp`, `.nsz`, `.xci`, `.xcz`).
+- Puts a game on HOME straight from a computer over USB (`.nup`, `.nsd`, `.nsp`, `.nsz`, `.xci`, `.xcz`).
 - Builds mods into a game (romfs, exefs and patch folders, as for Atmosphère).
 - Updates itself when you ask it to.
 
@@ -62,6 +62,7 @@ yourself, see `seedswap/README.md`.
 
 - **GPL-2.0 (`LICENSE`)** for everything here except the parts below.
 - **MIT or public domain:** `seedswap/source/vendor/stb_image.h`, `seedswap/source/vendor/stb_image_write.h`.
+- **MIT:** `seedswap/source/vendor/nsd/`, the library of [NSD](https://github.com/Ben216k/NSD) (its `LICENSE`).
 - **GPL-2.0:** `seedswap/source/vendor/zstd-zbic/`, Zstandard with Atmosphère's changes (its `NOTICE`), and
   `seedswap/source/vendor/libhaze/`, the MTP responder library derived from Atmosphère's haze.
 - **Ubuntu font licence:** `seedswap/source/font_data.c` and `seedswap/assets/fonts/`

@@ -3,6 +3,7 @@
 #include "stand.h"
 
 #include "hosts.h"
+#include "nsdpkg.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -1513,7 +1514,7 @@ bool stage_romfs(Nca *base, Nca *patch, const char *path, ProgressFn cb, RomfsRe
     bool ok = false, created = false;
     char packed[300] = "";
     const char *staged = path;
-    if (!plan(&r)) goto done;
+    if (!nsdpkg_hash_all(base, cb, err, errn) || !plan(&r)) goto done;
     if (r.packed) {
         snprintf(packed, sizeof(packed), "%s.packed", path);
         staged = packed;
