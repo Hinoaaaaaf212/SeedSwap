@@ -806,6 +806,27 @@ static int add_line(PolicyLine *out, int n, int max, int level, const char *text
     return n + 1;
 }
 
+int stage_policy_missing(const uint8_t *game, size_t game_size, const uint8_t *host, size_t host_size) {
+    Npdm g, h;
+    int missing = 0;
+    uint32_t gs, hs;
+    if (!npdm_open(game, game_size, &g) || !npdm_open(host, host_size, &h)) return 0;
+    const uint8_t *gr = region(g.aci, g.aci_size, 0x28, &gs), *hr = region(h.aci, h.aci_size, 0x28, &hs);
+    for (uint32_t at = 0; at < gs;) {
+        uint32_t len = (gr[at] & 7) + 1;
+        if (at + 1 + len > gs) break;
+        missing += !has_service(hr, hs, gr + at);
+        at += 1 + len;
+    }
+    missing += __builtin_popcountll(fs_flags(g.aci, g.aci_size, 0x20) &
+                                    ~(fs_flags(h.aci, h.aci_size, 0x20) & fs_flags(h.acid, h.acid_size, h.acid_hdr + 0x20)));
+    Kcaps gk, hk;
+    kcaps(g.aci, g.aci_size, 0x30, &gk);
+    kcaps(h.aci, h.aci_size, 0x30, &hk);
+    for (int i = 0; i < 256 / 32; i++) missing += __builtin_popcount(gk.syscalls[i] & ~hk.syscalls[i]);
+    return missing;
+}
+
 int stage_policy(const uint8_t *game, size_t game_size, const uint8_t *host, size_t host_size, int device_save,
                  const char *host_name, PolicyLine *out, int max) {
     const char *H = host_name && host_name[0] ? host_name : "the host";

@@ -14,6 +14,7 @@
 #include "home.h"
 #include "model.h"
 #include "stage.h"
+#include "users.h"
 
 static const uint8_t ACID_MODULI[2][256] = {
     {
@@ -509,7 +510,8 @@ static Coverage signature_covers(const uint8_t *npdm, size_t n, uint64_t id) {
     if (!npdm_view(npdm, n, &v)) return COVERS_ITSELF;
     uint64_t low = rd64(v.acid + v.hdr + 0x10), high = rd64(v.acid + v.hdr + 0x18);
     uint64_t first = id >> 56 << 56, last = first | 0xffffffffffffull;
-    if (high - low < 0x10000) return COVERS_ITSELF;
+    uint64_t block = id & ~0xfffull;
+    if (high - low < 0x10000) return low <= (block | 0x900) && high >= (block | 0xeff) ? COVERS_UNDER_ITS_ID : COVERS_ITSELF;
     if (low < first) low = first;
     if (high > last) high = last;
     return high > low && high - low >= (last - first) / 4 * 3 ? COVERS_MOST : COVERS_SOME;
@@ -520,7 +522,24 @@ static int signature_order(const void *a, const void *b) {
     return x->s2 != y->s2 ? (int)x->s2 - (int)y->s2 : strcasecmp(x->name, y->name);
 }
 
+uint64_t hosts_signature_picked(bool s2) {
+    char *ini = read_text(VFS_SD, CONFIG_INI, 4096), hex[24] = "";
+    uint64_t id = 0;
+    if (ini) ini_get(ini, s2 ? "signature_switch2" : "signature_switch1", hex, sizeof(hex));
+    free(ini);
+    return parse_id(hex, &id) ? id : 0;
+}
+
+bool hosts_signature_pick(const Signature *sig, bool on) {
+    char hex[17];
+    hosts_hex(sig->id, hex);
+    bool ok = config_set(sig->s2 ? "signature_switch2" : "signature_switch1", on ? hex : NULL);
+    app_log("%ssignature of %s: %s", ok ? "" : "ERROR not saved: ", sig->name, on ? "picked" : "no longer picked");
+    return ok;
+}
+
 int hosts_signatures(const HostSet *s, Signature **out, int *cap) {
+    const uint64_t picked[2] = {hosts_signature_picked(false), hosts_signature_picked(true)};
     VfsEntry *ents = NULL;
     int count = 0, n = 0;
     if (vfs_list(VFS_SD, HOSTS_DIR, &ents, &count) != 0) count = 0;
@@ -531,6 +550,7 @@ int hosts_signatures(const HostSet *s, Signature **out, int *cap) {
         if (!ents[i].is_dir || !signature_read(ents[i].name, x.info, &npdm, &size)) continue;
         parse_id(ents[i].name, &x.id);
         x.s2 = x.id >> 56 == 0x04;
+        x.picked = x.id == picked[x.s2];
         x.covers = signature_covers(npdm, size, x.id);
         free(npdm);
         char p[160], from[64] = "", own[8] = "";
@@ -551,8 +571,12 @@ int hosts_signatures(const HostSet *s, Signature **out, int *cap) {
         if (at < n) {
             Signature *y = &(*out)[at];
             if (!x.host[0]) memcpy(x.host, y->host, sizeof(x.host));
+            x.picked |= y->picked;
             if (x.from < y->from) *y = x;
-            else memcpy(y->host, x.host, sizeof(y->host));
+            else {
+                memcpy(y->host, x.host, sizeof(y->host));
+                y->picked = x.picked;
+            }
         } else if (grow(out, cap, n + 1, sizeof(**out))) {
             (*out)[n++] = x;
         }
@@ -567,6 +591,7 @@ bool hosts_signature_remove(const Signature *sig, char *err, size_t errn) {
     VfsEntry *ents = NULL;
     int count = 0;
     bool ok = true;
+    if (sig->picked) hosts_signature_pick(sig, false);
     if (vfs_list(VFS_SD, HOSTS_DIR, &ents, &count) != 0) count = 0;
     for (int i = 0; ok && i < count; i++) {
         uint8_t info[0x1a4], *npdm = NULL;

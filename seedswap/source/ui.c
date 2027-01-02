@@ -60,14 +60,14 @@ enum { APP_PICK_CONVERT, APP_PICK_HOME };
 typedef struct { int game; uint64_t home; } DlcPlace;
 typedef enum {
     ACT_NONE, ACT_SWITCH, ACT_BACKUP, ACT_RESTORE, ACT_COMPAT, ACT_COMPAT_REVERT, ACT_DLC_ADD, ACT_DLC_REMOVE, ACT_CONVERT,
-    ACT_DELETE_DUMPS, ACT_SET_USER, ACT_ADD_HOST, ACT_REMOVE_HOST, ACT_REMOVE_SIGNATURE, ACT_MOVE, ACT_HOME_ADD, ACT_HOME_REMOVE,
+    ACT_DELETE_DUMPS, ACT_SET_USER, ACT_ADD_HOST, ACT_REMOVE_HOST, ACT_REMOVE_SIGNATURE, ACT_PICK_SIGNATURE, ACT_MOVE, ACT_HOME_ADD, ACT_HOME_REMOVE,
     ACT_HOME_MOVE,
     ACT_HOME_CLEAN, ACT_HOME_DLC, ACT_HOME_UPDATE_PROMPT, ACT_HOME_RESTORE_LIST, ACT_HOME_REPAIR, ACT_MODS_APPLY,
     ACT_DELETE_GAME, ACT_ADOPT, ACT_LINK, ACT_MTP_STOP
 } Action;
 
 
-typedef struct { bool app; int i; } HostRow;
+typedef struct { bool app; int i, problems; } HostRow;
 typedef struct { int game, mod; } ModRow;
 typedef char PathText[320];
 
@@ -197,7 +197,7 @@ static struct {
     UserRow users[USERS_MAX];
     int user_count, user_sel;
     HostRow *host_rows;
-    int host_row_count, host_row_cap, host_sel, host_top;
+    int host_row_count, host_row_cap, host_sel, host_top, host_best, host_game;
     Signature *sigs;
     int sig_count, sig_cap, sig_s1, sig_sel, sig_top;
     AppEntry *apps;
@@ -755,15 +755,16 @@ static void sig_header(Rect row, bool s2) {
 
 static void sig_card(Rect row, int i) {
     static const char *const FROM[] = {"From an installed game", "From a dump", "From a game on HOME"};
-    static const char *const COVERS[] = {"Only itself", "Some games", "Most games"};
+    static const char *const COVERS[] = {"Only itself", "Under its ID", "Some games", "Most games"};
     const Signature *s = &U.sigs[i];
-    Color c = s->covers == COVERS_MOST ? C_ACCENT : s->covers == COVERS_SOME ? C_TEXT : C_FAINT;
-    int tw = gfx_text_width(FONT_SMALL, COVERS[s->covers]) + 22;
+    Color c = s->covers == COVERS_MOST ? C_ACCENT : s->covers == COVERS_ITSELF ? C_FAINT : C_TEXT;
+    int tw = gfx_text_width(FONT_SMALL, COVERS[s->covers]) + 22, pw = s->picked ? gfx_text_width(FONT_SMALL, "Picked") + 30 : 0;
     char sub[160];
     card_row(row, i == U.sig_sel, false);
-    gfx_text_ellipsis(FONT_BODY_BOLD, row.x + 16, row.y + 4, row.w - tw - 40, C_TEXT, s->name);
-    snprintf(sub, sizeof(sub), "%s%s", FROM[s->from], s->host[0] ? "  \xe2\x80\xa2  used by a host" : "");
-    gfx_text_ellipsis(FONT_SMALL, row.x + 16, row.y + 28, row.w - tw - 40, C_DIM, sub);
+    gfx_text_ellipsis(FONT_BODY_BOLD, row.x + 16, row.y + 4, row.w - tw - pw - 40, C_TEXT, s->name);
+    snprintf(sub, sizeof(sub), "%s%s%s", s->covers == COVERS_MOST ? "Recommended  \xe2\x80\xa2  " : "", FROM[s->from], s->host[0] ? "  \xe2\x80\xa2  used by a host" : "");
+    gfx_text_ellipsis(FONT_SMALL, row.x + 16, row.y + 28, row.w - tw - pw - 40, C_DIM, sub);
+    if (pw) pill(row.x + row.w - tw - pw - 12, row.y + 12, "Picked", tint(C_GOOD, 40), C_GOOD);
     pill(row.x + row.w - tw - 12, row.y + 12, COVERS[s->covers], tint(c, 40), c);
 }
 
@@ -1116,16 +1117,27 @@ static void draw_dialog(void) {
     }
     if (U.dlg == DLG_HOSTS) {
         const Library *L = &U.lib;
-        gfx_text(FONT_SMALL, r.x + pad, y, C_DIM, "Library games run as the host you pick. Add to HOME doesn't need one.");
+        char fit[200] = "Library games run as the host you pick. Add to HOME doesn't need one.";
+        if (U.host_best >= 0) snprintf(fit, sizeof(fit), "Best fit is for %s. Add to HOME doesn't need a host.", L->games[U.host_game].name);
+        gfx_text_ellipsis(FONT_SMALL, r.x + pad, y, w - pad * 2, C_DIM, fit);
         for (int k = 0; k < HOST_ROWS && U.host_top + k < U.host_row_count; k++) {
             int i = U.host_top + k;
             Rect row = {r.x + pad, y + 32 + 58 * k, w - pad * 2, 52};
             card_row(row, i == U.host_sel, false);
             char sub[200], hex[17];
+            bool shown = !U.host_rows[i].app && U.host_rows[i].i == L->host && L->host_chosen;
+            int problems = U.host_rows[i].problems, right = shown ? gfx_text_width(FONT_SMALL, "Shown") + 42 : 12;
+            if (problems >= HOST_WONT_RUN || (problems >= 0 && problems == U.host_best)) {
+                bool bad = problems >= HOST_WONT_RUN;
+                const char *t = bad ? "Can't run it" : "Best fit";
+                int tw = gfx_text_width(FONT_SMALL, t) + 22;
+                right += tw;
+                pill(row.x + row.w - right, row.y + 12, t, tint(bad ? C_WARN : C_GOOD, 40), bad ? C_WARN : C_GOOD);
+            }
             if (U.host_rows[i].app) {
                 const AppEntry *a = &U.apps[U.host_rows[i].i];
                 hosts_hex(a->id, hex);
-                gfx_text_ellipsis(FONT_BODY_BOLD, row.x + 16, row.y + 4, row.w - 32, C_TEXT, a->name[0] ? a->name : hex);
+                gfx_text_ellipsis(FONT_BODY_BOLD, row.x + 16, row.y + 4, row.w - right - 24, C_TEXT, a->name[0] ? a->name : hex);
                 snprintf(sub, sizeof(sub), "%s  \xe2\x80\xa2  %s", a->id >> 56 == 0x04 ? "Switch 2"
                          : a->edition ? "Switch 2 Edition" : "Switch 1", a->ours ? "Added with SeedSwap" : "Not set up yet");
                 gfx_text_ellipsis(FONT_SMALL, row.x + 16, row.y + 28, row.w - 32, C_FAINT, sub);
@@ -1133,10 +1145,10 @@ static void draw_dialog(void) {
             }
             int hi = U.host_rows[i].i;
             const Host *h = &L->hs.list[hi];
-            gfx_text_ellipsis(FONT_BODY_BOLD, row.x + 16, row.y + 4, row.w - 200, C_TEXT, h->name);
+            gfx_text_ellipsis(FONT_BODY_BOLD, row.x + 16, row.y + 4, row.w - right - 24, C_TEXT, h->name);
             host_line(hi, sub, sizeof(sub));
-            gfx_text_ellipsis(FONT_SMALL, row.x + 16, row.y + 28, row.w - 32, C_DIM, sub);
-            if (hi == L->host && L->host_chosen) {
+            gfx_text_ellipsis(FONT_SMALL, row.x + 16, row.y + 28, row.w - right - 24, C_DIM, sub);
+            if (shown) {
                 int tw = gfx_text_width(FONT_SMALL, "Shown") + 22;
                 pill(row.x + row.w - tw - 12, row.y + 12, "Shown", tint(C_ACCENT, 40), C_ACCENT);
             }
@@ -1154,7 +1166,7 @@ static void draw_dialog(void) {
         return;
     }
     if (U.dlg == DLG_SIGNATURES) {
-        gfx_text(FONT_SMALL, r.x + pad, y, C_DIM, "Add to HOME signs a game with one of these if it has none of its own.");
+        gfx_text(FONT_SMALL, r.x + pad, y, C_DIM, "Add to HOME uses the one you pick. Without a pick, it finds one itself.");
         for (int k = 0; k < HOST_ROWS && U.sig_top + k < U.sig_count + 2; k++) {
             int at = U.sig_top + k;
             Rect row = {r.x + pad, y + 32 + 58 * k, w - pad * 2, 52};
@@ -1164,8 +1176,11 @@ static void draw_dialog(void) {
         bx -= hint_w("B", "Back");
         hint(bx, by, "B", "Back");
         if (U.sig_count) {
+            const char *pick = U.sigs[U.sig_sel].picked ? "Unpick" : "Pick";
             bx -= 28 + hint_w("X", "Remove");
             hint(bx, by, "X", "Remove");
+            bx -= 28 + hint_w("A", pick);
+            hint(bx, by, "A", pick);
         }
         return;
     }
@@ -1228,6 +1243,7 @@ static void draw_dialog(void) {
                        : U.act == ACT_DELETE_DUMPS || U.act == ACT_DELETE_GAME || U.act == ACT_HOME_CLEAN ? "Delete"
                        : U.act == ACT_SET_USER ? "Choose"
                        : U.act == ACT_REMOVE_HOST || U.act == ACT_REMOVE_SIGNATURE ? "Remove"
+                       : U.act == ACT_PICK_SIGNATURE ? "Pick"
                        : U.act == ACT_ADD_HOST ? "Set up" : U.act == ACT_MOVE ? "Move"
                        : U.act == ACT_MODS_APPLY ? (mods_on(&U.mod_sets[U.act_arg])
                                                         ? (row_kaihen(U.act_arg) ? "Copy" : "Build in") : "Take off")
@@ -1721,6 +1737,8 @@ static void home_remove_nup(void) {
 static void convert_queue_next(void);
 static void conv_fail(const char *why);
 static void home_add_dispatch(HomeWhere w);
+static void signature_pick_set(void);
+
 static void run_action(void) {
     char err[400] = {0};
     Library *L = &U.lib;
@@ -2331,10 +2349,13 @@ static void run_action(void) {
         else message(C_BAD, "Not removed", "%s", err);
         break;
     }
+    case ACT_PICK_SIGNATURE:
+        signature_pick_set();
+        break;
     case ACT_REMOVE_SIGNATURE: {
         const Signature *s = &U.sigs[U.act_arg];
         if (hosts_signature_remove(s, err, sizeof(err)))
-            message(C_ACCENT, "Signature removed", "SeedSwap won't sign other games with %s anymore.", s->name);
+            message(C_ACCENT, "Signature removed", "SeedSwap deleted the signature of %s.", s->name);
         else message(C_BAD, "Not removed", "%s", err);
         break;
     }
@@ -2736,6 +2757,31 @@ static void library_delete(void) {
     }
 }
 
+static void hosts_compare(void) {
+    Library *L = &U.lib;
+    uint8_t *npdm;
+    size_t n;
+    U.host_best = -1;
+    U.host_game = U.sel[TAB_LIBRARY];
+    if (!lib_game_npdm(L, U.host_game, &npdm, &n)) return;
+    for (int i = 0; i < U.host_row_count; i++) {
+        HostRow *row = &U.host_rows[i];
+        Host h = {0};
+        if (row->app) {
+            h.id = h.run = U.apps[row->i].id;
+            hosts_hex(h.id, h.hex);
+            snprintf(h.name, sizeof(h.name), "%s", U.apps[row->i].name);
+        } else {
+            h = L->hs.list[row->i];
+            if (lib_host_gone(h.id) || h.edition == EDITION_STUCK || h.edition == EDITION_ASK) continue;
+        }
+        row->problems = lib_host_problems(npdm, n, &h);
+        if (row->problems >= 0 && row->problems < HOST_WONT_RUN && (U.host_best < 0 || row->problems < U.host_best))
+            U.host_best = row->problems;
+    }
+    free(npdm);
+}
+
 static void open_hosts(void) {
     Library *L = &U.lib;
     U.host_row_count = 0;
@@ -2743,9 +2789,10 @@ static void open_hosts(void) {
     U.app_count = lib_host_candidates(L, &U.apps);
     lib_console_refresh();
     if (grow(&U.host_rows, &U.host_row_cap, L->hs.count + (U.app_count > 0 ? U.app_count : 0), sizeof(HostRow))) {
-        for (int i = 0; i < L->hs.count; i++) U.host_rows[U.host_row_count++] = (HostRow){false, i};
-        for (int i = 0; i < U.app_count; i++) U.host_rows[U.host_row_count++] = (HostRow){true, i};
+        for (int i = 0; i < L->hs.count; i++) U.host_rows[U.host_row_count++] = (HostRow){false, i, -1};
+        for (int i = 0; i < U.app_count; i++) U.host_rows[U.host_row_count++] = (HostRow){true, i, -1};
     }
+    hosts_compare();
     U.host_sel = L->host_chosen ? L->host : 0;
     U.host_top = U.host_sel >= HOST_ROWS ? U.host_sel - HOST_ROWS + 1 : 0;
     U.dlg = DLG_HOSTS;
@@ -2801,6 +2848,55 @@ static void open_signatures(int sel) {
     snprintf(U.dlg_title, sizeof(U.dlg_title), "Signatures");
 }
 
+static void hosts_show(void) {
+    const Library *L = &U.lib;
+    int i = U.sel[TAB_LIBRARY];
+    if (i < L->count && !L->games[i].builtin && !L->games[i].unknown && L->games[i].title_id) {
+        begin_progress("Reading your installed games");
+        lib_learn_installed(L->games[i].title_id >> 56 != 0x04);
+    }
+    open_hosts();
+}
+
+static void signatures_read(void) {
+    begin_progress("Reading your installed games");
+    lib_learn_installed(false);
+    lib_learn_installed(true);
+    open_signatures(0);
+}
+
+static void signature_pick_set(void) {
+    const Signature *s = &U.sigs[U.sig_sel];
+    int top = U.sig_top;
+    if (!hosts_signature_pick(s, !s->picked)) {
+        message(C_BAD, "Not picked", "SD:%s couldn't be written: %s", CONFIG_INI, vfs_last_error());
+        return;
+    }
+    open_signatures(U.sig_sel);
+    U.sig_top = top;
+}
+
+static void signature_pick(void) {
+    if (!U.sig_count) return;
+    const Signature *s = &U.sigs[U.sig_sel], *best = NULL;
+    for (int i = 0; i < U.sig_count && !best; i++)
+        if (U.sigs[i].s2 == s->s2 && U.sigs[i].covers == COVERS_MOST) best = &U.sigs[i];
+    if (s->picked || s->covers == COVERS_MOST || !best) {
+        signature_pick_set();
+        return;
+    }
+    U.act = ACT_PICK_SIGNATURE;
+    U.act_arg = U.sig_sel;
+    U.dlg = DLG_CONFIRM;
+    U.dlg_color = C_WARN;
+    snprintf(U.dlg_title, sizeof(U.dlg_title), "Pick %s?", s->name);
+    snprintf(U.dlg_body, sizeof(U.dlg_body), "%s\n\n%s is a better choice. It allows most games as they are.",
+             s->covers == COVERS_ITSELF ? "Its signature only allows that game itself."
+             : s->covers == COVERS_SOME ? "Its signature only allows some games."
+             : "Games it signs have to run under its ID. They start with a new save, mods for them don't load, and they "
+               "can't run from the library.", best->name);
+}
+
 static void remove_signature_confirm(void) {
     if (!U.sig_count) return;
     const Signature *s = &U.sigs[U.sig_sel];
@@ -2814,7 +2910,7 @@ static void remove_signature_confirm(void) {
     U.dlg_color = C_WARN;
     snprintf(U.dlg_title, sizeof(U.dlg_title), "Remove this signature?");
     snprintf(U.dlg_body, sizeof(U.dlg_body), "%s\n\nGames already on HOME keep working.\n\nIf this game is still installed, "
-             "SeedSwap can read its signature again when Add to HOME needs it.", s->name);
+             "SeedSwap reads its signature again the next time you open Signatures.", s->name);
 }
 
 static void hosts_choose(void) {
@@ -2937,6 +3033,14 @@ static void library_activate(void) {
     }
     if (lib_host_adds_settings(g, lib_host(L), extra, sizeof(extra)))
         settings_note(g, lib_host(L), extra, warn + strlen(warn), sizeof(warn) - strlen(warn));
+    uint8_t *npdm;
+    size_t npdm_n;
+    if (lib_game_npdm(L, i, &npdm, &npdm_n)) {
+        if (lib_host_problems(npdm, npdm_n, lib_host(L)) >= HOST_WONT_RUN)
+            snprintf(warn + strlen(warn), sizeof(warn) - strlen(warn), "%s doesn't have the permissions this game needs to "
+                     "start. Hosts (-) shows the best fit.\n\n", lib_host(L)->name);
+        free(npdm);
+    }
     U.dlg = DLG_CONFIRM;
     U.act = ACT_SWITCH;
     U.act_arg = i;
@@ -3815,10 +3919,14 @@ static void home_add_text(void) {
     int gi = game_by_title(in->app_id);
     bool convert = gi < 0 || !game_has_files(&U.lib.games[gi]);
     bool direct = U.home_direct[HOME_SD] || U.home_direct[HOME_NAND];
-    char ver[48], signer[96] = "";
+    char ver[48], signer[420] = "";
     if (in->display_version[0]) snprintf(ver, sizeof(ver), "v%s", in->display_version);
     else snprintf(ver, sizeof(ver), "Version %u", in->version);
-    if (in->signer[0]) snprintf(signer, sizeof(signer), " It starts with the signature of %s.", in->signer);
+    if (in->signer[0]) snprintf(signer, sizeof(signer), " It starts with the signature of %s%s.", in->signer,
+                                in->under_signer ? " and runs under that game's ID, so mods for it don't load" : "");
+    if (in->signer[0] && in->better_signer[0])
+        snprintf(signer + strlen(signer), sizeof(signer) - strlen(signer), " %s would be a better signature for it: pick "
+                 "that one in Hosts (-), Signatures (Y).", in->better_signer);
     home_where_text(HOME_SD, convert);
     home_where_text(HOME_NAND, convert);
     snprintf(U.dlg_body, sizeof(U.dlg_body), "%s, with its own icon and save. It starts only while kaiHEN is running.%s%s",
@@ -5536,7 +5644,7 @@ bool ui_input(uint64_t b) {
         if (U.host_sel >= U.host_top + HOST_ROWS) U.host_top = U.host_sel - HOST_ROWS + 1;
         if (b & BTN_A) hosts_choose();
         else if (b & BTN_X) remove_host_confirm();
-        else if (b & BTN_Y) open_signatures(0);
+        else if (b & BTN_Y) signatures_read();
         else if (b & BTN_B) U.dlg = DLG_NONE;
         return true;
     }
@@ -5544,7 +5652,8 @@ bool ui_input(uint64_t b) {
         int dy = (b & BTN_DOWN ? 1 : 0) - (b & BTN_UP ? 1 : 0);
         if (dy && U.sig_count) U.sig_sel = (U.sig_sel + dy + U.sig_count) % U.sig_count;
         if (dy) sigs_scroll();
-        if (b & BTN_X) remove_signature_confirm();
+        if (b & BTN_A) signature_pick();
+        else if (b & BTN_X) remove_signature_confirm();
         else if (b & BTN_B) open_hosts();
         return true;
     }
@@ -5693,7 +5802,7 @@ bool ui_input(uint64_t b) {
             home_add_text();
         } else if (b & BTN_B) {
             bool back = U.act == ACT_SET_USER, back_hosts = U.act == ACT_ADD_HOST || U.act == ACT_REMOVE_HOST;
-            bool back_sigs = U.act == ACT_REMOVE_SIGNATURE;
+            bool back_sigs = U.act == ACT_REMOVE_SIGNATURE || U.act == ACT_PICK_SIGNATURE;
             bool was_convert = U.act == ACT_CONVERT;
             int sel = U.host_sel, top = U.host_top;
             U.dlg = DLG_NONE;
@@ -5781,7 +5890,7 @@ bool ui_input(uint64_t b) {
     if (b & BTN_Y) reload();
     if (U.tab == TAB_LIBRARY && (b & BTN_A)) library_activate();
     else if (U.tab == TAB_LIBRARY && (b & BTN_X)) library_compat();
-    else if (U.tab == TAB_LIBRARY && (b & BTN_MINUS)) open_hosts();
+    else if (U.tab == TAB_LIBRARY && (b & BTN_MINUS)) hosts_show();
     if (U.tab == TAB_CONVERT && (b & BTN_A) && U.nsp_count) convert_activate();
     if (U.tab == TAB_HOME && (b & BTN_A)) home_choose();
     if (U.tab == TAB_HOME && (b & BTN_Y) && U.vl_hidden) {

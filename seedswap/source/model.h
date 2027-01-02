@@ -72,6 +72,9 @@ const char *lib_cleanup_note(void);
 void lib_cleanup_note_clear(void);
 const char *lib_kaihen_text(void);
 const Host *lib_host(const Library *L);
+#define HOST_WONT_RUN 1000
+bool lib_game_npdm(const Library *L, int game, uint8_t **npdm, size_t *n);
+int lib_host_problems(const uint8_t *game, size_t gn, const Host *h);
 void lib_set_host(Library *L, int host);
 bool lib_host_served(const Library *L, const Host *h);
 const Host *lib_game_host(const Library *L, const Game *g);

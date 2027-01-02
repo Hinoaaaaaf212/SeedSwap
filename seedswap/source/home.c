@@ -104,6 +104,7 @@ typedef struct {
     size_t n;
     uint8_t info[0x1a4];
     uint64_t runs_as;
+    char better[64];
 } Donor;
 
 typedef struct {
@@ -548,6 +549,8 @@ static bool job_open(const char *base_path, const char *update_path, const char 
                         return false;
                     }
                     snprintf(in->signer, sizeof(in->signer), "%s", j->donor.name);
+                    in->under_signer = j->donor.runs_as != 0;
+                    snprintf(in->better_signer, sizeof(in->better_signer), "%s", j->donor.better);
                     app_log("HOME: %016llx starts with the signature of host %016llx (%s)",
                             (unsigned long long)it->program_id, (unsigned long long)j->donor.id, j->donor.name);
                 }
@@ -1918,8 +1921,8 @@ static uint64_t spare_id(const uint8_t *npdm, size_t n, uint64_t game) {
     return npdm_acid_covers(npdm, n, id) ? id : 0;
 }
 
-static bool pick_donor(const uint8_t *game, size_t gn, uint64_t room, bool s1, bool editions, bool spare, Donor *d,
-                       char *why, size_t whyn) {
+static bool pick_donor(const uint8_t *game, size_t gn, uint64_t room, bool s1, bool editions, bool spare,
+                       uint64_t only, Donor *d, char *why, size_t whyn) {
     memset(d, 0, sizeof(*d));
     VfsEntry *ents = NULL;
     int count = 0, seen = 0;
@@ -1939,7 +1942,7 @@ static bool pick_donor(const uint8_t *game, size_t gn, uint64_t room, bool s1, b
             for (int i = 0; i < count && !d->npdm; i++) {
                 uint64_t id;
                 if (!ents[i].is_dir || !hex_id(ents[i].name, &id) || (id >> 56) != (s1 ? 0x01 : 0x04)) continue;
-                if ((edition_app(id) != 0) != editions) continue;
+                if (only ? id != only : (edition_app(id) != 0) != editions) continue;
                 if (host_is_home_install(id, ents[i].name) != want_ours) continue;
                 char p[160], w[200] = "", ry[240] = "";
                 uint8_t *npdm = NULL, *info = NULL;
@@ -2039,15 +2042,25 @@ static void edition_unread(const char *name, char *why, size_t whyn) {
 static bool find_donor(const uint8_t *game, size_t gn, uint64_t room, bool s1, Donor *d, char *why, size_t whyn) {
     uint32_t off, size;
     char unread[96], other[300];
-    if (pick_donor(game, gn, room, s1, false, false, d, why, whyn)) return true;
+    uint64_t picked = hosts_signature_picked(!s1);
+    if (picked && pick_donor(game, gn, room, s1, false, true, picked, d, why, whyn)) {
+        Donor direct;
+        if (d->runs_as && pick_donor(game, gn, room, s1, false, false, 0, &direct, other, sizeof(other))) {
+            snprintf(d->better, sizeof(d->better), "%s", direct.name);
+            free(direct.npdm);
+        }
+        return true;
+    }
+    if (picked) app_log("HOME: the picked signature (%016llx) can't sign this game", (unsigned long long)picked);
+    if (pick_donor(game, gn, room, s1, false, false, 0, d, why, whyn)) return true;
     if (!acid_range(game, gn, &off, &size)) return false;
     lib_learn_installed(s1);
-    if (pick_donor(game, gn, room, s1, false, false, d, why, whyn)) return true;
-    if (s1) return pick_donor(game, gn, room, s1, false, true, d, other, sizeof(other));
+    if (pick_donor(game, gn, room, s1, false, false, 0, d, why, whyn)) return true;
+    if (s1) return pick_donor(game, gn, room, s1, false, true, 0, d, other, sizeof(other));
     lib_learn_editions(unread, sizeof(unread));
-    if (pick_donor(game, gn, room, false, true, false, d, other, sizeof(other)) ||
-        pick_donor(game, gn, room, false, false, true, d, other, sizeof(other)) ||
-        pick_donor(game, gn, room, false, true, true, d, other, sizeof(other)))
+    if (pick_donor(game, gn, room, false, true, false, 0, d, other, sizeof(other)) ||
+        pick_donor(game, gn, room, false, false, true, 0, d, other, sizeof(other)) ||
+        pick_donor(game, gn, room, false, true, true, 0, d, other, sizeof(other)))
         return true;
     if (unread[0]) edition_unread(unread, why, whyn);
     return false;
