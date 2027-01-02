@@ -86,8 +86,11 @@ the ban warning at the top first.
   again. A game with its Switch 2 Edition installed works too. If SeedSwap can't read the Edition, hold R while you
   start it, open SeedSwap from there once and try again.
 - A dump with its own signature (some `.nsd` and `.nup` files) needs no host. Once it's on HOME, SeedSwap keeps
-  its signature and can use it for your other games of the same console. To see or remove the signatures it
-  keeps, open **Hosts** (**-** in **Library**) and press **Y**.
+  its signature and can use it for your other games of the same console.
+- To choose the signature yourself, open **Hosts** (**-** in **Library**), press **Y** and press **A** on one. It
+  takes the place of the one you picked before for that console. Press **A** on it again to let SeedSwap choose. If
+  the one you picked can't sign a game, SeedSwap uses another. **Under its ID** means other games have to run
+  under that game's ID.
 - A signature only allows some game IDs. If none you have allows the game's ID, SeedSwap makes the game run under a
   free ID the signature does allow. HOME still shows it as itself, but it starts with a new save, mods for it don't
   load, and it can't run from the library: it has to go whole in system memory or on a microSD Express card.

@@ -17,7 +17,6 @@ static char g_kept[400];
 static const char *const CHAIN_FILES[] = {"exploita2.lua", "exploitb2.lua", "s2_kh_ro.lua", "s2_kaihen.lua", "s2_main.lua",
                                           "inject.iet", "inject.lua"};
 
-static bool config_set(const char *key, const char *value);
 
 static bool listed(const char *list, const char *hex) {
     for (const char *p = list; (p = strstr(p, hex)); p += 32)
@@ -246,7 +245,7 @@ const char *users_change_blocker(const Library *L, const UserRow *row) {
     return NULL;
 }
 
-static bool config_set(const char *key, const char *value) {
+bool config_set(const char *key, const char *value) {
     char *t = read_text(VFS_SD, CONFIG, 4096);
     const char *src = t ? t : "";
     size_t kl = strlen(key), cap = strlen(src) + (value ? strlen(value) : 0) + kl + 8;

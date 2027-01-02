@@ -755,15 +755,16 @@ static void sig_header(Rect row, bool s2) {
 
 static void sig_card(Rect row, int i) {
     static const char *const FROM[] = {"From an installed game", "From a dump", "From a game on HOME"};
-    static const char *const COVERS[] = {"Only itself", "Some games", "Most games"};
+    static const char *const COVERS[] = {"Only itself", "Under its ID", "Some games", "Most games"};
     const Signature *s = &U.sigs[i];
-    Color c = s->covers == COVERS_MOST ? C_ACCENT : s->covers == COVERS_SOME ? C_TEXT : C_FAINT;
-    int tw = gfx_text_width(FONT_SMALL, COVERS[s->covers]) + 22;
+    Color c = s->covers == COVERS_MOST ? C_ACCENT : s->covers == COVERS_ITSELF ? C_FAINT : C_TEXT;
+    int tw = gfx_text_width(FONT_SMALL, COVERS[s->covers]) + 22, pw = s->picked ? gfx_text_width(FONT_SMALL, "Picked") + 30 : 0;
     char sub[160];
     card_row(row, i == U.sig_sel, false);
-    gfx_text_ellipsis(FONT_BODY_BOLD, row.x + 16, row.y + 4, row.w - tw - 40, C_TEXT, s->name);
+    gfx_text_ellipsis(FONT_BODY_BOLD, row.x + 16, row.y + 4, row.w - tw - pw - 40, C_TEXT, s->name);
     snprintf(sub, sizeof(sub), "%s%s", FROM[s->from], s->host[0] ? "  \xe2\x80\xa2  used by a host" : "");
-    gfx_text_ellipsis(FONT_SMALL, row.x + 16, row.y + 28, row.w - tw - 40, C_DIM, sub);
+    gfx_text_ellipsis(FONT_SMALL, row.x + 16, row.y + 28, row.w - tw - pw - 40, C_DIM, sub);
+    if (pw) pill(row.x + row.w - tw - pw - 12, row.y + 12, "Picked", tint(C_GOOD, 40), C_GOOD);
     pill(row.x + row.w - tw - 12, row.y + 12, COVERS[s->covers], tint(c, 40), c);
 }
 
@@ -1154,7 +1155,7 @@ static void draw_dialog(void) {
         return;
     }
     if (U.dlg == DLG_SIGNATURES) {
-        gfx_text(FONT_SMALL, r.x + pad, y, C_DIM, "Add to HOME signs a game with one of these if it has none of its own.");
+        gfx_text(FONT_SMALL, r.x + pad, y, C_DIM, "Add to HOME uses the one you pick. Without a pick, it finds one itself.");
         for (int k = 0; k < HOST_ROWS && U.sig_top + k < U.sig_count + 2; k++) {
             int at = U.sig_top + k;
             Rect row = {r.x + pad, y + 32 + 58 * k, w - pad * 2, 52};
@@ -1164,8 +1165,11 @@ static void draw_dialog(void) {
         bx -= hint_w("B", "Back");
         hint(bx, by, "B", "Back");
         if (U.sig_count) {
+            const char *pick = U.sigs[U.sig_sel].picked ? "Unpick" : "Pick";
             bx -= 28 + hint_w("X", "Remove");
             hint(bx, by, "X", "Remove");
+            bx -= 28 + hint_w("A", pick);
+            hint(bx, by, "A", pick);
         }
         return;
     }
@@ -2334,7 +2338,7 @@ static void run_action(void) {
     case ACT_REMOVE_SIGNATURE: {
         const Signature *s = &U.sigs[U.act_arg];
         if (hosts_signature_remove(s, err, sizeof(err)))
-            message(C_ACCENT, "Signature removed", "SeedSwap won't sign other games with %s anymore.", s->name);
+            message(C_ACCENT, "Signature removed", "SeedSwap deleted the signature of %s.", s->name);
         else message(C_BAD, "Not removed", "%s", err);
         break;
     }
@@ -2801,6 +2805,25 @@ static void open_signatures(int sel) {
     snprintf(U.dlg_title, sizeof(U.dlg_title), "Signatures");
 }
 
+static void signatures_read(void) {
+    begin_progress("Reading your installed games");
+    lib_learn_installed(false);
+    lib_learn_installed(true);
+    open_signatures(0);
+}
+
+static void signature_pick(void) {
+    if (!U.sig_count) return;
+    const Signature *s = &U.sigs[U.sig_sel];
+    int top = U.sig_top;
+    if (!hosts_signature_pick(s, !s->picked)) {
+        message(C_BAD, "Not picked", "SD:%s couldn't be written: %s", CONFIG_INI, vfs_last_error());
+        return;
+    }
+    open_signatures(U.sig_sel);
+    U.sig_top = top;
+}
+
 static void remove_signature_confirm(void) {
     if (!U.sig_count) return;
     const Signature *s = &U.sigs[U.sig_sel];
@@ -2814,7 +2837,7 @@ static void remove_signature_confirm(void) {
     U.dlg_color = C_WARN;
     snprintf(U.dlg_title, sizeof(U.dlg_title), "Remove this signature?");
     snprintf(U.dlg_body, sizeof(U.dlg_body), "%s\n\nGames already on HOME keep working.\n\nIf this game is still installed, "
-             "SeedSwap can read its signature again when Add to HOME needs it.", s->name);
+             "SeedSwap reads its signature again the next time you open Signatures.", s->name);
 }
 
 static void hosts_choose(void) {
@@ -5536,7 +5559,7 @@ bool ui_input(uint64_t b) {
         if (U.host_sel >= U.host_top + HOST_ROWS) U.host_top = U.host_sel - HOST_ROWS + 1;
         if (b & BTN_A) hosts_choose();
         else if (b & BTN_X) remove_host_confirm();
-        else if (b & BTN_Y) open_signatures(0);
+        else if (b & BTN_Y) signatures_read();
         else if (b & BTN_B) U.dlg = DLG_NONE;
         return true;
     }
@@ -5544,7 +5567,8 @@ bool ui_input(uint64_t b) {
         int dy = (b & BTN_DOWN ? 1 : 0) - (b & BTN_UP ? 1 : 0);
         if (dy && U.sig_count) U.sig_sel = (U.sig_sel + dy + U.sig_count) % U.sig_count;
         if (dy) sigs_scroll();
-        if (b & BTN_X) remove_signature_confirm();
+        if (b & BTN_A) signature_pick();
+        else if (b & BTN_X) remove_signature_confirm();
         else if (b & BTN_B) open_hosts();
         return true;
     }

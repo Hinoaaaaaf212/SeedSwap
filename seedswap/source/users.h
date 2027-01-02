@@ -13,6 +13,7 @@ typedef struct {
     bool no_save;
 } UserRow;
 
+bool config_set(const char *key, const char *value);
 void users_load(Library *L);
 bool users_protected(const Uid *u);
 bool users_exploit_unknown(void);
