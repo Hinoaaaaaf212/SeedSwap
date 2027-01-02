@@ -1934,18 +1934,7 @@ typedef struct {
     int np;
 } HfCave;
 
-/* nn::ngc::ProfanityFilter stubs.  Initialize must set the initialized flag
-   at [this+9] (the real function does `strb w8, [x19, #9]`): CheckArguments-
-   Text/Word are deliberately left unstubbed so games keep their UTF-8 input
-   validation, and those functions return 0x292 ("uninitialized") when the
-   flag is clear, causing e.g. swkbd name checks to reject every name.
-   GetContentVersion must report a nonzero dictionary version: the real one
-   queries ngc:u via IPC, and returning 0 makes games treat the dictionary as
-   unavailable and reject names as containing profanity even with the flag set.
-   Finalize/D1/D2 are no-ops because our Initialize never created the exp heap
-   at [this+0x28] that their original code would destroy, and they check the
-   same flag before doing so. */
-#define NGC_INIT_FLAG 0x52800028u, 0x39002408u, 0x52800000u /* mov w8,#1; strb w8,[x0,#9]; mov w0,#0 */
+#define NGC_INIT_FLAG 0x52800028u, 0x39002408u, 0x52800000u
 static const struct {
     const char *name;
     uint32_t w[6];
@@ -1953,7 +1942,7 @@ static const struct {
 } HF_NGC[] = {
     {HF_NGC_INIT1, {NGC_INIT_FLAG}, 3},
     {HF_NGC_INIT2, {NGC_INIT_FLAG}, 3},
-    {"_ZN2nn3ngc15ProfanityFilter17GetContentVersionEv", {0x52800020u}, 1}, /* mov w0,#1 */
+    {"_ZN2nn3ngc15ProfanityFilter17GetContentVersionEv", {0x52800020u}, 1},
     {"_ZN2nn3ngc15ProfanityFilter19CheckProfanityWordsEPjjPPKcm",
      {0xB4000084u, 0xB800443Fu, 0xF1000484u, 0x54FFFFC1u, 0x52800000u}, 5},
     {"_ZN2nn3ngc15ProfanityFilter19CheckProfanityWordsEPjjPPKDsm",

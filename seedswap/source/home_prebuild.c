@@ -170,7 +170,6 @@ static bool consume_data(HomePrebuild *pb, const uint8_t *p, size_t n) {
 }
 
 uint64_t home_prebuild_code_room(uint64_t code_size) {
-    /* Patched Switch 2 modules are stored uncompressed, and a stream can't tell their size ahead: DD2 needs 283 MiB. */
     const uint64_t most = STAGE_EXEFS_MAX - STAGE_EXEFS_ROOM;
     uint64_t grown = code_size < most / 4 ? code_size * 4 : most;
     return stage_image_size((size_t)(grown > code_size ? grown : code_size));

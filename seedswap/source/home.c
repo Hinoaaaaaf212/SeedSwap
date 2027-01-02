@@ -1947,12 +1947,6 @@ static int donor_npdm(Nca *n, uint8_t h[0xc00], Deltas *ds, const Donor *d, uint
             snprintf(err, errn, "%s", layout);
             goto done;
         }
-        /* Always keep the game's own ACI0, as the other two branches do.
-           Substituting the donor's ACI0 loses the game's save-owner grants
-           (and file-system rights), so the first save open is refused with
-           FsError PermissionDenied (2002-6400). npdm_fit_acid clamps the
-           kernel caps and strips services the donor ACID does not allow;
-           the stand-in covers missing services. */
         uint8_t *aci_buf = malloc(aci_size ? (size_t)aci_size : 1);
         uint8_t *aci_packed = malloc(aci_size ? (size_t)aci_size : 1);
         if (!aci_buf || !aci_packed) {
