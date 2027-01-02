@@ -46,6 +46,8 @@ Start kaiHEN every time you turn the console on.
    - To add a DLC, pick it and press **A**. A game can have up to 100. Press A again to remove one.
    - To add all of a game's DLC at once, pick one of its DLC, press **A**, then **X**. Afterwards
      SeedSwap offers to delete the DLC dumps. Keep them if you'll update the game here later.
+   - **DLC in an `.nsd` only works for games on HOME.** In the library, the game and its update are added without
+     it. To play with the DLC, put the whole game on HOME: its DLC goes with it.
 4. In **Library**, press **-** and pick a host: Seedsow, or any installed game (pick it under the
    hosts to add it). If the play user has no save in that game yet, start it from HOME once first. To
    remove a host you no longer use, pick it there and press **X**. SeedSwap removes a host by itself
@@ -85,7 +87,7 @@ the ban warning at the top first.
   the game.
 - It has its own save, separate from the copy in SeedSwap's library.
 - To add DLC, put the DLC dumps in `SD:/switch/seedswap/nsp/`, pick the game in **HOME** and choose
-  **Add DLC**.
+  **Add DLC**. DLC in an `.nsd` goes on HOME with its game, but not when the game runs from the library.
 - To change its icon, pick it in **HOME** and choose **Change the icon**.
 - To take it off HOME, pick it in **HOME**, choose **Remove from HOME**. Its save is kept.
 - If HOME keeps asking to update it, choose **Hide the update notice**. **Y** on the HOME page undoes

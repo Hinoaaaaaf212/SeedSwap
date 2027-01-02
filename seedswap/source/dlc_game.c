@@ -632,7 +632,7 @@ static bool dlc_add_set(const char *const *paths, int npaths, bool strict, const
         const char *short_name = base ? base + 1 : paths[k];
         if (nsd_is_name(paths[k])) {
             char e[400];
-            snprintf(e, sizeof(e), "%s is an .nsd: its DLC can only be added to a game that is on HOME.", short_name);
+            snprintf(e, sizeof(e), "%s is an .nsd: DLC in an .nsd only works for games on HOME.", short_name);
             if (strict) { snprintf(err, errn, "%s", e); goto out; }
             skip_note(out, e);
             continue;

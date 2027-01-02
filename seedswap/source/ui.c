@@ -413,6 +413,12 @@ static bool del_add(const char *path) {
     return true;
 }
 
+static int nsd_dlc(const char *path) {
+    for (int i = 0; path && nsd_is_name(path) && i < U.nsp_count; i++)
+        if (!strcmp(U.nsps[i].path, path)) return U.nsps[i].ok ? U.nsps[i].addons : 0;
+    return 0;
+}
+
 static void reload(void) {
     char keep[24] = {0};
     if (U.lib.count) snprintf(keep, sizeof(keep), "%s", U.lib.games[U.sel[TAB_LIBRARY]].id);
@@ -1267,9 +1273,10 @@ static void home_add_ownhost(const HomeTarget *t) {
     ok = gi >= 0 && (L->games[gi].active || lib_switch(L, gi, progress_cb, err, sizeof(err)));
     reload();
     if (ok) message(conv_warn[0] ? C_WARN : C_ACCENT, "Added to HOME",
-                    "%s is on the HOME menu. Its files run off the SD card from the library%s. %s%s%s", name,
+                    "%s is on the HOME menu. Its files run off the SD card from the library%s. %s%s%s%s", name,
                     res.where == HOME_NAND ? ", and a small part of it is in system memory" : "",
-                    home_start_note(), hidden, conv_warn);
+                    home_start_note(), nsd_dlc(U.home_base) ? "\n\nIts DLC wasn't added. DLC in an .nsd only works when "
+                    "the whole game is on HOME." : "", hidden, conv_warn);
     else message(C_WARN, "On HOME, not ready", "%s is on HOME, but its files couldn't be switched in: %s\n\nChoose it in "
                  "Hosts (-) and switch the game in.", name, err);
 out:
@@ -1356,7 +1363,7 @@ static void home_add_full(const HomeTarget *t0) {
                            nup ? 0 : U.hs_icon_n, step_progress, &res, err, sizeof(err));
     char hidden[400] = "", addons[480] = "";
     if (ok) hide_notice(&res, hidden, sizeof(hidden));
-    if (ok && nsd_is_name(U.home_base)) {
+    if (ok && nsd_dlc(U.home_base)) {
         const char *path = U.home_base;
         HomeDlcInfo in;
         int r = home_dlc_add(app, &path, 1, U.keys_path, false, progress_cb, &in, err, sizeof(err));
@@ -1866,7 +1873,12 @@ static void run_action(void) {
         U.del_bytes = 0;
         U.del_dlc = false;
         U.del_n = 0;
-        const char *paths[2] = {U.plan.base_path, strcmp(U.plan.update_path, U.plan.base_path) ? U.plan.update_path : ""};
+        int in_file = nsd_dlc(U.plan.base_path);
+        if (in_file)
+            snprintf(extra + strlen(extra), sizeof(extra) - strlen(extra), "\n\nIts DLC wasn't added. DLC in an .nsd only works "
+                     "for games on HOME. The .nsd stays on the SD card.");
+        const char *paths[2] = {in_file ? "" : U.plan.base_path,
+                                strcmp(U.plan.update_path, U.plan.base_path) ? U.plan.update_path : ""};
         for (int k = 0; k < 2; k++) {
             int64_t sz = 0;
             bool d = false;
@@ -1879,7 +1891,9 @@ static void run_action(void) {
                  size, res.seconds / 60, res.seconds % 60, active ? when_text() : "Switch to it in the Library.");
         snprintf(U.dlg_title, sizeof(U.dlg_title), "%s %s", res.replaced ? "Updated:" : "Converted:", res.name);
         if (!ndel) {
-            message(C_ACCENT, U.dlg_title, "%s\n\n%s", head, extra);
+            char done[sizeof(U.dlg_title)];
+            snprintf(done, sizeof(done), "%s", U.dlg_title);
+            message(C_ACCENT, done, "%s\n\n%s", head, extra);
             break;
         }
         U.dlg = DLG_CONFIRM;
@@ -2536,7 +2550,7 @@ static void dlc_place_add(int game, uint64_t home) {
 static void dlc_places(const NspInfo *n) {
     uint64_t base = n->title_id ? nsp_base_id(n->title_id) : 0;
     U.place_n = 0;
-    for (int i = 0; base && i < U.lib.count; i++) {
+    for (int i = 0; base && !nsd_is_name(n->path) && i < U.lib.count; i++) {
         const Game *g = &U.lib.games[i];
         if (g->title_id && !g->unknown && (g->title_id == base || dlc_for_game(base, g->title_id))) dlc_place_add(i, 0);
     }
@@ -2615,7 +2629,8 @@ static void draw_convert(void) {
             dlc_places(n);
             for (int i = 0; i < U.place_n; i++) has += dlc_place_has(&U.places[i], n->title_id);
             lc = has ? C_GOOD : C_DIM;
-            if (!U.place_n) snprintf(v, sizeof(v), "Its game isn't in the library");
+            if (!U.place_n)
+                snprintf(v, sizeof(v), "Its game isn't %s", nsd_is_name(n->path) ? "on HOME" : "in the library");
             else if (U.place_n == 1)
                 snprintf(v, sizeof(v), "%s: %s", dlc_place_name(&U.places[0]), has ? "added" : "not added yet");
             else if (has) snprintf(v, sizeof(v), "Added to %d of its %d copies", has, U.place_n);
@@ -2646,12 +2661,18 @@ static void draw_convert(void) {
     info_row(x, y, w, "title.keys", U.title_keys ? U.title_keys : "not found (SD:/switch/title.keys)",
              U.title_keys ? C_GOOD : C_DIM);
     const NspInfo *sel = U.nsp_count ? &U.nsps[U.sel[TAB_CONVERT]] : NULL;
-    if (sel && sel->kind == NSP_DLC)
+    if (sel && sel->kind == NSP_DLC && nsd_is_name(sel->path))
+        notice_bottom(d.x + 20, d.y + d.h - 20, d.w - 40, C_WARN, "DLC",
+               "DLC in an .nsd only works for games on HOME. Press A to add it to its game there.");
+    else if (sel && sel->kind == NSP_DLC)
         notice_bottom(d.x + 20, d.y + d.h - 20, d.w - 40, C_WARN, "DLC",
                "Press A to add this DLC to its game. Press A again to remove it.");
     else if (sel && sel->kind == NSP_UPDATE)
         notice_bottom(d.x + 20, d.y + d.h - 20, d.w - 40, C_INFO, "Update",
                "Press A to update the game. The base game's dump has to be on the SD card too. Your save is kept.");
+    else if (sel && nsd_dlc(sel->path))
+        notice_bottom(d.x + 20, d.y + d.h - 20, d.w - 40, C_WARN, "Game with DLC",
+               "Press A to add this game to the library, without its DLC. DLC in an .nsd only works for games on HOME.");
     else if (sel && (nup_is_name(sel->path) || nsd_is_name(sel->path)))
         notice_bottom(d.x + 20, d.y + d.h - 20, d.w - 40, C_GOOD, "Game",
                sel->with_update ? "Press A to add this game to the library. The update in the file is included."
@@ -2665,7 +2686,7 @@ static void convert_confirm(int k);
 
 static bool pick_dumps(const NspInfo *n, const NspInfo **base, const NspInfo **update) {
     *base = *update = NULL;
-    if (nsd_is_name(n->path)) {  // its update is already in it
+    if (nsd_is_name(n->path)) {
         *base = n;
         return true;
     }
@@ -2799,6 +2820,9 @@ static void convert_confirm(int k) {
         if (g->active) snprintf(lib + strlen(lib), sizeof(lib) - strlen(lib), " It's backed up first.");
         if (g->dlc && g->dlc[0]) snprintf(lib + strlen(lib), sizeof(lib) - strlen(lib), " Its DLC is added again.");
     }
+    if (nsd_dlc(U.plan.base_path))
+        snprintf(lib + strlen(lib), sizeof(lib) - strlen(lib), "\n\nIts DLC isn't added. DLC in an .nsd only works for games "
+                 "on HOME.");
     U.allow_older = older;
     U.act = ACT_CONVERT;
     U.dlg = DLG_CONFIRM;
@@ -3048,8 +3072,9 @@ static void home_where_text(HomeWhere w, bool convert) {
     }
     fmt_bytes(U.home_info[w].bytes, size, sizeof(size));
     if (own)
-        snprintf(what, n, "%s%s", convert ? "Goes into the library and runs from there." : "Runs from the library.",
-                 t.where == HOME_NAND ? " A small part goes in system memory." : "");
+        snprintf(what, n, "%s%s%s", convert ? "Goes into the library and runs from there." : "Runs from the library.",
+                 t.where == HOME_NAND ? " A small part goes in system memory." : "",
+                 nsd_dlc(U.home_base) ? " Without its DLC." : "");
     else
         snprintf(what, n, "The whole game, %s.%s", size,
                  t.files == HOME_FILES_LIBRARY && convert && !U.home_direct[w] ? " It goes into the library first." : "");
@@ -3279,6 +3304,15 @@ static void home_dlc_find(void) {
 static void home_dlc_offer(void) {
     const HomeInstall *h = &U.home;
     char err[400];
+    bool nsd = false;
+    for (int i = 0; home_code_only(h) && i < U.nsp_count; i++)
+        nsd |= U.nsps[i].ok && nsd_is_name(U.nsps[i].path) && (U.nsps[i].kind == NSP_DLC || U.nsps[i].addons) &&
+               dlc_for_game(nsp_base_id(U.nsps[i].title_id), h->app_id);
+    if (!U.home_dlc_n && nsd) {
+        message(C_INFO, "No DLC to add", "DLC in an .nsd only works when the whole game is on HOME. %s runs from the "
+                "library.", h->name);
+        return;
+    }
     if (!U.home_dlc_n) {
         message(C_INFO, "No DLC to add", "There's no DLC for %s on the SD card that it doesn't have yet. Put its DLC "
                 "dumps in SD:%s.", h->name, NSP_DIR);
@@ -3352,7 +3386,7 @@ static void home_clean_open(void) {
                                           : nsp_base_id(n->title_id) == app;
         if (!base_ok) continue;
         bool take = false;
-        if (n->kind == NSP_BASE) take = true;
+        if (n->kind == NSP_BASE) take = n->addons <= (code_only ? 0 : U.home.dlc);
         else if (n->kind == NSP_UPDATE) {
             int64_t v = version_code_from_text(n->version);
             take = v >= 0 && (uint64_t)v <= U.home.version;
@@ -3598,6 +3632,11 @@ static void convert_activate(void) {
     }
     if (!n->ok) { message(C_BAD, "The dump cannot be used", "%s: %s", n->file, n->err); return; }
     dlc_places(n);
+    if (!U.place_n && nsd_is_name(n->path)) {
+        message(C_WARN, "Game not on HOME", "DLC in an .nsd only works for games on HOME. Add the game (%016llX) to HOME "
+                "first.", (unsigned long long)nsp_base_id(n->title_id));
+        return;
+    }
     if (!U.place_n) {
         message(C_WARN, "Game not in the library", "Add the game (%016llX) to the library first.",
                 (unsigned long long)nsp_base_id(n->title_id));
@@ -4062,6 +4101,8 @@ static int usb_nsp(const char *path) {
     return -1;
 }
 
+static int usb_home(uint64_t app);
+
 static bool usb_drop(const char *path) {
     for (int i = 0; i < g_usb_n; i++)
         if (!strcmp(g_usb[i].path, path)) {
@@ -4122,6 +4163,7 @@ static void usb_game(int idx, const UsbItem *it) {
     U.home = U.home_info[w];
     U.home_ours = home_is_ours(U.home.app_id);
     uint64_t app = U.home.app_id;
+    int in_file = nsd_dlc(it->path);
     char update[320];
     snprintf(update, sizeof(update), "%s", home_update_path() ? home_update_path() : "");
     U.act = ACT_HOME_ADD;
@@ -4131,7 +4173,9 @@ static void usb_game(int idx, const UsbItem *it) {
         usb_kept();
         return;
     }
-    usb_delete(it->path);
+    int at = usb_home(app);
+    if (in_file && (at < 0 || U.home_installs[at].dlc < in_file)) usb_kept();
+    else usb_delete(it->path);
     if (update[0] && usb_drop(update)) usb_delete(update);
     reload();
 }

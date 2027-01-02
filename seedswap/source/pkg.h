@@ -24,7 +24,7 @@ typedef struct {
     uint64_t program_id;
     uint8_t rights_id[16];
     int key_generation;
-    const uint8_t *code_info;  // 0x1a4 bytes, or NULL if the dump has none
+    const uint8_t *code_info;
 } PkgEntry;
 
 typedef struct NsdPkg NsdPkg;

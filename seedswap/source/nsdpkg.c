@@ -31,7 +31,7 @@ typedef struct {
     uint8_t sha256[32];
     bool has_sha;
     bool romfs;
-    uint64_t at, size;  // in the content
+    uint64_t at, size;
 
     uint8_t *head;
     size_t head_size;
@@ -49,9 +49,9 @@ typedef struct {
     Section s[SECTIONS];
     uint8_t type;
     uint64_t id, offset, size;
-    uint8_t *memory;  // a content record's PFS0
+    uint8_t *memory;
     bool ready;
-    int later;  // the section whose tables are made while it is copied, or -1
+    int later;
     uint8_t header[HEADER];
 } Content;
 
@@ -332,7 +332,7 @@ bool nsdpkg_hash_all(Nca *n, ProgressFn cb, char *err, size_t errn) {
 
 typedef struct {
     const NsdContent *own, *base;
-    int content;  // in the list
+    int content;
     uint8_t type;
     uint8_t id_offset;
 } Pick;
@@ -468,7 +468,6 @@ static bool record_add(NsdPkg *d, Pkg *p, const NsdRecord *base, const NsdRecord
             pick[count++] = (Pick){c, round ? NULL : find_content(base, c->type, c->id_offset), -1, c->type, c->id_offset};
         }
     }
-    // The other contents take their IDs from the programs, so the programs come first.
     for (int pass = 0; ok && pass < 2; pass++)
         for (int i = 0; ok && i < count; i++) {
             Pick *x = &pick[i];
@@ -517,8 +516,6 @@ static bool record_add(NsdPkg *d, Pkg *p, const NsdRecord *base, const NsdRecord
             memcpy(r + 0x20, pick[i].own->id.b, 16);
             wr32(r + 0x30, (uint32_t)n);
             r[0x34] = (uint8_t)(n >> 32);
-            // In a Switch 2 record, this marks the programs that are for the Switch. The console starts the others as
-            // Switch 2 programs.
             r[0x35] = own->platform && pick[i].type == NsdContent_Program && d->list[pick[i].content].id >> 56 == 0x01;
             r[0x36] = pick[i].type;
             r[0x37] = pick[i].id_offset;

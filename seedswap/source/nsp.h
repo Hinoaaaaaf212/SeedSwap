@@ -16,7 +16,7 @@ typedef struct {
     int ncas, files, cnmts;
     bool ticket, cnmt, inspected, ok;
     bool with_update;
-    int addons;  // DLC in the same file as the game
+    int addons;
     char err[96];
     char container[8];
 } NspInfo;

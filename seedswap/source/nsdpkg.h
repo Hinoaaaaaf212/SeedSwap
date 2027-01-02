@@ -7,8 +7,6 @@
 #include "pkg.h"
 #include "util.h"
 
-// An .nsd as a package of plain NCAs, with the game and its newest update as one record.
-
 bool nsd_is_name(const char *path);
 
 typedef struct {
@@ -25,8 +23,6 @@ void nsdpkg_close(NsdPkg *d);
 
 bool nsdpkg_prepare(NsdPkg *d, int entry, char *err, size_t errn);
 
-// A game's files are too big to read twice, so their hash tables are made while the content is copied. Until then those
-// tables read as zeros.
 bool nsdpkg_hash_begin(Nca *n);
 bool nsdpkg_hash_feed(Nca *n, uint64_t off, const void *data, size_t size);
 bool nsdpkg_hash_end(Nca *n, uint8_t h[0xc00], char *err, size_t errn);

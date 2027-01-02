@@ -348,9 +348,6 @@ static bool job_open(const char *base_path, const char *update_path, const char 
         job_close(j);
         return false;
     }
-    /* A <stub>.codeinfo sidecar written by nupkg_build_reader from a .nup's
-       own signed FsCodeInfo. Verification happens per program in the plain
-       loop; an absent, short, or unsigned sidecar leaves the donor flow. */
     {
         char sidecar[352];
         int64_t sidecar_size = -1;
@@ -439,13 +436,18 @@ static bool job_open(const char *base_path, const char *update_path, const char 
             }
             const uint8_t *own_info = it->pkg->entries[it->entry].code_info;
             if (!own_info && j->self_info_set) own_info = j->self_info;
-            if (own_info && read && npdm_code_info_ok(npdm, nn, own_info, sizeof(it->own_info))) {
+            why[0] = 0;
+            if (own_info && read &&
+                npdm_host_ok(npdm, nn, it->program_id, own_info, sizeof(it->own_info), why, sizeof(why))) {
                 it->donor_sig = true;
                 it->self_sig = true;
                 memcpy(it->own_info, own_info, sizeof(it->own_info));
                 app_log("HOME: %016llx: signed from its own codeinfo, no donor needed",
                         (unsigned long long)it->program_id);
             } else if (s2 || (read && !own_sig)) {
+                if (why[0])
+                    app_log("HOME: %016llx: its own codeinfo is not used: %s", (unsigned long long)it->program_id,
+                            why);
                 it->donor_sig = true;
                 if (!j->donor.npdm) {
                     if (!s2) app_log("HOME: %016llx: the dump's signature does not hold", (unsigned long long)it->program_id);
@@ -1387,7 +1389,6 @@ static int control_fix(Nca *n, uint8_t h[0xc00], Deltas *ds, char *name) {
     bool have_acd1 = acd1_nacp && acd1_len >= 0x4000;
     int w_root = have_root ? nacp_what(root_nacp, name) : 0;
     uint32_t root_langs = g_languages;
-    // An .nsd has the game's own control data. HOME reads the software type and the startup logo from it.
     if (have_root && !have_acd1 && !n->pkg->nsd && nacp_needs_root_acd_fix(root_nacp, tid)) w_root |= CONTROL_ACD;
     int w_acd1 = have_acd1 ? nacp_what(acd1_nacp, name) : 0;
     uint32_t acd1_langs = g_languages;
@@ -2167,8 +2168,6 @@ static int ph_write(void *placeholder, uint64_t off, const void *buf, size_t n) 
 
 static bool header_finish(Job *j, const Item *it, const Nca *n, uint8_t h[0xc00], bool changed, bool signed_by_donor,
                           uint8_t enc[0xc00]) {
-    /* A self-signed item is marked from the game's own codeinfo, exactly
-       as a donor-signed one is from the donor's. */
     const uint8_t *signed_info = it->self_sig ? it->own_info : j->donor.info;
     const char *signed_name = it->self_sig ? "the game's own codeinfo" : j->donor.name;
     CodeInfo *ci = it->plain && h[0x205] == NCA_PROGRAM ? info_add(j) : NULL;
@@ -2583,9 +2582,6 @@ static bool install_item(Job *j, int index, ProgressFn cb, int64_t *done, bool *
     bool signed_by_donor = false;
     if (it->plain && h[0x205] == NCA_PROGRAM && it->donor_sig) {
         if (it->self_sig) {
-            /* The game's own ACID stays as dumped: only the ACI0
-               program-ID mask may have changed, outside the signed region.
-               header_finish marks the header from its own codeinfo. */
             signed_by_donor = true;
             app_log("HOME: %s: main.npdm keeps its own signed ACID", n.e->name);
         } else if (j->donor.npdm) {

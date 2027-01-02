@@ -86,7 +86,12 @@ bool nup_home_install(Library *L, ConvertPlan *plan, HomeWhere where, const char
 done:
     part(NULL, 0, 1);
     home_prebuild_destroy(pb, true);
-    if (stub[0]) vfs_delete(VFS_SD, stub);
+    if (stub[0]) {
+        char sidecar[112];
+        snprintf(sidecar, sizeof(sidecar), "%s.codeinfo", stub);
+        if (vfs_stat(VFS_SD, sidecar, NULL, NULL) == 0) vfs_delete(VFS_SD, sidecar);
+        vfs_delete(VFS_SD, stub);
+    }
     if (vfs_stat(VFS_SD, dir, NULL, NULL) == 0 && vfs_rmtree(VFS_SD, dir) != 0)
         app_log("ERROR HOME: the working files in %s could not be deleted (%s)", dir, vfs_last_error());
     return ok;

@@ -675,11 +675,6 @@ bool nupkg_build_reader(NupReadFn read, void *user, uint64_t size, const char *n
         }
         wr64(x.game_npdm + aci + 0x10, app_id);
     }
-    /* The .nup's own signed FsCodeInfo (TLV 0x000B), if present and
-       verifiable under the staged NPDM's ACID, is carried to home_install
-       as a <stub>.codeinfo sidecar so the install can sign from the game's
-       own signature instead of borrowing a donor's. Absent or unverifiable
-       codeinfo leaves the donor flow untouched. */
     uint8_t self_info[0x1a4];
     bool have_self = false;
     {
@@ -759,9 +754,9 @@ bool nupkg_build_reader(NupReadFn read, void *user, uint64_t size, const char *n
         snprintf(err, errn, "%s cannot be written (%s).", out_path, vfs_last_error());
         goto done;
     }
+    snprintf(sidecar_path, sizeof(sidecar_path), "%s.codeinfo", out_path);
+    if (vfs_stat(VFS_SD, sidecar_path, NULL, NULL) == 0) vfs_delete(VFS_SD, sidecar_path);
     if (have_self) {
-        snprintf(sidecar_path, sizeof(sidecar_path), "%s.codeinfo", out_path);
-        if (vfs_stat(VFS_SD, sidecar_path, NULL, NULL) == 0) vfs_delete(VFS_SD, sidecar_path);
         if (!write_whole_file(sidecar_path, self_info, sizeof(self_info))) {
             app_log("HOME: own codeinfo could not be kept beside the stub; a donor will be used");
             sidecar_path[0] = 0;
@@ -782,7 +777,7 @@ bool nupkg_build_reader(NupReadFn read, void *user, uint64_t size, const char *n
                  (unsigned long long)app_id, (unsigned long long)id, version, display_version, name, (long long)total);
 done:
     if (out) vfs_close(out);
-    if (!ok && sidecar_path[0]) vfs_delete(VFS_SD, sidecar_path);
+    if (!ok && sidecar_path[0] && vfs_stat(VFS_SD, sidecar_path, NULL, NULL) == 0) vfs_delete(VFS_SD, sidecar_path);
     if (!ok && out_path[0] && vfs_stat(VFS_SD, out_path, NULL, NULL) == 0) vfs_delete(VFS_SD, out_path);
     if (!ok) out_path[0] = 0;
     stage_exefs_free(&x);
