@@ -123,6 +123,7 @@ int plat_hen_protocol(void);
 int plat_signature_patches(void);
 int plat_signature_patches_set(bool on);
 int plat_signature_plugin_install(void);
+bool plat_signature_plugin_restart(bool start);
 int plat_read_program_policy(uint64_t program, uint8_t **npdm, size_t *n, uint8_t info[0x1a4]);
 
 int plat_read_system_patcher(uint8_t **out, size_t *size, char *err, size_t errn);

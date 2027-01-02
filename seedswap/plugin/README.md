@@ -4,6 +4,10 @@ SeedSwap's signature patch plugin for kaiHEN 20261201.1 and newer. SeedSwap puts
 `SD:/kaihen/plugins/seedswap-sig.nso` when Add to HOME needs it. kaiHEN 1.0.0 and newer move it to
 `SD:/kaihen/plugins/seedswap-sig/seedswap-sig.nso` at the next start; SeedSwap looks in both places.
 
+After SeedSwap puts a new build there, it has kaiHEN 1.0.0 and newer restart the plugin (`RunPluginAction`) and
+hands it FS's process again. At SeedSwap's start it does that only when the plugin is running, so one that was
+stopped or turned off stays off. Older kaiHEN starts the new build when the console restarts.
+
 It patches FS with libkaihen's `kaihen/patch.h`. That needs FS's process handle. SeedSwap gets it from HEN
 (`henGetFilesystemProcess`, kaiHEN 20261201.1 and newer) and gives the plugin a copy each time it starts. The
 plugin also asks HEN for it once after each kaiHEN start, so SeedSwap needn't be opened first. Asking goes

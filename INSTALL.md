@@ -76,8 +76,8 @@ the ban warning at the top first.
      is installed. A very big game run that way loads slowly: use **A** for it, or **Move to system
      memory** on the HOME page later.
    - **System memory**: the whole game goes there.
-3. The first time, SeedSwap puts its kaiHEN plugin on the SD card and asks you to restart. Restart,
-   start kaiHEN, open SeedSwap and do step 2 again.
+3. The first time, SeedSwap puts its kaiHEN plugin on the SD card and starts it. If it asks you to restart,
+   do that, start kaiHEN, open SeedSwap and do step 2 again.
 4. Start the game from HOME.
 
 - If a dump holds several games, SeedSwap asks which one to add, or all of them. Each gets its own HOME entry.

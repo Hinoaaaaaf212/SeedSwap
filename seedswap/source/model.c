@@ -365,7 +365,10 @@ static void kaihen_text_update(void) {
                                          vfs_stat(VFS_SD, SIGCMD_PLUGIN_FOLDER_FILE, NULL, NULL) == 0)) {
         plugin_checked = true;
         int put = plat_signature_plugin_install();
-        if (put > 0) app_log("signature plugin: SD:" SIGCMD_PLUGIN_FILE " replaced with this build");
+        if (put > 0) {
+            app_log("signature plugin: SD:" SIGCMD_PLUGIN_FILE " replaced with this build");
+            plat_signature_plugin_restart(false);
+        }
         else if (put < 0) app_log("ERROR signature plugin: SD:" SIGCMD_PLUGIN_FILE " not replaced: %s", vfs_last_error());
     }
     if (level >= 0) {

@@ -898,6 +898,11 @@ static Result open_loader_root(Service *out, bool *owned) {
 #define HEN_SET_SIGNATURE_PATCHES 27
 #define HEN_GET_FILESYSTEM_PROCESS 27
 #define HEN_GET_SIGNATURE_PATCHES 28
+#define HEN_RUN_PLUGIN_ACTION 100
+#define HEN_GET_PLUGIN_ACTION_STATUS 101
+#define HEN_PLUGIN_RESTART 3
+#define HEN_PLUGIN_FINISHED 3
+#define HEN_PLUGIN_STILL_RUNNING 0xd5c
 #define HEN_UNKNOWN_COMMAND 0x1ba0a
 
 static Result hen_open(Service *hen) {
@@ -960,10 +965,11 @@ static bool plugin_status(SigCmdStatus *st) {
     return R_SUCCEEDED(rc) && st->version >= 1;
 }
 
+static bool g_fs_given;
+
 static void plugin_give_fs(void) {
-    static bool tried;
-    if (tried || plat_hen_protocol() < 14) return;
-    tried = true;
+    if (g_fs_given || plat_hen_protocol() < 14) return;
+    g_fs_given = true;
     Service hen, p;
     Handle fs = INVALID_HANDLE;
     Result rc = hen_open(&hen);
@@ -1035,6 +1041,8 @@ int plat_signature_patches_set(bool on) {
         rc = serviceDispatchIn(&s, SIGCMD_SET, value);
     }
     serviceClose(&s);
+    for (int i = 0; on && !g_hen_patches && R_SUCCEEDED(rc) && i < 50 && !plat_signature_patches(); i++)
+        plat_sleep_ms(500);
     return (int)rc;
 }
 
@@ -1064,6 +1072,40 @@ int plat_signature_plugin_install(void) {
     bool ok = f && vfs_write(f, 0, seedswap_sig_nso, n) == 0 && vfs_flush(f) == 0;
     if (f) vfs_close(f);
     return ok ? 1 : -1;
+}
+
+static Result plugin_action(Service *hen, u32 action) {
+    struct { char name[64]; u32 action, reserved; } in = {{0}, action, 0};
+    struct { u32 phase, stage; Result result; u32 outcome; u64 process_id; } st = {0};
+    snprintf(in.name, sizeof(in.name), "%s", SIGCMD_PLUGIN_NAME);
+    Result rc = serviceDispatchIn(hen, HEN_RUN_PLUGIN_ACTION, in);
+    for (int i = 0; R_SUCCEEDED(rc) && i < 300; i++) {
+        rc = serviceDispatchOut(hen, HEN_GET_PLUGIN_ACTION_STATUS, st);
+        if (R_SUCCEEDED(rc) && st.phase == HEN_PLUGIN_FINISHED) return st.result;
+        plat_sleep_ms(100);
+    }
+    return R_FAILED(rc) ? rc : MAKERESULT(Module_Libnx, LibnxError_Timeout);
+}
+
+bool plat_signature_plugin_restart(bool start) {
+    static int failed;
+    SigCmdStatus st = {0};
+    if (failed >= 2 || plat_hen_protocol() < 15 || (!start && !plugin_status(&st))) return false;
+    Service hen;
+    Result rc = hen_open(&hen);
+    if (R_SUCCEEDED(rc)) {
+        for (int i = 0; i < 3; i++)
+            if ((rc = plugin_action(&hen, HEN_PLUGIN_RESTART)) != HEN_PLUGIN_STILL_RUNNING) break;
+        serviceClose(&hen);
+    }
+    g_fs_given = false;
+    bool ok = R_SUCCEEDED(rc) && plugin_status(&st);
+    if (ok) app_log("signature plugin: started again");
+    else {
+        failed++;
+        app_log("ERROR signature plugin: not started again: 0x%x", rc);
+    }
+    return ok;
 }
 
 int plat_read_program_policy(uint64_t program, uint8_t **npdm, size_t *n, uint8_t info[0x1a4]) {
