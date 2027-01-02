@@ -62,9 +62,9 @@ bool klfs_set_npdm(const char *dir, const uint8_t *npdm, size_t n) {
     }
     void *have = NULL;
     size_t hn = 0;
-    bool same = ours && read_blob(VFS_SD, p, 0x10000, &have, &hn) && hn == n && !memcmp(have, npdm, n);
+    bool same = read_blob(VFS_SD, p, 0x10000, &have, &hn) && hn == n && !memcmp(have, npdm, n);
     free(have);
-    if (same) return true;
+    if (same) return ours || pvfs_create(VFS_SD, mark, 0) == 0;
     if (!ours && pvfs_stat(VFS_SD, p, &d, NULL) == 0) return false;
     if (!mkdirs(VFS_SD, folder)) return false;
     if (pvfs_stat(VFS_SD, p, &d, NULL) == 0) pvfs_delete(VFS_SD, p);
