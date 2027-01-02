@@ -282,12 +282,12 @@ static bool stage_is_kaihen_builtin_subsdk(const uint8_t *data, size_t size, con
 
 static int stage_scan_kaihen_subsdks(StageSubsdkHash *out, int max) {
     if (!out || max <= 0) return 0;
-    static const char *const DIRS[2] = {"/kaihen/subsdks", "/kaihen/subsdks-sw1"};
+    static const char *const DIRS[3] = {"/kaihen/subsdks", "/kaihen/subsdks-sw1", "/kaihen/bin/attach"};
     enum { READ_CHUNK = 65536 };
     uint8_t *buf = malloc(READ_CHUNK);
     if (!buf) return 0;
     int count = 0;
-    for (int d = 0; d < 2 && count < max; d++) {
+    for (int d = 0; d < 3 && count < max; d++) {
         VfsEntry *ents = NULL;
         int n = 0;
         if (vfs_list(VFS_SD, DIRS[d], &ents, &n) != 0 || !ents) {

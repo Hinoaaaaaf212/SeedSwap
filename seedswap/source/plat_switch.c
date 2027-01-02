@@ -908,7 +908,15 @@ static Result hen_open(Service *hen) {
 }
 
 static int g_level = -2;
+static int g_protocol = -2;
 static bool g_hen_patches;
+
+static int hen_status_protocol(Service *hen) {
+    if (g_protocol != -2) return g_protocol;
+    struct { u64 process_id; u32 protocol_version; Result initialization_result; } st = {0};
+    Result rc = serviceDispatchOut(hen, HEN_GET_STATUS, st);
+    return g_protocol = R_FAILED(rc) ? -1 : (int)st.protocol_version;
+}
 
 int plat_layeredfs(void) {
     if (g_level != -2) return g_level;
@@ -916,8 +924,9 @@ int plat_layeredfs(void) {
     struct { u32 phase; Result result; u64 detail; } st = {0};
     u32 on = 0;
     if (R_FAILED(hen_open(&hen))) return -1;
+    int proto = hen_status_protocol(&hen);
     Result rc = serviceDispatchOut(&hen, HEN_GET_LAYEREDFS_STATUS, st);
-    Result sig = serviceDispatchOut(&hen, HEN_GET_SIGNATURE_PATCHES, on);
+    Result sig = proto >= 15 ? (Result)HEN_UNKNOWN_COMMAND : serviceDispatchOut(&hen, HEN_GET_SIGNATURE_PATCHES, on);
     serviceClose(&hen);
     if (R_FAILED(rc)) return g_level = -1;
     g_hen_patches = R_SUCCEEDED(sig);
@@ -989,14 +998,12 @@ SigSource plat_signature_source(void) {
 }
 
 int plat_hen_protocol(void) {
-    static int protocol = -2;
-    if (protocol != -2) return protocol;
+    if (g_protocol != -2) return g_protocol;
     Service hen;
-    struct { u64 process_id; u32 protocol_version; Result initialization_result; } st = {0};
-    if (R_FAILED(hen_open(&hen))) return protocol = -1;
-    Result rc = serviceDispatchOut(&hen, HEN_GET_STATUS, st);
+    if (R_FAILED(hen_open(&hen))) return g_protocol = -1;
+    int proto = hen_status_protocol(&hen);
     serviceClose(&hen);
-    return protocol = R_FAILED(rc) ? -1 : (int)st.protocol_version;
+    return proto;
 }
 
 int plat_signature_patches(void) {
@@ -1034,21 +1041,26 @@ int plat_signature_patches_set(bool on) {
 extern const uint8_t seedswap_sig_nso[];
 extern const uint8_t seedswap_sig_nso_end[];
 
+static bool plugin_same(const char *path, size_t n) {
+    VfsFile *f = vfs_open(VFS_SD, path, false);
+    if (!f) return false;
+    bool same = vfs_size(f) == (int64_t)n;
+    uint8_t *have = same ? malloc(n) : NULL;
+    size_t got = 0;
+    same = have && vfs_read(f, 0, have, n, &got) == 0 && got == n && !memcmp(have, seedswap_sig_nso, n);
+    free(have);
+    vfs_close(f);
+    return same;
+}
+
 int plat_signature_plugin_install(void) {
     size_t n = (size_t)(seedswap_sig_nso_end - seedswap_sig_nso);
-    VfsFile *f = vfs_open(VFS_SD, SIGCMD_PLUGIN_FILE, false);
-    if (f) {
-        bool same = vfs_size(f) == (int64_t)n;
-        uint8_t *have = same ? malloc(n) : NULL;
-        size_t got = 0;
-        same = have && vfs_read(f, 0, have, n, &got) == 0 && got == n && !memcmp(have, seedswap_sig_nso, n);
-        free(have);
-        vfs_close(f);
-        if (same) return 0;
-    }
+    bool loose = vfs_stat(VFS_SD, SIGCMD_PLUGIN_FILE, NULL, NULL) == 0;
+    if (plugin_same(loose || plat_hen_protocol() < 15 ? SIGCMD_PLUGIN_FILE : SIGCMD_PLUGIN_FOLDER_FILE, n)) return 0;
     mkdirs(VFS_SD, "/kaihen/plugins");
-    if (vfs_stat(VFS_SD, SIGCMD_PLUGIN_FILE, NULL, NULL) == 0) vfs_delete(VFS_SD, SIGCMD_PLUGIN_FILE);
-    f = vfs_create(VFS_SD, SIGCMD_PLUGIN_FILE, (int64_t)n) == 0 ? vfs_open(VFS_SD, SIGCMD_PLUGIN_FILE, true) : NULL;
+    if (loose) vfs_delete(VFS_SD, SIGCMD_PLUGIN_FILE);
+    VfsFile *f = vfs_create(VFS_SD, SIGCMD_PLUGIN_FILE, (int64_t)n) == 0 ? vfs_open(VFS_SD, SIGCMD_PLUGIN_FILE, true)
+                                                                          : NULL;
     bool ok = f && vfs_write(f, 0, seedswap_sig_nso, n) == 0 && vfs_flush(f) == 0;
     if (f) vfs_close(f);
     return ok ? 1 : -1;

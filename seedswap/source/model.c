@@ -310,7 +310,7 @@ static void old_loader_cleanup(Library *L) {
         bool d = false;
         if (vfs_stat(VFS_SD, "/ns2jb-modloader", &d, NULL) == 0 || vfs_stat(VFS_SD, "/kaihen/ml", &d, NULL) == 0)
             clean_note(g_clean_kept, sizeof(g_clean_kept), "The loader's other files, until kaiHEN's LayeredFS "
-                       "is on (kaiHEN 20261128.1 or newer)\n");
+                       "is on (kaiHEN 1.0.0 or newer)\n");
         return;
     }
     rmtree_logged(OLD_LOADER ".off");
@@ -346,7 +346,7 @@ static char g_kaihen_text[96];
 static void kaihen_text_update(void) {
     static const struct { int64_t size; const char *name; } HENS[] = {
         {213444, "20261128"}, {213395, "20261128.1"}, {227537, "20261128.1 with PR 34"}, {224304, "20261201"},
-        {224355, "20261201.1"},
+        {224355, "20261201.1"}, {284448, "1.0.0"},
     };
     int level = klfs_level();
     const char *name = NULL;
@@ -357,10 +357,12 @@ static void kaihen_text_update(void) {
     char kai[48];
     if (level < 0) snprintf(kai, sizeof(kai), "kaiHEN isn't running");
     else if (name) snprintf(kai, sizeof(kai), "kaiHEN %s", name);
-    else snprintf(kai, sizeof(kai), "kaiHEN%s", level >= 3 ? " 20261201 or newer" : "");
+    else snprintf(kai, sizeof(kai), "kaiHEN%s", plat_hen_protocol() >= 15 ? " 1.0.0 or newer"
+                                                : level >= 3 ? " 20261201 or newer" : "");
     const char *sig = "";
     static bool plugin_checked;
-    if (level >= 0 && !plugin_checked && vfs_stat(VFS_SD, SIGCMD_PLUGIN_FILE, NULL, NULL) == 0) {
+    if (level >= 0 && !plugin_checked && (vfs_stat(VFS_SD, SIGCMD_PLUGIN_FILE, NULL, NULL) == 0 ||
+                                         vfs_stat(VFS_SD, SIGCMD_PLUGIN_FOLDER_FILE, NULL, NULL) == 0)) {
         plugin_checked = true;
         int put = plat_signature_plugin_install();
         if (put > 0) app_log("signature plugin: SD:" SIGCMD_PLUGIN_FILE " replaced with this build");
@@ -371,7 +373,7 @@ static void kaihen_text_update(void) {
         int on = src == SIGSRC_HEN || src == SIGSRC_PLUGIN ? plat_signature_patches() : -1;
         sig = src == SIGSRC_HEN ? (on == 1 ? ", signature patches on" : ", signature patches off")
             : src == SIGSRC_PLUGIN ? (on == 1 ? ", signature patches on (plugin)" : ", signature patches off (plugin)")
-            : src == SIGSRC_PLUGIN_OLD_HEN ? ", plugin needs kaiHEN 20261201.1"
+            : src == SIGSRC_PLUGIN_OLD_HEN ? ", plugin needs kaiHEN 1.0.0 or newer"
             : src == SIGSRC_PLUGIN_NO_FS ? ", plugin not working"
             : src == SIGSRC_PLUGIN_OUTDATED ? ", old plugin running" : "";
     }
@@ -392,7 +394,7 @@ const char *lib_klfs_off(const Library *L) {
     if (L->old_loader)
         return "SeedSwap's old loader is still on the SD card and keeps kaiHEN's LayeredFS off. Delete "
                "SD:" OLD_LOADER " and restart.";
-    return "kaiHEN's LayeredFS isn't on. SeedSwap needs kaiHEN 20261128.1 or newer; "
+    return "kaiHEN's LayeredFS isn't on. SeedSwap needs kaiHEN 1.0.0 or newer; "
            "SD:/kaihen/layeredfs/status.txt says why it's off.";
 }
 
@@ -1190,7 +1192,7 @@ static const char *switch_blocker(const Library *L, int idx, bool moving) {
     }
     if (L->journal_pending) return "The last switch didn't finish. Check the Log tab first.";
     if (!g->builtin && !H->klfs)
-        return L->hs.klfs_on ? "kaiHEN 20261128 leaves Switch 1 games out. This host needs kaiHEN 20261128.1 or newer."
+        return L->hs.klfs_on ? "kaiHEN 20261128 leaves Switch 1 games out. This host needs kaiHEN 1.0.0 or newer."
                              : lib_klfs_off(L);
     if (!g->builtin && g->parked && !moving && klfs_level() < 3) {
         char romfs[96];

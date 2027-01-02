@@ -1,15 +1,18 @@
 # seedswap-sig
 
-SeedSwap's signature patch plugin for kaiHEN 20261201.1 and newer. kaiHEN starts it from
-`SD:/kaihen/plugins/seedswap-sig.nso`; SeedSwap puts it there when Add to HOME needs it.
+SeedSwap's signature patch plugin for kaiHEN 20261201.1 and newer. SeedSwap puts it at
+`SD:/kaihen/plugins/seedswap-sig.nso` when Add to HOME needs it. kaiHEN 1.0.0 and newer move it to
+`SD:/kaihen/plugins/seedswap-sig/seedswap-sig.nso` at the next start; SeedSwap looks in both places.
 
 It patches FS with libkaihen's `kaihen/patch.h`. That needs FS's process handle. SeedSwap gets it from HEN
 (`henGetFilesystemProcess`, kaiHEN 20261201.1 and newer) and gives the plugin a copy each time it starts. The
 plugin also asks HEN for it once after each kaiHEN start, so SeedSwap needn't be opened first. Asking goes
 through RO, and RO and HEN can end up waiting for each other while HEN is busy with RO, which hangs the console.
-So it asks only once, after LayeredFS has written `SD:/kaihen/layeredfs/status.txt` for this start (HEN uses
-RO while it installs LayeredFS), and not at all when it already has FS's process. Opening SeedSwap still works
-if that didn't.
+So it asks only after LayeredFS has written `SD:/kaihen/layeredfs/status.txt` for this start (HEN uses RO
+while it installs LayeredFS), or after HEN has started every plugin: kaiHEN 1.0.0 and newer then write
+`SD:/kaihen/plugin-status.txt`, or `SD:/kaihen/hen-reload.txt` after a reload. It tries again while HEN has no
+answer yet, and doesn't ask at all when it already has FS's process. Opening SeedSwap still works if that
+didn't.
 
 What it changes (found by bytes, `source/sig.c`):
 
@@ -33,6 +36,9 @@ The last two signature patches and the applet guard run as small programs in unu
 That code stays in FS when the plugin stops, because FS may still be running it. When kaiHEN starts again
 without a console restart, the plugin looks for it, checks every byte and uses it again. The gaps near these
 places are few, so new ones on every start would run out.
+
+When kaiHEN asks the plugin to exit (for example, during a hot-reload), it stops its startup thread, removes its
+ordinary entry patches (keeping the staged code in FS for reuse on the next start), and closes its sessions cleanly.
 
 When FS already has one of these patches byte for byte (from an earlier start of the plugin, say), the plugin
 counts it as on and doesn't write it again. It can't take those out, and it checks they're still there each

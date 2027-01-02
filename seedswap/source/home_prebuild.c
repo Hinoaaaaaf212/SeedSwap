@@ -170,7 +170,8 @@ static bool consume_data(HomePrebuild *pb, const uint8_t *p, size_t n) {
 }
 
 uint64_t home_prebuild_code_room(uint64_t code_size) {
-    uint64_t grown = code_size < (144u << 20) / 4 ? code_size * 4 : 144u << 20;
+    const uint64_t most = STAGE_EXEFS_MAX - STAGE_EXEFS_ROOM;
+    uint64_t grown = code_size < most / 4 ? code_size * 4 : most;
     return stage_image_size((size_t)(grown > code_size ? grown : code_size));
 }
 

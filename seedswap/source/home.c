@@ -156,7 +156,7 @@ static bool patches_ready(char *err, size_t errn) {
         return true;
     }
     if (klfs_level() < 3) {
-        snprintf(err, errn, "Games on HOME need kaiHEN 20261201.1 or newer.");
+        snprintf(err, errn, "Games on HOME need kaiHEN 1.0.0 or newer.");
         return false;
     }
     int put = plat_signature_plugin_install();
@@ -167,7 +167,7 @@ static bool patches_ready(char *err, size_t errn) {
         snprintf(err, errn, "Games on HOME need SeedSwap's signature patch plugin, which couldn't be put on the "
                  "SD card (SD:" SIGCMD_PLUGIN_FILE ").");
     else if (old_hen)
-        snprintf(err, errn, "Games on HOME need kaiHEN 20261201.1 or newer. Update kaiHEN, then restart the "
+        snprintf(err, errn, "Games on HOME need kaiHEN 1.0.0 or newer. Update kaiHEN, then restart the "
                  "console.");
     else if (src == SIGSRC_PLUGIN_OUTDATED)
         snprintf(err, errn, "A new build of SeedSwap's signature patch plugin is on the SD card. Restart the "
@@ -1747,7 +1747,7 @@ static bool pick_donor(const uint8_t *game, size_t gn, uint64_t room, bool s1, b
                     if (!ry[0] && !allow_warn && warn)
                         snprintf(ry, sizeof(ry), "policy warning (deferred)");
                     else if (!ry[0] && !same && size < gsize && warn) {
-                        uint64_t need = (((uint64_t)off + size + 3) & ~3ull) + rd32(npdm + 0x74);
+                        uint64_t need = (((uint64_t)off + size + 3) & ~3ull) + aci_size;
                         if (need > room || need > 0x4000u + STAGE_NPDM_PAD)
                             snprintf(ry, sizeof(ry), "its ACID+ACI0 needs %llu bytes in %llu bytes of room",
                                      (unsigned long long)need, (unsigned long long)room);
@@ -1947,24 +1947,16 @@ static int donor_npdm(Nca *n, uint8_t h[0xc00], Deltas *ds, const Donor *d, uint
             snprintf(err, errn, "%s", layout);
             goto done;
         }
-        PolicyLine pol[12];
-        int np = stage_policy(old, (size_t)size, d->npdm, d->n, 0, d->name, pol, 12);
-        bool keep_own = true;
-        for (int k = 0; k < np; k++)
-            if (pol[k].level == POLICY_BLOCKER || pol[k].level == POLICY_WARNING) keep_own = false;
-        const uint8_t *src_aci = keep_own ? old + aci : d->npdm + daci;
-        uint32_t src_aci_size = keep_own ? aci_size : daci_size;
-        uint8_t *aci_buf = malloc(src_aci_size ? (size_t)src_aci_size : 1);
-        uint8_t *aci_packed = malloc(src_aci_size ? (size_t)src_aci_size : 1);
+        uint8_t *aci_buf = malloc(aci_size ? (size_t)aci_size : 1);
+        uint8_t *aci_packed = malloc(aci_size ? (size_t)aci_size : 1);
         if (!aci_buf || !aci_packed) {
             free(aci_buf);
             free(aci_packed);
             snprintf(err, errn, "Not enough memory.");
             goto done;
         }
-        memcpy(aci_buf, src_aci, src_aci_size);
-        if (!keep_own) wr64(aci_buf + 0x10, rd64(h + 0x210) ? rd64(h + 0x210) : rd64(old + aci + 0x10));
-        uint32_t aci_new = aci_pack(aci_buf, src_aci_size, aci_packed, src_aci_size);
+        memcpy(aci_buf, old + aci, aci_size);
+        uint32_t aci_new = aci_pack(aci_buf, aci_size, aci_packed, aci_size);
         free(aci_buf);
         if (!aci_new) {
             free(aci_packed);

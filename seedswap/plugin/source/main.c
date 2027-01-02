@@ -21,7 +21,16 @@ void __appExit(void) {}
 #define MAX_PATCHES 64
 #define MESSAGE_SIZE 0x100
 #define LAYEREDFS_STATUS "/kaihen/layeredfs/status.txt"
+#define HEN_RELOAD_STATUS "/kaihen/hen-reload.txt"
+#define PLUGIN_STATUS "/kaihen/plugin-status.txt"
 #define CONTENTS "/kaihen/contents"
+
+#ifndef HEN_PLUGIN_CONTROL_REQUEST_EXIT
+#define HEN_PLUGIN_CONTROL_REQUEST_EXIT 1
+#endif
+#ifndef HEN_PLUGIN_CONTROL_APPLICATION
+#define HEN_PLUGIN_CONTROL_APPLICATION 2
+#endif
 
 static Service g_ro;
 static bool g_ro_open;
@@ -73,8 +82,31 @@ static bool g_start_want = true;
 static const char *g_start_step = "off";
 static Result g_start_result;
 static Thread g_start_thread;
+static bool g_start_thread_active;
+static bool g_exit_requested;
+static bool g_hen_starts_plugins;
 static bool g_stamp_had, g_stamp_fresh;
 static u64 g_stamp_before;
+static bool g_reload_had, g_plugin_had;
+static u64 g_reload_before, g_plugin_before;
+
+static bool exit_requested(void) {
+    return __atomic_load_n(&g_exit_requested, __ATOMIC_ACQUIRE);
+}
+
+static void request_exit(void) {
+    __atomic_store_n(&g_exit_requested, true, __ATOMIC_RELEASE);
+}
+
+static bool sleep_interruptible_ms(u32 ms) {
+    for (u32 left = ms; left > 0;) {
+        if (exit_requested()) return false;
+        const u32 step = left > 200 ? 200 : left;
+        svcSleepThread((s64)step * 1000000LL);
+        left -= step;
+    }
+    return !exit_requested();
+}
 
 static int guard_read(uint64_t address, void *out, size_t size) { return ro_read(NULL, address, out, size); }
 static int guard_install(uint64_t address, const void *expected, const void *replacement, size_t size, bool staging,
@@ -177,7 +209,14 @@ static int scan_kept(uint64_t *ids, int max) {
 
 static Result apply(void) {
     if (g_fs == INVALID_HANDLE) return 0;
-    if (!g_ro_open) return g_result = g_ro_result;
+    if (!g_ro_open) {
+        g_ro_result = ouncehenOpenCodePatchService(&g_ro);
+        g_ro_open = R_SUCCEEDED(g_ro_result);
+        if (!g_ro_open) {
+            write_status();
+            return g_result = g_ro_result;
+        }
+    }
     if (!g_located) {
         u64 base = 0, size = 0;
         Result rc = find_text(&base, &size);
@@ -223,6 +262,11 @@ static bool stamp(const char *path, u64 *out) {
     return true;
 }
 
+static bool file_updated(const char *path, bool had, u64 before) {
+    u64 now = 0;
+    return stamp(path, &now) && (!had || now != before);
+}
+
 static bool layeredfs_written(int waited) {
     u64 now = 0;
     if (stamp(LAYEREDFS_STATUS, &now)) return g_stamp_fresh || !g_stamp_had || now != g_stamp_before;
@@ -231,9 +275,17 @@ static bool layeredfs_written(int waited) {
     return waited >= 90 && g_sd_open && R_SUCCEEDED(fsFsGetEntryType(&g_sd, p, &type));
 }
 
+static void set_start(const char *step, Result rc) {
+    mutexLock(&g_lock);
+    g_start_step = step;
+    g_start_result = rc;
+    write_status();
+    mutexUnlock(&g_lock);
+}
+
 static Result ask_fs(Handle *fs) {
     Service ro = {0}, hen = {0};
-    g_start_step = "asking HEN";
+    set_start("asking HEN", 0);
     Result rc = smGetService(&ro, "ldr:ro");
     if (R_FAILED(rc)) return rc;
     rc = kaihenAttachProcess(&ro);
@@ -245,20 +297,22 @@ static Result ask_fs(Handle *fs) {
     return rc;
 }
 
-static void set_start(const char *step, Result rc) {
+static bool has_fs(void) {
     mutexLock(&g_lock);
-    g_start_step = step;
-    g_start_result = rc;
-    write_status();
+    const bool have = g_fs != INVALID_HANDLE;
     mutexUnlock(&g_lock);
+    return have;
 }
 
 static const char *start_wait(void) {
-    int waited = 0;
-    for (; waited < 1800; waited++) {
-        svcSleepThread(1000000000);
-        if (g_fs != INVALID_HANDLE) return "not needed";
-        if (layeredfs_written(waited)) return NULL;
+    for (int ticks = 0; ticks < 1800 * 5; ticks++) {
+        if (!sleep_interruptible_ms(200)) return "exiting";
+        if (has_fs()) return "not needed";
+        if (layeredfs_written(ticks / 5) ||
+            file_updated(HEN_RELOAD_STATUS, g_reload_had, g_reload_before) ||
+            (__atomic_load_n(&g_hen_starts_plugins, __ATOMIC_ACQUIRE) &&
+             file_updated(PLUGIN_STATUS, g_plugin_had, g_plugin_before)))
+            return NULL;
     }
     return "LayeredFS never reported";
 }
@@ -267,9 +321,12 @@ static void start_main(void *arg) {
     (void)arg;
     const char *stop = start_wait();
     Result rc = 0;
-    for (int i = 0; !stop && i < 5; i++) {
-        svcSleepThread(2000000000);
-        if (g_fs != INVALID_HANDLE) {
+    for (int i = 0; !stop && i < 15; i++) {
+        if (!sleep_interruptible_ms(i ? 1000 : 2000)) {
+            stop = "exiting";
+            break;
+        }
+        if (has_fs()) {
             stop = "not needed";
             break;
         }
@@ -284,9 +341,19 @@ static void start_main(void *arg) {
         write_status();
         mutexUnlock(&g_lock);
         if (!kept) svcCloseHandle(fs);
+        for (int retry = 0; retry < 8 && !exit_requested(); retry++) {
+            mutexLock(&g_lock);
+            const bool need_guard = g_guard_want && g_guard_status == AG_NOT_HOOKED;
+            mutexUnlock(&g_lock);
+            if (!need_guard || !sleep_interruptible_ms(2000)) break;
+            mutexLock(&g_lock);
+            if (g_fs != INVALID_HANDLE && g_guard_want && g_guard_status == AG_NOT_HOOKED)
+                rc = apply();
+            mutexUnlock(&g_lock);
+        }
         return;
     }
-    set_start(stop ? stop : "failed", rc);
+    if (!exit_requested()) set_start(stop ? stop : "failed", rc);
 }
 
 static SigCmdStatus status_now(void) {
@@ -356,13 +423,20 @@ static void serve_control(void) {
     Request r = parse(msg);
     Result rc = MAKERESULT(Module_Libnx, LibnxError_BadInput);
     Handle client = INVALID_HANDLE;
-    if (r.valid && r.hipc.meta.type == CmifCommandType_Request && r.command == HEN_PLUGIN_CONTROL_CREATE_SESSION) {
-        rc = MAKERESULT(Module_Libnx, LibnxError_OutOfMemory);
-        for (int i = 0; i < MAX_SESSIONS; i++)
-            if (g_sessions[i] == INVALID_HANDLE) {
-                rc = svcCreateSession(&g_sessions[i], &client, false, 0);
-                break;
-            }
+    if (r.valid && r.hipc.meta.type == CmifCommandType_Request) {
+        if (r.command == HEN_PLUGIN_CONTROL_CREATE_SESSION) {
+            rc = MAKERESULT(Module_Libnx, LibnxError_OutOfMemory);
+            for (int i = 0; i < MAX_SESSIONS; i++)
+                if (g_sessions[i] == INVALID_HANDLE) {
+                    rc = svcCreateSession(&g_sessions[i], &client, false, 0);
+                    break;
+                }
+        } else if (r.command == HEN_PLUGIN_CONTROL_REQUEST_EXIT) {
+            request_exit();
+            rc = 0;
+        } else if (r.command == HEN_PLUGIN_CONTROL_APPLICATION) {
+            __atomic_store_n(&g_hen_starts_plugins, true, __ATOMIC_RELEASE);
+        }
     }
     close_handles(&r, INVALID_HANDLE);
     if (R_SUCCEEDED(rc)) write_reply(msg, 0, NULL, 0, &client, 1);
@@ -421,7 +495,7 @@ static void serve_session(int i) {
 }
 
 static void serve(void) {
-    for (;;) {
+    while (!exit_requested()) {
         Handle hs[1 + MAX_SESSIONS];
         int who[1 + MAX_SESSIONS];
         int n = 0;
@@ -434,10 +508,7 @@ static void serve(void) {
                 hs[n] = g_sessions[i];
                 who[n++] = i;
             }
-        if (!n) {
-            svcSleepThread(INT64_MAX);
-            continue;
-        }
+        if (!n) break;
         s32 index = -1;
         Result rc = svcReplyAndReceive(&index, hs, n, INVALID_HANDLE, UINT64_MAX);
         if (index < 0 || index >= n) {
@@ -445,14 +516,48 @@ static void serve(void) {
             continue;
         }
         if (rc == KERNELRESULT(ConnectionClosed)) {
-            if (who[index] < 0) g_control = INVALID_HANDLE;
-            else close_session(who[index]);
+            if (who[index] < 0) {
+                g_control = INVALID_HANDLE;
+                break;
+            }
+            close_session(who[index]);
             continue;
         }
         if (R_FAILED(rc)) continue;
         if (who[index] < 0) serve_control();
         else serve_session(who[index]);
     }
+}
+
+static void shutdown_plugin(void) {
+    request_exit();
+    if (g_start_thread_active) {
+        threadWaitForExit(&g_start_thread);
+        threadClose(&g_start_thread);
+        g_start_thread_active = false;
+    }
+    mutexLock(&g_lock);
+    if (g_fs != INVALID_HANDLE && g_ro_open) {
+        const AgOps guard_ops = {guard_read, guard_install, guard_remove, g_sig.caves, g_sig.ncaves};
+        ag_off(&g_guard, &guard_ops);
+        if (g_located) sig_set(&g_sig, &OPS, 0);
+    }
+    mutexUnlock(&g_lock);
+    for (int i = 0; i < MAX_SESSIONS; i++) close_session(i);
+    if (g_ro_open) {
+        serviceClose(&g_ro);
+        g_ro_open = false;
+    }
+    if (g_fs != INVALID_HANDLE) {
+        svcCloseHandle(g_fs);
+        g_fs = INVALID_HANDLE;
+    }
+    if (g_sd_open) {
+        fsFsClose(&g_sd);
+        g_sd_open = false;
+    }
+    fsExit();
+    pluginRuntimeExit();
 }
 
 int main(void) {
@@ -476,16 +581,22 @@ int main(void) {
     u64 started = 0;
     g_stamp_had = stamp(LAYEREDFS_STATUS, &g_stamp_before);
     g_stamp_fresh = g_stamp_had && stamp(SIGCMD_STATUS_FILE, &started) && g_stamp_before + 20 >= started;
+    g_reload_had = stamp(HEN_RELOAD_STATUS, &g_reload_before);
+    g_plugin_had = stamp(PLUGIN_STATUS, &g_plugin_before);
     if (g_start_want && g_sd_open &&
         R_SUCCEEDED(threadCreate(&g_start_thread, start_main, NULL, NULL, 0x10000, 0x2c, -2))) {
         g_start_step = "waiting for LayeredFS";
         write_status();
-        if (R_FAILED(threadStart(&g_start_thread))) {
+        if (R_SUCCEEDED(threadStart(&g_start_thread))) {
+            g_start_thread_active = true;
+        } else {
+            threadClose(&g_start_thread);
             g_start_step = "off";
             write_status();
         }
     }
     svcSignalEvent(ready);
     serve();
+    shutdown_plugin();
     return 0;
 }
