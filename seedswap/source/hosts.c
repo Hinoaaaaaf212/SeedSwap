@@ -689,7 +689,7 @@ int hosts_import(HostSet *s) {
     return stored;
 }
 
-bool hosts_learn_edition(uint64_t program, const char *name) {
+static bool learn_program(uint64_t program, const char *name, bool request) {
     Host h;
     host_init(&h, program);
     snprintf(h.name, sizeof(h.name), "%s", name && name[0] ? name : h.hex);
@@ -702,9 +702,13 @@ bool hosts_learn_edition(uint64_t program, const char *name) {
     h.klfs = klfs_serves(program);
     hosts_forget_asked(program);
     import_host(&h);
-    if (!h.npdm) hosts_request(&h);
+    if (!h.npdm && request) hosts_request(&h);
     return h.npdm;
 }
+
+bool hosts_learn(uint64_t program, const char *name) { return learn_program(program, name, false); }
+
+bool hosts_learn_edition(uint64_t program, const char *name) { return learn_program(program, name, true); }
 
 typedef struct {
     Pfs0Entry e[32];

@@ -85,7 +85,7 @@ int save_create_device(uint64_t title, int64_t size, int64_t journal);
 int save_create_users(uint64_t title, int64_t size, int64_t journal);
 bool user_name(const Uid *uid, char *out, size_t n);
 
-typedef struct { uint64_t id; char name[64]; int platform; uint64_t edition; } AppEntry;
+typedef struct { uint64_t id; char name[64]; int platform; uint64_t edition; bool ours; } AppEntry;
 int apps_list(AppEntry **out);
 int apps_ids(uint64_t **out);
 uint64_t plat_own_program(void);

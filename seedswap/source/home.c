@@ -1886,30 +1886,31 @@ static bool host_is_home_install(uint64_t id, const char *hex_dir) {
 }
 
 static void not_covered(bool s1, char *why, size_t whyn) {
-    snprintf(why, whyn, "None of your Switch %c hosts can sign for this game: their signatures don't allow its "
-                        "program ID, so it would close with 2009-0009. Add another Switch %c game in Hosts (-) and "
-                        "try again.", s1 ? '1' : '2', s1 ? '1' : '2');
+    snprintf(why, whyn, "None of your installed Switch %c games can sign for this game: their signatures don't allow "
+                        "its program ID, so it would close with 2009-0009. Install another Switch %c game and try "
+                        "again.", s1 ? '1' : '2', s1 ? '1' : '2');
 }
 
 static void no_donor(bool s1, bool seen, char *why, size_t whyn) {
     if (s1) {
-        snprintf(why, whyn, seen ? "This dump has no Nintendo signature for the game's code, and none of the Switch 1 "
-                                   "hosts SeedSwap knows can sign for it."
+        snprintf(why, whyn, seen ? "This dump has no Nintendo signature for the game's code, and none of your installed "
+                                   "Switch 1 games can sign for it."
                                  : "This dump has no Nintendo signature for the game's code (a .nup never has one), so "
-                                   "it needs a Switch 1 game installed on this console to sign it. Add one in Hosts (-), "
-                                   "start it once and try again.");
+                                   "it needs a Switch 1 game installed on this console to sign it, and SeedSwap couldn't "
+                                   "read one. Put its game card in, download it again if it's archived, or add it in "
+                                   "Hosts (-) and start it once.");
         return;
     }
     snprintf(why, whyn,
-             seen ? "None of the Switch 2 hosts SeedSwap knows can sign for this game."
+             seen ? "None of your installed Switch 2 games can sign for this game."
                   : plat_signature_source() == SIGSRC_HEN
-                        ? "A Switch 2 game from a dump needs a Switch 2 host to start from HOME. Add one in Hosts (-). "
-                          "If SeedSwap still can't read it, turn on signature patches by adding a Switch 1 game to "
+                        ? "A Switch 2 game from a dump needs an installed Switch 2 game to sign it, and SeedSwap "
+                          "couldn't read one. Put its game card in, or download it again if it's archived. If that "
+                          "doesn't help, add it in Hosts (-), turn on signature patches by adding a Switch 1 game to "
                           "HOME, start the host once and try again."
-                        : "A Switch 2 game from a dump needs a Switch 2 host to start from HOME. Add an installed "
-                          "Switch 2 game in Hosts (-), or first put a Switch 2 game on HOME whose dump has its own "
-                          "signature. A game card has to be in the console, and an archived game has to be downloaded "
-                          "again.");
+                        : "A Switch 2 game from a dump needs an installed Switch 2 game to sign it, and SeedSwap "
+                          "couldn't read one. Put its game card in, or download it again if it's archived. You can "
+                          "also first put a Switch 2 game on HOME whose dump has its own signature.");
 }
 
 static uint64_t spare_id(const uint8_t *npdm, size_t n, uint64_t game) {
@@ -2040,6 +2041,8 @@ static bool find_donor(const uint8_t *game, size_t gn, uint64_t room, bool s1, D
     char unread[96], other[300];
     if (pick_donor(game, gn, room, s1, false, false, d, why, whyn)) return true;
     if (!acid_range(game, gn, &off, &size)) return false;
+    lib_learn_installed(s1);
+    if (pick_donor(game, gn, room, s1, false, false, d, why, whyn)) return true;
     if (s1) return pick_donor(game, gn, room, s1, false, true, d, other, sizeof(other));
     lib_learn_editions(unread, sizeof(unread));
     if (pick_donor(game, gn, room, false, true, false, d, other, sizeof(other)) ||
@@ -2081,6 +2084,8 @@ static bool any_host(uint64_t app, bool s1, char *why, size_t whyn) {
 bool home_has_host(uint64_t app, char *why, size_t whyn) {
     bool s1 = (app >> 56) != 0x04;
     char unread[96], other[400];
+    if (any_host(app, s1, why, whyn)) return true;
+    lib_learn_installed(s1);
     if (any_host(app, s1, why, whyn)) return true;
     if (s1) return false;
     lib_learn_editions(unread, sizeof(unread));

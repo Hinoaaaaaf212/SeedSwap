@@ -81,9 +81,10 @@ the ban warning at the top first.
 4. Start the game from HOME.
 
 - If a dump holds several games, SeedSwap asks which one to add, or all of them. Each gets its own HOME entry.
-- A Switch 2 game needs the signature of a Switch 2 game installed on the console. Add that one as a host first
-  (**-** in **Library**). A game with its Switch 2 Edition installed works too, and you don't have to add it. If
-  SeedSwap can't read the Edition, hold R while you start it, open SeedSwap from there once and try again.
+- A Switch 2 game needs the signature of a Switch 2 game installed on the console. SeedSwap finds one by itself, so
+  you don't have to pick a host. If that game is on a game card, put the card in. If it's archived, download it
+  again. A game with its Switch 2 Edition installed works too. If SeedSwap can't read the Edition, hold R while you
+  start it, open SeedSwap from there once and try again.
 - A dump with its own signature (some `.nsd` and `.nup` files) needs no host. Once it's on HOME, SeedSwap keeps
   its signature and can use it for your other games of the same console. To see or remove the signatures it
   keeps, open **Hosts** (**-** in **Library**) and press **Y**.
@@ -118,8 +119,8 @@ the same way as from the Convert page, with your prod.keys. DLC in the same file
 HOME too. The copies on the SD card are deleted once the game and that DLC are on HOME, and kept if
 something goes wrong.
 
-A `.nup` needs a host that can sign it. SeedSwap checks that first and stops before the game is copied
-if there is none. A `.nup` with its own signature needs no host, but has to be added from the SD card
+A `.nup` needs an installed game that can sign it. SeedSwap checks that first and stops before the game is copied
+if there is none. A `.nup` with its own signature needs none, but has to be added from the SD card
 then.
 
 With an SD card that isn't microSD Express, **Add Home (SD)** shows as **Add Home (SD, slower)**: the
