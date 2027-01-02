@@ -30,12 +30,12 @@ static const Pattern PATTERNS[SIG_SITES] = {
      24, 20},
 };
 
-enum { FEATURE_CODEINFO = 3, FEATURE_READER = 4 };
+enum { FEATURE_HDR1 = 0, FEATURE_HDR2 = 1, FEATURE_CODEINFO = 3, FEATURE_READER = 4 };
 
 #define NOP 0xd503201fu
 #define RET 0xd65f03c0u
 
-enum { K_RAW, K_B, K_BL, K_C19, K_BACK };
+enum { K_RAW, K_B, K_BL, K_C19, K_BACK, K_PASSED, K_OUT19, K_REG, K_MOVED };
 typedef struct {
     uint32_t word;
     uint8_t kind, target;
@@ -119,20 +119,103 @@ static const Op CODEINFO[] = {
     {RET, K_RAW, 0},
 };
 
+enum { L_BESIDE_DONE = 31 };
+static const Op CODEINFO_BESIDE[] = {
+    {0x35000000, K_OUT19, 0},
+    {0xf94002a9, K_RAW, 0},
+    {0xd28caa6a, K_RAW, 0},
+    {0xf2ac8caa, K_RAW, 0},
+    {0xf2ceea6a, K_RAW, 0},
+    {0xf2eac86a, K_RAW, 0},
+    {0xeb0a013f, K_RAW, 0},
+    {0x54000001, K_C19, L_BESIDE_DONE},
+    {0xa9412aa9, K_RAW, 0},
+    {0xa940326b, K_RAW, 0},
+    {0xca0b0129, K_RAW, 0},
+    {0xca0c014a, K_RAW, 0},
+    {0xaa0a0129, K_RAW, 0},
+    {0xa9422eaa, K_RAW, 0},
+    {0xa941366c, K_RAW, 0},
+    {0xca0c014a, K_RAW, 0},
+    {0xca0d016b, K_RAW, 0},
+    {0xaa0b014a, K_RAW, 0},
+    {0xaa0a0129, K_RAW, 0},
+    {0xb5000009, K_C19, L_BESIDE_DONE},
+    {0x29412aa9, K_RAW, 0},
+    {0x7106015f, K_RAW, 0},
+    {0x54000008, K_C19, L_BESIDE_DONE},
+    {0x8b0a012b, K_RAW, 0},
+    {0xf130017f, K_RAW, 0},
+    {0x54000008, K_C19, L_BESIDE_DONE},
+    {0xa94332ab, K_RAW, 0},
+    {0xa9443aad, K_RAW, 0},
+    {0xa900326b, K_RAW, 0},
+    {0xa9013a6d, K_RAW, 0},
+    {0x293f2a69, K_RAW, 0},
+    {0x14000000, K_BACK, 0},
+};
+
+enum { L_TILES_HOME = 9 };
+static const Op TILES_CHECK[] = {
+    {0xf94123e9, K_RAW, 0},
+    {0xd355fd29, K_RAW, 0},
+    {0xd2c0040a, K_RAW, 0},
+    {0xf2a0f00a, K_RAW, 0},
+    {0xeb0a013f, K_RAW, 0},
+    {0x54000000, K_C19, L_TILES_HOME},
+    {0x12000009, K_REG, 0},
+    {0x34000009, K_OUT19, 0},
+    {0x14000000, K_BACK, 0},
+    {0xd288e92a, K_RAW, 0},
+    {0xf2a9a82a, K_RAW, 0},
+    {0xf2ca6aea, K_RAW, 0},
+    {0xf9000f0a, K_RAW, 0},
+    {0x14000000, K_BACK, 0},
+};
+
+enum { L_MOVED = 9 };
+static const Op PASS[] = {
+    {0xd2c00410, K_RAW, 0},
+    {0xf2a0f010, K_RAW, 0},
+    {0xeb10015f, K_RAW, 0},
+    {0x54000001, K_C19, L_MOVED},
+    {0x12000010, K_REG, 0},
+    {0x2a090210, K_RAW, 0},
+    {0x35000010, K_C19, L_MOVED},
+    {0xaa1f03ea, K_RAW, 0},
+    {0x14000000, K_PASSED, 0},
+    {0, K_MOVED, 0},
+    {0x14000000, K_BACK, 0},
+};
+
 typedef struct {
     const Op *op;
     int len;
     uint32_t entry;
 } Program;
 
+typedef struct {
+    uint64_t site, passed, out;
+    uint32_t reg, moved;
+} Around;
+
 #define MAX_PROGRAM 40
 static const Program PROGRAMS[SIG_SITES] = {
     [FEATURE_CODEINFO] = {CODEINFO, (int)(sizeof(CODEINFO) / sizeof(*CODEINFO)), 0x94000000},
     [FEATURE_READER] = {READER, (int)(sizeof(READER) / sizeof(*READER)), 0x14000000},
 };
+static const Program BESIDE[SIG_SITES] = {
+    [FEATURE_HDR1] = {PASS, (int)(sizeof(PASS) / sizeof(*PASS)), 0x14000000},
+    [FEATURE_HDR2] = {PASS, (int)(sizeof(PASS) / sizeof(*PASS)), 0x14000000},
+    [FEATURE_CODEINFO] = {CODEINFO_BESIDE, (int)(sizeof(CODEINFO_BESIDE) / sizeof(*CODEINFO_BESIDE)), 0x14000000},
+    [FEATURE_READER] = {READER, (int)(sizeof(READER) / sizeof(*READER)), 0x14000000},
+};
+static const Program TILES = {TILES_CHECK, (int)(sizeof(TILES_CHECK) / sizeof(*TILES_CHECK)), 0x14000000};
+
+static const Program *program(const Sig *s, int f) { return s->beside ? &BESIDE[f] : &PROGRAMS[f]; }
 
 static bool terminal(const Op *op) {
-    return op->kind == K_B || op->kind == K_BACK || op->word == RET;
+    return op->kind == K_B || op->kind == K_BACK || op->kind == K_PASSED || op->word == RET;
 }
 
 static int place(const Program *p, int cave[MAX_PROGRAM], int slot[MAX_PROGRAM], bool link[SIG_MAX_CAVES]) {
@@ -154,10 +237,10 @@ static int place(const Program *p, int cave[MAX_PROGRAM], int slot[MAX_PROGRAM],
     return k ? c + 1 : c;
 }
 
-static int caves_needed(int f) {
+static int caves_needed(const Sig *s, int f) {
     int cave[MAX_PROGRAM], slot[MAX_PROGRAM];
     bool link[SIG_MAX_CAVES];
-    return PROGRAMS[f].op ? place(&PROGRAMS[f], cave, slot, link) : 0;
+    return program(s, f)->op ? place(program(s, f), cave, slot, link) : 0;
 }
 
 static uint32_t imm26(uint32_t word, uint64_t from, uint64_t to) {
@@ -187,7 +270,50 @@ static uint64_t to19(uint32_t w, uint64_t from) {
     return from + (uint64_t)((int64_t)((uint64_t)((w >> 5) & 0x7ffffu) << 45) >> 43);
 }
 
-static int build(const Program *p, const uint64_t *caves, uint64_t site, uint8_t out[][16]) {
+static uint64_t to14(uint32_t w, uint64_t from) {
+    return from + (uint64_t)((int64_t)((uint64_t)((w >> 5) & 0x3fffu) << 50) >> 48);
+}
+
+static uint32_t pattern_word(int f) { return get32(PATTERNS[f].bytes + PATTERNS[f].at); }
+
+static Around around_check(const Sig *s, int f) {
+    const uint32_t w = pattern_word(f);
+    return (Around){s->spot[f], 0, to14(w, s->spot[f]), w & 31, 0};
+}
+
+static Around around(const Sig *s, int f) {
+    Around a = {.site = s->site[f], .moved = s->original[f]};
+    if (s->beside && f == FEATURE_CODEINFO) a.out = to19(s->original[f], a.site);
+    if (s->beside && (f == FEATURE_HDR1 || f == FEATURE_HDR2)) {
+        a.passed = s->spot[f] + 4;
+        a.reg = pattern_word(f) & 31;
+    }
+    return a;
+}
+
+static bool move(uint32_t w, uint64_t from, uint64_t to, uint32_t *out) {
+    *out = w;
+    if (!w || (w & 0xff000000u) == 0x54000000u || (w & 0x7e000000u) == 0x36000000u) return false;
+    if ((w & 0x7c000000u) == 0x14000000u) {
+        *out = imm26(w & 0xfc000000u, to, to26(w, from));
+        return true;
+    }
+    const bool adr = (w & 0x1f000000u) == 0x10000000u, page = adr && w >> 31;
+    if (!adr && (w & 0x7e000000u) != 0x34000000u && (w & 0x3b000000u) != 0x18000000u) return true;
+    int64_t d = (int64_t)((uint64_t)((w >> 5) & 0x7ffffu) << 45) >> 45;
+    if (adr) {
+        d = d * 4 + (w >> 29 & 3);
+        d += page ? (int64_t)(from >> 12) - (int64_t)(to >> 12) : (int64_t)(from - to);
+    } else d += (int64_t)(from - to) / 4;
+    const int64_t reach = adr ? 1 << 20 : 1 << 18;
+    if (d < -reach || d >= reach) return false;
+    const uint32_t high = (uint32_t)(adr ? d >> 2 : d) & 0x7ffffu;
+    *out = (w & ~(0x7ffffu << 5)) | high << 5;
+    if (adr) *out = (*out & ~(3u << 29)) | ((uint32_t)d & 3) << 29;
+    return true;
+}
+
+static int build(const Program *p, const uint64_t *caves, const Around *a, uint8_t out[][16]) {
     int cave[MAX_PROGRAM], slot[MAX_PROGRAM];
     bool link[SIG_MAX_CAVES];
     int n = place(p, cave, slot, link);
@@ -201,7 +327,13 @@ static int build(const Program *p, const uint64_t *caves, uint64_t site, uint8_t
         case K_B:
         case K_BL: w = imm26(w, at[i], at[op->target]); break;
         case K_C19: w = imm19(w, at[i], at[op->target]); break;
-        case K_BACK: w = imm26(w, at[i], site + 4); break;
+        case K_BACK: w = imm26(w, at[i], a->site + 4); break;
+        case K_PASSED: w = imm26(w, at[i], a->passed); break;
+        case K_OUT19: w = imm19(w, at[i], a->out); break;
+        case K_REG: w |= a->reg << 5; break;
+        case K_MOVED:
+            if (!move(a->moved, a->site, at[i], &w)) return -1;
+            break;
         default: break;
         }
         put32(out[cave[i]] + slot[i] * 4, w);
@@ -212,14 +344,15 @@ static int build(const Program *p, const uint64_t *caves, uint64_t site, uint8_t
 }
 
 int sig_program(const Sig *s, int f, uint8_t out[][16], int max) {
-    if (f < 0 || f >= SIG_SITES || !PROGRAMS[f].op || !s->site[f]) return -1;
-    int n = caves_needed(f);
+    if (f < 0 || f >= SIG_SITES || !program(s, f)->op || !s->site[f]) return -1;
+    int n = caves_needed(s, f);
     if (n > max || n != s->cave_count[f]) return -1;
-    return build(&PROGRAMS[f], s->caves + s->first_cave[f], s->site[f], out);
+    const Around a = around(s, f);
+    return build(program(s, f), s->caves + s->first_cave[f], &a, out);
 }
 
 uint32_t sig_replacement(const Sig *s, int f) {
-    if (PROGRAMS[f].op) return imm26(PROGRAMS[f].entry, s->site[f], s->caves[s->first_cave[f]]);
+    if (program(s, f)->op) return imm26(program(s, f)->entry, s->site[f], s->caves[s->first_cave[f]]);
     return NOP;
 }
 
@@ -239,7 +372,7 @@ enum { CHUNK = 0x40000, BEFORE = 16, AFTER = 64, REACH = 0x80000 };
 static uint64_t dist(uint64_t a, uint64_t b) { return a > b ? a - b : b - a; }
 
 static int find_caves(Sig *s, const SigOps *ops, uint8_t *buf, int f) {
-    int need = caves_needed(f);
+    int need = caves_needed(s, f);
     if (s->ncaves + need > SIG_MAX_CAVES) return SIG_ERR_NO_CAVES;
     uint64_t site = s->site[f] - s->base;
     uint64_t best[SIG_MAX_CAVES];
@@ -285,15 +418,15 @@ static bool in_text(const Sig *s, uint64_t a) {
     return !(a & 3) && a >= s->base && a + 16 <= s->base + s->size;
 }
 
-static bool read_program(const Sig *s, const SigOps *ops, int f, uint32_t word, uint64_t at[SIG_MAX_CAVES]) {
-    const Program *p = &PROGRAMS[f];
+static bool read_program(const Sig *s, const SigOps *ops, const Program *p, const Around *a, uint32_t word,
+                         uint64_t at[SIG_MAX_CAVES]) {
     int cave[MAX_PROGRAM], slot[MAX_PROGRAM];
     bool link[SIG_MAX_CAVES];
     const int n = place(p, cave, slot, link);
     if ((word & 0xfc000000u) != p->entry || n > SIG_MAX_CAVES) return false;
     bool known[SIG_MAX_CAVES] = {false}, loaded[SIG_MAX_CAVES] = {false};
     uint8_t now[SIG_MAX_CAVES][16], want[SIG_MAX_CAVES][16];
-    at[0] = to26(word, s->site[f]);
+    at[0] = to26(word, a->site);
     known[0] = true;
     for (bool more = true; more;) {
         more = false;
@@ -322,15 +455,15 @@ static bool read_program(const Sig *s, const SigOps *ops, int f, uint32_t word, 
     }
     for (int c = 0; c < n; c++)
         if (!loaded[c]) return false;
-    build(p, at, s->site[f], want);
-    return !memcmp(now, want, (size_t)n * 16);
+    return build(p, at, a, want) == n && !memcmp(now, want, (size_t)n * 16);
 }
 
 static bool adopt(Sig *s, const SigOps *ops, int f, uint32_t word) {
-    if (!PROGRAMS[f].op) return word == NOP;
+    if (!program(s, f)->op) return word == NOP;
     uint64_t at[SIG_MAX_CAVES];
-    const int n = caves_needed(f);
-    if (s->ncaves + n > SIG_MAX_CAVES || !read_program(s, ops, f, word, at)) return false;
+    const int n = caves_needed(s, f);
+    const Around a = around(s, f);
+    if (s->ncaves + n > SIG_MAX_CAVES || !read_program(s, ops, program(s, f), &a, word, at)) return false;
     s->first_cave[f] = s->ncaves;
     s->cave_count[f] = n;
     for (int c = 0; c < n; c++) s->caves[s->ncaves++] = at[c];
@@ -339,21 +472,23 @@ static bool adopt(Sig *s, const SigOps *ops, int f, uint32_t word) {
 }
 
 static bool find_kept(Sig *s, const SigOps *ops, uint8_t *buf, int f) {
-    const Program *p = &PROGRAMS[f];
-    uint8_t head[12];
-    for (int i = 0; i < 3; i++) put32(head + i * 4, p->op[i].word);
+    const Program *p = program(s, f);
     const uint64_t site = s->site[f] - s->base;
     const uint64_t lo = site > REACH + 0x10000 ? (site - REACH) & ~(uint64_t)15 : 0x10000;
     const uint64_t hi = site + REACH < s->size - 0x1000 ? site + REACH : s->size - 0x1000;
     for (uint64_t off = lo; off < hi; off += CHUNK) {
         const uint64_t end = off + CHUNK < hi ? off + CHUNK : hi;
         if (ops->read(ops->ctx, s->base + off, buf, (size_t)(end - off))) return false;
-        for (uint64_t o = off; o + 16 <= end; o += 16)
-            if (!memcmp(buf + (o - off), head, sizeof(head)) &&
+        for (uint64_t o = off; o + 16 <= end; o += 16) {
+            bool head = true;
+            for (int i = 0; i < 3 && head; i++)
+                head = p->op[i].kind != K_RAW || get32(buf + (o - off) + i * 4) == p->op[i].word;
+            if (head &&
                 adopt(s, ops, f, imm26(p->entry, s->site[f], s->base + o))) {
                 s->reused |= 1u << f;
                 return true;
             }
+        }
     }
     return false;
 }
@@ -362,7 +497,7 @@ static bool like(const uint8_t *at, const Pattern *p) {
     return !memcmp(at, p->bytes, p->at) && !memcmp(at + p->at + 4, p->bytes + p->at + 4, p->len - p->at - 4);
 }
 
-int sig_locate(Sig *s, const SigOps *ops, uint64_t base, uint64_t size) {
+int sig_scan(Sig *s, const SigOps *ops, uint64_t base, uint64_t size) {
     memset(s, 0, sizeof(*s));
     for (int i = 0; i < SIG_SITES; i++) s->site_id[i] = -1;
     for (int i = 0; i < SIG_MAX_CAVES; i++) s->cave_id[i] = -1;
@@ -379,7 +514,6 @@ int sig_locate(Sig *s, const SigOps *ops, uint64_t base, uint64_t size) {
     }
     int count[SIG_SITES] = {0};
     uint64_t hit[SIG_SITES] = {0};
-    uint32_t word[SIG_SITES] = {0};
     const uint64_t scan = size - 0x1000;
     for (uint64_t off = 0; off < scan; off += CHUNK) {
         uint64_t end = off + CHUNK < scan ? off + CHUNK : scan;
@@ -395,20 +529,72 @@ int sig_locate(Sig *s, const SigOps *ops, uint64_t base, uint64_t size) {
             const size_t key = p->at ? 0 : 4;
             for (uint64_t o = off; o < end && o + p->len <= we; o += 4)
                 if (buf[o - off + key] == p->bytes[key] && like(buf + (o - off), p)) {
-                    if (!count[f]++) {
-                        hit[f] = o;
-                        word[f] = get32(buf + (o - off) + p->at);
-                    }
+                    if (!count[f]++) hit[f] = o;
                 }
         }
     }
+    free(buf);
+    for (int f = 0; f < SIG_SITES; f++)
+        if (count[f] == 1) s->spot[f] = base + hit[f] + PATTERNS[f].at;
+    return 0;
+}
+
+static bool read_word(const SigOps *ops, uint64_t address, uint32_t *word) {
+    uint8_t w[4];
+    if (ops->read(ops->ctx, address, w, 4)) return false;
+    *word = get32(w);
+    return true;
+}
+
+SigNeighbour sig_neighbour(const Sig *s, const SigOps *ops) {
+    static const int SHARED[] = {FEATURE_HDR1, FEATURE_HDR2, FEATURE_CODEINFO, FEATURE_READER};
+    uint64_t at[SIG_MAX_CAVES];
+    int theirs = 0, checks = 0;
+    for (int i = 0; i < 4; i++) {
+        const int f = SHARED[i];
+        uint32_t w;
+        if (!s->spot[f] || !read_word(ops, s->spot[f], &w)) return SIG_ALONE;
+        if (w == pattern_word(f)) continue;
+        if (f == FEATURE_CODEINFO) {
+            theirs += (w & 0xfc000000u) == PROGRAMS[f].entry && in_text(s, to26(w, s->spot[f]));
+            continue;
+        }
+        const Around a = f == FEATURE_READER ? (Around){.site = s->spot[f]} : around_check(s, f);
+        const bool ok = read_program(s, ops, f == FEATURE_READER ? &PROGRAMS[f] : &TILES, &a, w, at);
+        theirs += ok;
+        checks += ok && f != FEATURE_READER;
+    }
+    return !checks ? SIG_ALONE : theirs == 4 ? SIG_BESIDE : SIG_BUSY;
+}
+
+static bool site_beside(Sig *s, const SigOps *ops, int f) {
+    s->site[f] = f == FEATURE_CODEINFO ? s->spot[f] - 4 : to14(pattern_word(f), s->spot[f]);
+    return in_text(s, s->site[f]) && read_word(ops, s->site[f], &s->original[f]);
+}
+
+int sig_locate(Sig *s, const SigOps *ops) {
+    if (!s->size) return s->result;
+    uint8_t *buf = malloc(BEFORE + CHUNK + AFTER);
+    if (!buf) {
+        fail(s, SIG_ERR_NO_MEMORY, "%s", "no memory for FS's code");
+        return s->result;
+    }
+    s->beside = sig_neighbour(s, ops) == SIG_BESIDE;
     for (int f = 0; f < SIG_SITES; f++) {
-        if (count[f] != 1) continue;
-        s->site[f] = base + hit[f] + PATTERNS[f].at;
-        s->original[f] = get32(PATTERNS[f].bytes + PATTERNS[f].at);
-        if (word[f] == s->original[f]) {
+        if (!s->spot[f]) continue;
+        if (s->beside && f != FEATURE_READER && program(s, f)->op) {
+            if (site_beside(s, ops, f)) s->found |= 1u << f;
+            else fail(s, SIG_ERR_NOT_FOUND, "the code after FS's %s couldn't be read", PATTERNS[f].name);
+            continue;
+        }
+        uint32_t word;
+        s->site[f] = s->spot[f];
+        s->original[f] = pattern_word(f);
+        if (!read_word(ops, s->site[f], &word)) {
+            fail(s, SIG_ERR_NOT_FOUND, "FS's %s couldn't be read", PATTERNS[f].name);
+        } else if (word == s->original[f]) {
             s->found |= 1u << f;
-        } else if (adopt(s, ops, f, word[f])) {
+        } else if (adopt(s, ops, f, word)) {
             s->found |= 1u << f;
             s->on |= 1u << f;
             s->adopted |= 1u << f;
@@ -417,7 +603,7 @@ int sig_locate(Sig *s, const SigOps *ops, uint64_t base, uint64_t size) {
         }
     }
     for (int f = 0; f < SIG_SITES; f++) {
-        if (!PROGRAMS[f].op || !(s->found & (1u << f)) || (s->adopted & (1u << f))) continue;
+        if (!program(s, f)->op || !(s->found & (1u << f)) || (s->adopted & (1u << f))) continue;
         if (find_kept(s, ops, buf, f)) continue;
         int rc = find_caves(s, ops, buf, f);
         if (rc == SIG_ERR_NO_CAVES) {
@@ -427,6 +613,12 @@ int sig_locate(Sig *s, const SigOps *ops, uint64_t base, uint64_t size) {
             free(buf);
             fail(s, rc, "%s", "reading FS's code failed");
             return rc;
+        } else {
+            uint8_t code[SIG_MAX_CAVES][16];
+            if (sig_program(s, f, code, SIG_MAX_CAVES) < 0) {
+                s->found &= ~(1u << f);
+                fail(s, SIG_ERR_NOT_FOUND, "the code after FS's %s can't be moved", PATTERNS[f].name);
+            }
         }
     }
     free(buf);
@@ -500,7 +692,7 @@ int sig_set(Sig *s, const SigOps *ops, uint32_t want) {
             return rc;
     for (int f = 0; f < SIG_SITES; f++) {
         if (!(want & (1u << f)) || (s->on & (1u << f))) continue;
-        if (PROGRAMS[f].op && !(s->staged & (1u << f)) && (rc = stage_program(s, ops, f))) return rc;
+        if (program(s, f)->op && !(s->staged & (1u << f)) && (rc = stage_program(s, ops, f))) return rc;
         if ((rc = install_word(s, ops, f))) return rc;
     }
     return 0;
@@ -511,11 +703,13 @@ uint32_t sig_refresh(Sig *s, const SigOps *ops) {
     for (int f = 0; f < SIG_SITES; f++) {
         const uint32_t bit = 1u << f;
         if (!(s->adopted & bit)) continue;
-        uint8_t w[4];
-        if (ops->read(ops->ctx, s->site[f], w, 4)) continue;
-        const uint32_t word = get32(w);
+        uint32_t word;
+        if (!read_word(ops, s->site[f], &word)) continue;
         uint64_t at[SIG_MAX_CAVES];
-        if (word == sig_replacement(s, f) && (!PROGRAMS[f].op || read_program(s, ops, f, word, at))) continue;
+        const Around a = around(s, f);
+        if (word == sig_replacement(s, f) &&
+            (!program(s, f)->op || read_program(s, ops, program(s, f), &a, word, at)))
+            continue;
         s->adopted &= ~bit;
         s->on &= ~bit;
         s->staged &= ~bit;

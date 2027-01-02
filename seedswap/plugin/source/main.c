@@ -24,6 +24,7 @@ void __appExit(void) {}
 #define HEN_RELOAD_STATUS "/kaihen/hen-reload.txt"
 #define PLUGIN_STATUS "/kaihen/plugin-status.txt"
 #define CONTENTS "/kaihen/contents"
+#define TILES_WAIT_MS 20000
 
 #ifndef HEN_PLUGIN_CONTROL_REQUEST_EXIT
 #define HEN_PLUGIN_CONTROL_REQUEST_EXIT 1
@@ -37,7 +38,10 @@ static bool g_ro_open;
 static Result g_ro_result;
 static Handle g_fs = INVALID_HANDLE;
 static Sig g_sig;
-static bool g_located;
+static bool g_scanned, g_located;
+static bool g_tiles;
+static u64 g_wait_until, g_tiles_gone;
+static int g_guard_tries;
 static bool g_want;
 static Result g_result;
 static OuncehenCodePatch g_patches[MAX_PATCHES];
@@ -168,14 +172,17 @@ static void write_status(void) {
     snprintf(t, sizeof(t),
              "seedswap-sig %d\nfs process: %s\nstart: %s (0x%x)\nchoice: %s\nfound: 0x%x\non: 0x%x\n"
              "already patched: 0x%x\nkept code used again: 0x%x%s\ntext: 0x%lx +0x%lx\ncaves: %d\nro:dmnt: 0x%x\nresult: 0x%x\n%s%s%s%s"
-             "applet guard: %s, %s, %d of 3 hooks (0x%x), %d system programs with mods left to LayeredFS\n",
+             "applet guard: %s, %s, %d of 3 hooks (0x%x), %d system programs with mods left to LayeredFS\n"
+             "sw2-home-tiles: %s\n",
              SIGCMD_VERSION, g_fs != INVALID_HANDLE ? "yes" : "not yet", g_start_step, g_start_result,
              g_want ? "on" : "off", g_sig.found, g_sig.on, g_sig.adopted, g_sig.reused,
              g_guard.reused ? ", applet guard" : "", (unsigned long)g_sig.base,
              (unsigned long)g_sig.size, g_sig.ncaves, g_ro_result, g_result, g_sig.why[0] ? g_sig.why : "",
              g_sig.why[0] ? "\n" : "", note ? g_sig.note : "", note ? "\n" : "",
              g_guard_want ? "on" : "off", g_guard_tried ? ag_name(g_guard_status) : "not tried", ag_installed(&g_guard),
-             g_guard.result, g_guard.nkeep);
+             g_guard.result, g_guard.nkeep,
+             g_sig.beside ? "working next to it" : !g_tiles ? "no" : g_located ? "on the SD card, not patching FS"
+                                                                                : "waiting for it");
     write_sd(SIGCMD_STATUS_FILE, t);
 }
 
@@ -207,6 +214,26 @@ static int scan_kept(uint64_t *ids, int max) {
     return n;
 }
 
+static u64 now_ms(void) { return armTicksToNs(armGetSystemTick()) / 1000000; }
+
+static bool tiles_installed(void) {
+    static const char *const FILES[] = {"/kaihen/plugins/sw2-home-tiles/sw2-home-tiles.nso",
+                                        "/kaihen/plugins/sw2-home-tiles.nso"};
+    for (int i = 0; i < 2; i++) {
+        char p[FS_MAX_PATH] = {0};
+        FsDirEntryType type;
+        snprintf(p, sizeof(p), "%s", FILES[i]);
+        if (g_sd_open && R_SUCCEEDED(fsFsGetEntryType(&g_sd, p, &type))) return true;
+    }
+    return false;
+}
+
+static bool wait_for_tiles(void) {
+    if (!g_tiles || sig_neighbour(&g_sig, &OPS) == SIG_BESIDE) return false;
+    if (!g_wait_until) g_wait_until = now_ms() + TILES_WAIT_MS;
+    return now_ms() < g_wait_until;
+}
+
 static Result apply(void) {
     if (g_fs == INVALID_HANDLE) return 0;
     if (!g_ro_open) {
@@ -217,7 +244,9 @@ static Result apply(void) {
             return g_result = g_ro_result;
         }
     }
-    if (!g_located) {
+    if (g_located && !g_sig.beside && !(g_sig.on & ~g_sig.adopted) && sig_neighbour(&g_sig, &OPS) == SIG_BESIDE)
+        g_scanned = g_located = false;
+    if (!g_scanned) {
         u64 base = 0, size = 0;
         Result rc = find_text(&base, &size);
         if (R_FAILED(rc)) {
@@ -225,7 +254,15 @@ static Result apply(void) {
             write_status();
             return g_result = rc;
         }
-        sig_locate(&g_sig, &OPS, base, size);
+        sig_scan(&g_sig, &OPS, base, size);
+        g_scanned = true;
+    }
+    if (!g_located) {
+        if (wait_for_tiles()) {
+            write_status();
+            return g_result = 0;
+        }
+        sig_locate(&g_sig, &OPS);
         g_located = true;
     }
     g_result = (Result)sig_set(&g_sig, &OPS, g_want ? SIG_ALL : 0);
@@ -251,6 +288,28 @@ static Result take_fs(Handle h, bool *kept) {
     g_fs = h;
     *kept = true;
     return apply();
+}
+
+static void tend(void) {
+    if (g_fs == INVALID_HANDLE) return;
+    if (!g_located) {
+        if (!g_scanned || !wait_for_tiles()) apply();
+        return;
+    }
+    if (g_guard_want && g_guard_status == AG_NOT_HOOKED && g_guard_tries < 8) {
+        g_guard_tries++;
+        apply();
+    }
+    if (!g_sig.beside) return;
+    if (sig_neighbour(&g_sig, &OPS) != SIG_ALONE) {
+        g_tiles_gone = 0;
+        return;
+    }
+    if (!g_tiles_gone) g_tiles_gone = now_ms();
+    if (now_ms() - g_tiles_gone < TILES_WAIT_MS || sig_set(&g_sig, &OPS, 0)) return;
+    g_tiles_gone = 0;
+    g_scanned = g_located = false;
+    apply();
 }
 
 static bool stamp(const char *path, u64 *out) {
@@ -317,8 +376,7 @@ static const char *start_wait(void) {
     return "LayeredFS never reported";
 }
 
-static void start_main(void *arg) {
-    (void)arg;
+static void start_fs(void) {
     const char *stop = start_wait();
     Result rc = 0;
     for (int i = 0; !stop && i < 15; i++) {
@@ -356,12 +414,23 @@ static void start_main(void *arg) {
     if (!exit_requested()) set_start(stop ? stop : "failed", rc);
 }
 
+static void start_main(void *arg) {
+    (void)arg;
+    start_fs();
+    while (g_tiles && sleep_interruptible_ms(2000)) {
+        mutexLock(&g_lock);
+        tend();
+        mutexUnlock(&g_lock);
+    }
+}
+
 static SigCmdStatus status_now(void) {
     SigCmdStatus st = {0};
     st.version = SIGCMD_VERSION;
     st.flags = (g_fs != INVALID_HANDLE ? SIGCMD_HAS_FS : 0) | (g_want ? SIGCMD_WANTED : 0);
     st.found = g_sig.found;
     st.on = g_sig.on;
+    if (g_located && g_sig.beside && sig_neighbour(&g_sig, &OPS) != SIG_BESIDE) st.on &= ~(u32)SIGCMD_NEEDED;
     st.result = g_result;
     return st;
 }
@@ -472,7 +541,7 @@ static void serve_session(int i) {
     size_t out = 0;
     bool request = r.valid && (r.hipc.meta.type == CmifCommandType_Request ||
                                r.hipc.meta.type == CmifCommandType_RequestWithContext);
-    if (request && g_located && g_sig.adopted && sig_refresh(&g_sig, &OPS)) apply();
+    if (request && g_located && !g_sig.beside && g_sig.adopted && sig_refresh(&g_sig, &OPS)) apply();
     if (request && r.command == SIGCMD_GET_STATUS) {
         st = status_now();
         out = sizeof(st);
@@ -575,6 +644,7 @@ int main(void) {
         g_guard_want = !(read_sd(SIGCMD_GUARD_SETTING, t, sizeof(t)) && !strncmp(t, "off", 3));
         g_start_want = !(read_sd(SIGCMD_START_SETTING, t, sizeof(t)) && !strncmp(t, "off", 3));
     }
+    g_tiles = g_start_want && tiles_installed();
     g_ro_result = ouncehenOpenCodePatchService(&g_ro);
     g_ro_open = R_SUCCEEDED(g_ro_result);
     write_status();
@@ -594,6 +664,11 @@ int main(void) {
             g_start_step = "off";
             write_status();
         }
+    }
+    if (!g_start_thread_active) {
+        mutexLock(&g_lock);
+        g_tiles = false;
+        mutexUnlock(&g_lock);
     }
     svcSignalEvent(ready);
     serve();

@@ -44,6 +44,18 @@ When FS already has one of these patches byte for byte (from an earlier start of
 counts it as on and doesn't write it again. It can't take those out, and it checks they're still there each
 time SeedSwap asks. Anything else in their place is left alone and the status file says so.
 
+Next to [sw2-home-tiles](https://github.com/ItsNerisma/sw2-home-tiles): that plugin changes the same places in FS,
+and RO doesn't let two plugins change the same bytes. It also only starts on an FS nobody has changed. So when
+its file is on the SD card, this plugin waits up to 20 seconds for it to finish, and then uses other places:
+
+- The code FS jumps to when a header check fails. It lets the NCA through only when sw2-home-tiles's check sent
+  FS there; for everything else it does what FS did before.
+- The instruction before the one sw2-home-tiles changes for the code verification data.
+- The NCA reader is the same code in both plugins, so it's used as it is.
+
+If sw2-home-tiles takes its patches out and doesn't put them back within 20 seconds, this plugin goes back to its
+usual places. If sw2-home-tiles starts patching only after that, it asks for a console restart.
+
 Files: `SD:/kaihen/config/seedswap-sig.txt` (`on`/`off`, set by SeedSwap),
 `SD:/kaihen/config/seedswap-applet-guard.txt` (`off` turns the applet guard off; it's on otherwise),
 `SD:/kaihen/config/seedswap-auto-start.txt` (`off` stops it asking HEN for FS's process at start),
