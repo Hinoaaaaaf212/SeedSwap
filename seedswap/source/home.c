@@ -570,6 +570,8 @@ static uint8_t *ini_records(const char *t, const char *name, int *n) {
     return r;
 }
 
+static uint8_t *ini_keys(const char *t, int *n);
+
 static void drop_double(uint64_t app, const uint8_t *keys, int n) {
     uint64_t base = app & ~0xfffull;
     uint8_t got[64][24];
