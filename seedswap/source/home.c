@@ -364,7 +364,7 @@ static void signature_keep(const Donor *d, const char *name) {
         return;
     }
     snprintf(p, sizeof(p), "%s/host.ini", dir);
-    snprintf(ini, sizeof(ini), "name=%s\nnpdm_from=HOME install\n", name);
+    snprintf(ini, sizeof(ini), "name=%s\nnpdm_from=HOME install\nsignature=own\n", name);
     write_text(VFS_SD, p, ini);
     app_log("HOME: %016llx: its own signature is kept and can sign other games", id);
 }
