@@ -341,6 +341,13 @@ int nup_stream_write(NupStream *s, uint64_t off, const void *buf, size_t n) {
     return left ? -1 : 0;
 }
 
+bool nup_stream_near(NupStream *s, uint64_t off, uint64_t size) {
+    mutexLock(&s->mutex);
+    bool near = off + size <= s->read_pos + NUP_STREAM_RING_SIZE;
+    mutexUnlock(&s->mutex);
+    return near;
+}
+
 bool nup_stream_is_ready(const NupStream *s) { return s && s->eof && !s->failed && s->write_pos == s->size; }
 uint64_t nup_stream_received(const NupStream *s) { return s ? s->write_pos : 0; }
 const char *nup_stream_error(const NupStream *s) { return s && s->error[0] ? s->error : NULL; }

@@ -25,7 +25,7 @@ typedef struct {
     DlcStream *stream;
     char data_nca[40];
     bool is_signed;
-    bool from_nup;
+    bool no_nca;
 } DlcPackage;
 
 bool dlcpkg_read(DlcReadFn read, void *user, uint64_t size, const char *keys_text, DlcPackage *out, char *err,

@@ -477,6 +477,13 @@ static bool nup_read_control(Nup *n, PkgControl *out) {
     return ok || got_icon || out->display_version[0] || out->publisher[0];
 }
 
+static bool nsd_has_addon_id(const Pkg *p, uint64_t want, uint64_t program_id) {
+    const PkgMeta *m;
+    for (int i = 0; p && p->nsd && (m = pkg_meta(p, META_AOC, i)); i++)
+        if (dlc_same_id(m->title_id, want, program_id)) return true;
+    return false;
+}
+
 static bool nup_has_addon_id(const Nup *n, uint64_t want, uint64_t program_id) {
     if (!n) return false;
     int count = nup_addon_count(n);
@@ -826,8 +833,8 @@ fail:
     return false;
 }
 
-static void dlc_again(const char *old_ids, const Nup *bundled_nup, const char *keys_path, const char *folder,
-                      const char *gdir, uint64_t program_id, int64_t version_code, ConvertResult *res) {
+static void dlc_again(const char *old_ids, const Nup *bundled_nup, const Pkg *bundled, const char *keys_path,
+                      const char *folder, const char *gdir, uint64_t program_id, int64_t version_code, ConvertResult *res) {
     if (!old_ids[0]) return;
     NspInfo *list = NULL;
     int cap = 0, n = nsp_scan(&list, &cap);
@@ -838,10 +845,11 @@ static void dlc_again(const char *old_ids, const Nup *bundled_nup, const char *k
     for (int i = 0; siblings && i < n; i++)
         if (list[i].kind == NSP_DLC && dlc_for_game(nsp_base_id(list[i].title_id), program_id))
             siblings[nsib++] = list[i].path;
-    int npaths = 0;
+    int npaths = 0, nmissing = 0;
+    uint64_t *missing = malloc((strlen(old_ids) / 2 + 1) * sizeof(*missing));
     for (char *tok = ids ? strtok(ids, ",") : NULL; tok; tok = strtok(NULL, ",")) {
         uint64_t want = strtoull(tok, NULL, 16);
-        if (nup_has_addon_id(bundled_nup, want, program_id)) continue;
+        if (nup_has_addon_id(bundled_nup, want, program_id) || nsd_has_addon_id(bundled, want, program_id)) continue;
         int found = -1;
         for (int i = 0; i < n; i++)
             if (list[i].kind == NSP_DLC && dlc_same_id(list[i].title_id, want, program_id)) found = i;
@@ -849,10 +857,7 @@ static void dlc_again(const char *old_ids, const Nup *bundled_nup, const char *k
             paths[npaths++] = list[found].path;
             continue;
         }
-        char line[200];
-        snprintf(line, sizeof(line), "%s not added: its dump isn't on the SD card",
-                 dlc_known_name(want)[0] ? dlc_known_name(want) : tok);
-        append(failed, sizeof(failed), "; ", line);
+        if (missing) missing[nmissing++] = want;
     }
     if (npaths) {
         DlcResult dr;
@@ -875,6 +880,20 @@ static void dlc_again(const char *old_ids, const Nup *bundled_nup, const char *k
             append(failed, sizeof(failed), "; ", line);
         }
     }
+    char ini_path[300];
+    snprintf(ini_path, sizeof(ini_path), "%s/game.ini", gdir);
+    char *ini = nmissing ? read_text(VFS_SD, ini_path, GAME_INI_MAX) : NULL, *now = ini ? ini_dup(ini, "dlc") : NULL;
+    for (int i = 0; i < nmissing; i++) {
+        char id[17], line[200];
+        snprintf(id, sizeof(id), "%016llx", (unsigned long long)missing[i]);
+        if (now && strstr(now, id)) continue;
+        snprintf(line, sizeof(line), "%s not added: its dump isn't on the SD card",
+                 dlc_known_name(missing[i])[0] ? dlc_known_name(missing[i]) : id);
+        append(failed, sizeof(failed), "; ", line);
+    }
+    free(now);
+    free(ini);
+    free(missing);
     if (added[0]) append(res->dlc, sizeof(res->dlc), "; ", added);
     if (failed[0]) append(res->dlc, sizeof(res->dlc), "; ", failed);
     free(ids);
@@ -1383,7 +1402,9 @@ static bool convert_run_impl(Library *L, const ConvertPlan *plan, int program, b
             }
         } else snprintf(res->compat, sizeof(res->compat), "not applied: %s", e2);
     } else snprintf(res->compat, sizeof(res->compat), "not applied, the patcher file isn't on the SD card");
-    if (d.nup && nup_addon_count(d.nup) > 0) {
+    bool in_nsd = !d.nup && d.base && d.base->nsd;
+    if (in_nsd ? pkg_meta(d.base, META_AOC, 0) != NULL : d.nup && nup_addon_count(d.nup) > 0) {
+        const char *kind = in_nsd ? ".nsd" : ".nup";
         DlcResult dr;
         char de[400];
         const char *one = plan->base_path;
@@ -1395,20 +1416,20 @@ static bool convert_run_impl(Library *L, const ConvertPlan *plan, int program, b
                                            &dr, de, sizeof(de));
         if (added) {
             char line[200];
-            snprintf(line, sizeof(line), "%s (in the .nup)", dr.name);
+            snprintf(line, sizeof(line), "%s (in the %s)", dr.name, kind);
             append(res->dlc, sizeof(res->dlc), "; ", line);
             if (dr.skipped[0]) {
-                app_log("convert %s: some bundled .nup add-ons skipped: %s", id, dr.skipped);
+                app_log("convert %s: some bundled %s add-ons skipped: %s", id, kind, dr.skipped);
                 append(res->warnings, sizeof(res->warnings), " ", dr.skipped);
             }
         } else {
-            app_log("convert %s: bundled .nup add-on skipped: %s", id, de);
+            app_log("convert %s: bundled %s add-on skipped: %s", id, kind, de);
             char line[260];
-            snprintf(line, sizeof(line), "An add-on in the .nup wasn't added: %s", de);
+            snprintf(line, sizeof(line), "An add-on in the %s wasn't added: %s", kind, de);
             append(res->warnings, sizeof(res->warnings), " ", line);
         }
     }
-    dlc_again(old_dlc ? old_dlc : "", d.nup, keys_path, folder, gdir, c->program_id, version_code, res);
+    dlc_again(old_dlc ? old_dlc : "", d.nup, d.base, keys_path, folder, gdir, c->program_id, version_code, res);
     bool no_dlc = false;
     char e3[300];
     if (!dlc_none(folder, gdir, &no_dlc, e3, sizeof(e3))) app_log("convert %s: %s", id, e3);

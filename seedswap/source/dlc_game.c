@@ -15,6 +15,7 @@
 #include "dumpcheck.h"
 #include "nsdpkg.h"
 #include "nup.h"
+#include "pkg.h"
 #include "stage.h"
 
 #define CHUNK (1024 * 1024)
@@ -394,7 +395,7 @@ static DlcVerdict judge_new(const DlcPackage *pkg, const char *label, const Buil
                             const char *const *siblings, int nsiblings, const char *nsp_path, const char *keys,
                             char *msg, size_t msgn) {
     DlcPack me = {label, pkg->image, pkg->image ? pkg->image_size : 0, pkg->is_signed ? 1 : 0};
-    if (pkg->is_signed || pkg->from_nup) { msg[0] = 0; return DLC_OK; }
+    if (pkg->is_signed || pkg->no_nca) { msg[0] = 0; return DLC_OK; }
     uint8_t *tables = NULL;
     if (pkg->stream) {
         VfsFile *f = vfs_open(VFS_SD, nsp_path, false);
@@ -483,7 +484,7 @@ typedef struct {
     DlcPackage pkg;
     Nup *nup;
     const NupTitle *nup_title;
-    bool owns_nup;
+    bool owns_nup, nsd;
     int index;
     char name[96], file[16];
     bool take;
@@ -502,10 +503,62 @@ static bool nup_pack_fill(Nup *n, const NupTitle *t, NewPack *p, char *err, size
     p->pkg.application_id = (t->title_id & ~0xFFFull) - 0x1000;
     p->pkg.version = t->version;
     p->pkg.image_size = (size_t)image;
-    p->pkg.from_nup = true;
+    p->pkg.no_nca = true;
     snprintf(p->pkg.data_nca, sizeof(p->pkg.data_nca), "romfs");
     p->nup = n;
     p->nup_title = t;
+    return true;
+}
+
+static const PkgMeta *nsd_dlc(const Pkg *nsd, uint64_t title_id, int *entry) {
+    const PkgMeta *m;
+    for (int i = 0; (m = pkg_meta(nsd, META_AOC, i)); i++) {
+        if (m->title_id != title_id) continue;
+        const PkgContent *data = NULL;
+        for (int k = 0; k < m->count; k++) {
+            if (m->contents[k].type != CONTENT_DATA) continue;
+            if (data) return NULL;
+            data = &m->contents[k];
+        }
+        if (!data) return NULL;
+        char want[40];
+        hexs(data->id, 16, want);
+        strcat(want, ".nca");
+        for (int k = 0; k < nsd->count; k++)
+            if (!strcmp(nsd->entries[k].name, want)) {
+                *entry = k;
+                return m;
+            }
+        return NULL;
+    }
+    return NULL;
+}
+
+static int nsd_dlc_count(const Pkg *nsd) {
+    int n = 0;
+    while (pkg_meta(nsd, META_AOC, n)) n++;
+    return n;
+}
+
+static bool nsd_pack_fill(const Pkg *nsd, int nth, NewPack *p, char *err, size_t errn) {
+    const uint64_t id = pkg_meta(nsd, META_AOC, nth)->title_id;
+    int entry = -1;
+    memset(&p->pkg, 0, sizeof(p->pkg));
+    const PkgMeta *m = nsd_dlc(nsd, id, &entry);
+    uint64_t size = m ? nsdpkg_romfs_size(nsd, entry) : 0;
+    if (size < 0x50 || !m->other_id) {
+        snprintf(err, errn, "The DLC %016llx in the .nsd isn't laid out the usual way (one data file).",
+                 (unsigned long long)id);
+        return false;
+    }
+    p->pkg.title_id = id;
+    p->pkg.application_id = m->other_id;
+    p->pkg.version = m->version;
+    p->pkg.required_version = m->required;
+    p->pkg.image_size = (size_t)size;
+    p->pkg.no_nca = true;
+    snprintf(p->pkg.data_nca, sizeof(p->pkg.data_nca), "%s", nsd->entries[entry].name);
+    p->nsd = true;
     return true;
 }
 
@@ -561,6 +614,17 @@ static bool copy_progress(void *user, uint64_t done, uint64_t total) {
     return c->cb(c->from + (c->to - c->from) * (float)((double)done / (double)(total ? total : 1)), text);
 }
 
+static bool nsd_pack_copy(NewPack *p, VfsFile *src, VfsFile *to, uint64_t at, Copying *cp, char *err, size_t errn) {
+    char why[300];
+    int entry = -1;
+    Pkg *nsd = pkg_open(vfs_cb, src, (uint64_t)vfs_size(src), NULL, why, sizeof(why));
+    bool ok = nsd && nsd_dlc(nsd, p->pkg.title_id, &entry) && nsdpkg_romfs_size(nsd, entry) == p->pkg.image_size;
+    if (!ok) snprintf(err, errn, "%s: %s", p->path, nsd ? "the DLC in it changed." : why);
+    ok = ok && nsdpkg_romfs_copy(nsd, entry, rf_write, to, at, p->sha, copy_progress, cp, err, errn);
+    if (nsd) pkg_close(nsd);
+    return ok;
+}
+
 bool dlc_for_game(uint64_t dlc_app_id, uint64_t game_id) {
     if (dlc_app_id == (game_id & ~0xFFFull)) return true;
     return (game_id >> 56) == 0x04 && (dlc_app_id >> 56) == 0x01 &&
@@ -608,9 +672,9 @@ static bool dlc_add_set(const char *const *paths, int npaths, bool strict, const
     if (cb) cb(0.01f, "Reading the add-on content…");
     keys = keys_read(keys_path);
     if (!keys) {
-        bool all_nup = true;
-        for (int k = 0; k < npaths; k++) all_nup &= nup_is_name(paths[k]);
-        if (!all_nup) { snprintf(err, errn, "The keys file %s could not be read.", keys_path); goto out; }
+        bool no_keys = true;
+        for (int k = 0; k < npaths; k++) no_keys &= nup_is_name(paths[k]) || nsd_is_name(paths[k]);
+        if (!no_keys) { snprintf(err, errn, "The keys file %s could not be read.", keys_path); goto out; }
         keys = strdup("");
     }
     ini = read_text(VFS_SD, ini_path, GAME_INI_MAX);
@@ -630,13 +694,6 @@ static bool dlc_add_set(const char *const *paths, int npaths, bool strict, const
     for (int k = 0; k < npaths; k++) {
         const char *base = strrchr(paths[k], '/');
         const char *short_name = base ? base + 1 : paths[k];
-        if (nsd_is_name(paths[k])) {
-            char e[400];
-            snprintf(e, sizeof(e), "%s is an .nsd: DLC in an .nsd only works for games on HOME.", short_name);
-            if (strict) { snprintf(err, errn, "%s", e); goto out; }
-            skip_note(out, e);
-            continue;
-        }
         if (cb && npaths > 1) cb(0.01f + 0.02f * (float)k / (float)npaths, "Reading the add-on content…");
         VfsFile *nf = stream_nup ? NULL : vfs_open(VFS_SD, paths[k], false);
         if (!stream_nup && !nf) {
@@ -648,6 +705,7 @@ static bool dlc_add_set(const char *const *paths, int npaths, bool strict, const
         }
         bool is_nup = stream_nup != NULL || is_nup_file(nf);
         Nup *nup = stream_nup;
+        Pkg *nsd = NULL;
         int sub_count = 1;
         char open_err[400] = "";
         if (is_nup) {
@@ -665,6 +723,17 @@ static bool dlc_add_set(const char *const *paths, int npaths, bool strict, const
                     else snprintf(open_err, sizeof(open_err), "%s: This .nup holds a game, not DLC.", short_name);
                 }
             }
+        } else if (nsd_is_name(paths[k])) {
+            char e2[300] = "This .nsd holds a game, not DLC.";
+            nsd = pkg_open(vfs_cb, nf, (uint64_t)vfs_size(nf), NULL, e2, sizeof(e2));
+            sub_count = nsd ? nsd_dlc_count(nsd) : 0;
+            if (!sub_count) {
+                if (nsd) pkg_close(nsd);
+                nsd = NULL;
+                if (strict) snprintf(open_err, sizeof(open_err), "%s", e2);
+                else snprintf(open_err, sizeof(open_err), "%s: %s", short_name, e2);
+            }
+            strict &= sub_count < 2;
         }
         if (open_err[0]) {
             if (nf) vfs_close(nf);
@@ -675,6 +744,7 @@ static bool dlc_add_set(const char *const *paths, int npaths, bool strict, const
         for (int a = 0; a < sub_count; a++) {
             if (!grow_packs(&np, &np_cap, npacks + 1)) {
                 if (nup && a == 0 && !stream_nup) nup_close(nup);
+                if (nsd) pkg_close(nsd);
                 if (nf) vfs_close(nf);
                 snprintf(err, errn, "Not enough memory.");
                 goto out;
@@ -689,6 +759,7 @@ static bool dlc_add_set(const char *const *paths, int npaths, bool strict, const
             }
             char e[400] = "", why[300] = "";
             bool read_ok = nup ? nup_pack_fill(nup, nup_addon(nup, a), p, why, sizeof(why))
+                         : nsd ? nsd_pack_fill(nsd, a, p, why, sizeof(why))
                                : dlcpkg_read(vfs_cb, nf, (uint64_t)vfs_size(nf), keys, &p->pkg, why, sizeof(why));
             if (!read_ok) {
                 if (strict) snprintf(e, sizeof(e), "%s", why);
@@ -727,13 +798,19 @@ static bool dlc_add_set(const char *const *paths, int npaths, bool strict, const
                 else if (twice) snprintf(e, sizeof(e), "%s is on the card twice; it goes in once.", p->name);
             }
             if (e[0]) {
-                if (strict) { vfs_close(nf); snprintf(err, errn, "%s", e); goto out; }
+                if (strict) {
+                    if (nsd) pkg_close(nsd);
+                    vfs_close(nf);
+                    snprintf(err, errn, "%s", e);
+                    goto out;
+                }
                 skip_note(out, e);
                 continue;
             }
             p->take = true;
             nnew++;
         }
+        if (nsd) pkg_close(nsd);
         if (nf) vfs_close(nf);
     }
     if (!nnew) {
@@ -901,7 +978,7 @@ static bool dlc_add_set(const char *const *paths, int npaths, bool strict, const
             if (files[i].data || files[i].at) continue;
             int k = 0;
             while (k < npacks && !(np[k].take && !strcmp(np[k].file, files[i].name))) k++;
-            if (k == npacks || (!np[k].pkg.stream && !np[k].nup)) {
+            if (k == npacks || (!np[k].pkg.stream && !np[k].nup && !np[k].nsd)) {
                 snprintf(err, errn, "Internal error: %s has no data.", files[i].name);
                 goto undo;
             }
@@ -913,7 +990,9 @@ static bool dlc_add_set(const char *const *paths, int npaths, bool strict, const
                 w = nup_romfs_write(np[k].nup, np[k].nup_title, rf_write, rf, plan.file_offset[i], np[k].sha,
                                     copy_progress, &cp, err, errn);
                 nup_set_reader(np[k].nup, vfs_cb, NULL);
-            } else
+            } else if (src && np[k].nsd)
+                w = nsd_pack_copy(&np[k], src, rf, plan.file_offset[i], &cp, err, errn);
+            else
                 w = src && dlcpkg_copy(&np[k].pkg, vfs_cb, src, rf_write, rf, plan.file_offset[i], np[k].sha,
                                        copy_progress, &cp, err, errn);
             if (src) vfs_close(src);
@@ -1426,7 +1505,9 @@ static bool beside_put(NewPack *p, const char *path, ProgressFn cb, float from, 
         nup_set_reader(p->nup, vfs_cb, src);
         ok = nup_romfs_write(p->nup, p->nup_title, rf_write, f, 0, p->sha, copy_progress, &cp, err, errn);
         nup_set_reader(p->nup, vfs_cb, NULL);
-    } else if (ok)
+    } else if (ok && p->nsd)
+        ok = nsd_pack_copy(p, src, f, 0, &cp, err, errn);
+    else if (ok)
         ok = dlcpkg_copy(&p->pkg, vfs_cb, src, rf_write, f, 0, p->sha, copy_progress, &cp, err, errn);
     if (src) vfs_close(src);
     if (ok && vfs_flush(f)) {
@@ -1513,11 +1594,15 @@ int dlc_beside_add(const char *dir, DlcCode *code, const char *const *paths, int
         char why[300] = "";
         bool is_nup = is_nup_file(f);
         Nup *nup = is_nup ? nup_open(vfs_cb, f, (uint64_t)vfs_size(f), why, sizeof(why)) : NULL;
-        int subs = is_nup ? (nup ? nup_addon_count(nup) : 0) : 1;
+        bool is_nsd = nsd_is_name(paths[k]);
+        Pkg *nsd = is_nsd ? pkg_open(vfs_cb, f, (uint64_t)vfs_size(f), NULL, why, sizeof(why)) : NULL;
+        int subs = is_nup ? (nup ? nup_addon_count(nup) : 0) : is_nsd ? (nsd ? nsd_dlc_count(nsd) : 0) : 1;
         if (is_nup && nup && !subs) snprintf(why, sizeof(why), "this .nup holds a game, not DLC.");
-        if (!is_nup && !keys) snprintf(why, sizeof(why), "prod.keys is needed for DLC (SD:/switch/prod.keys).");
+        if (nsd && !subs) snprintf(why, sizeof(why), "this .nsd holds a game, not DLC.");
+        if (!is_nup && !is_nsd && !keys) snprintf(why, sizeof(why), "prod.keys is needed for DLC (SD:/switch/prod.keys).");
         if (why[0] || !grow_packs(&np, &np_cap, npacks + subs)) {
             if (nup) nup_close(nup);
+            if (nsd) pkg_close(nsd);
             vfs_close(f);
             snprintf(err, errn, "%s: %s", file, why[0] ? why : "not enough memory.");
             goto out;
@@ -1528,7 +1613,9 @@ int dlc_beside_add(const char *dir, DlcCode *code, const char *const *paths, int
             p->nup = nup;
             p->owns_nup = nup && !a;
             if (!(nup ? nup_pack_fill(nup, nup_addon(nup, a), p, why, sizeof(why))
+                : nsd ? nsd_pack_fill(nsd, a, p, why, sizeof(why))
                       : dlcpkg_read(vfs_cb, f, (uint64_t)vfs_size(f), keys, &p->pkg, why, sizeof(why)))) {
+                if (nsd) pkg_close(nsd);
                 vfs_close(f);
                 snprintf(err, errn, "%s: %s", file, why);
                 goto out;
@@ -1552,6 +1639,7 @@ int dlc_beside_add(const char *dir, DlcCode *code, const char *const *paths, int
             char msg[420] = "";
             DlcVerdict v = judge_new(&p->pkg, p->name, NULL, 0, paths, npaths, p->path, keys, msg, sizeof(msg));
             if (v == DLC_REFUSE) {
+                if (nsd) pkg_close(nsd);
                 vfs_close(f);
                 snprintf(err, errn, "%s", msg);
                 goto out;
@@ -1564,6 +1652,7 @@ int dlc_beside_add(const char *dir, DlcCode *code, const char *const *paths, int
             take++;
             out->bytes += (int64_t)p->pkg.image_size;
         }
+        if (nsd) pkg_close(nsd);
         vfs_close(f);
     }
     if (!take) {

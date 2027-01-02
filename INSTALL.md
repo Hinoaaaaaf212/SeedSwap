@@ -47,8 +47,7 @@ Start kaiHEN every time you turn the console on.
    - To add a DLC, pick it and press **A**. A game can have up to 100. Press A again to remove one.
    - To add all of a game's DLC at once, pick one of its DLC, press **A**, then **X**. Afterwards
      SeedSwap offers to delete the DLC dumps. Keep them if you'll update the game here later.
-   - **DLC in an `.nsd` only works for games on HOME.** In the library, the game and its update are added without
-     it. To play with the DLC, put the whole game on HOME: its DLC goes with it.
+   - DLC in a `.nup` or `.nsd` with its game goes into the library with it.
 4. In **Library**, press **-** and pick a host: Seedsow, or any installed game (pick it under the
    hosts to add it). If the play user has no save in that game yet, start it from HOME once first. To
    remove a host you no longer use, pick it there and press **X**. SeedSwap removes a host by itself
@@ -89,7 +88,7 @@ the ban warning at the top first.
   the game.
 - It has its own save, separate from the copy in SeedSwap's library.
 - To add DLC, put the DLC dumps in `SD:/switch/seedswap/nsp/`, pick the game in **HOME** and choose
-  **Add DLC**. DLC in an `.nsd` goes on HOME with its game, but not when the game runs from the library.
+  **Add DLC**.
 - To change its icon, pick it in **HOME** and choose **Change the icon**.
 - To take it off HOME, pick it in **HOME**, choose **Remove from HOME**. Its save is kept.
 - If HOME keeps asking to update it, choose **Hide the update notice**. **Y** on the HOME page undoes
@@ -107,8 +106,13 @@ A game can go on HOME straight from a computer.
 3. Wait for the page to say the game is on HOME, then start it from HOME.
 
 A `.nup` goes on HOME as it arrives. The other dumps are copied to the SD card first, then go on HOME
-the same way as from the Convert page, with your prod.keys. The copies on the SD card are deleted once
-the game is on HOME, and kept if something goes wrong.
+the same way as from the Convert page, with your prod.keys. DLC in the same file as its game goes on
+HOME too. The copies on the SD card are deleted once the game and that DLC are on HOME, and kept if
+something goes wrong.
+
+A `.nup` needs a host that can sign it. SeedSwap checks that first and stops before the game is copied
+if there is none. A `.nup` with its own signature needs no host, but has to be added from the SD card
+then.
 
 With an SD card that isn't microSD Express, **Add Home (SD)** shows as **Add Home (SD, slower)**: the
 game is copied to the card, goes into the library and runs from there, with a small part in system

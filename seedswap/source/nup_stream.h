@@ -53,6 +53,7 @@ int nup_stream_read(void *user, uint64_t off, void *buf, size_t n);
 int nup_stream_write(NupStream *s, uint64_t off, const void *buf, size_t n);
 void nup_stream_finish(NupStream *s);
 void nup_stream_fail(NupStream *s, const char *reason);
+bool nup_stream_near(NupStream *s, uint64_t off, uint64_t size);
 bool nup_stream_is_ready(const NupStream *s);
 uint64_t nup_stream_received(const NupStream *s);
 const char *nup_stream_error(const NupStream *s);
