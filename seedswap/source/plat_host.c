@@ -550,8 +550,10 @@ int plat_layeredfs(void) {
 
 #define SIGNATURE_SETTING "/kaihen/layeredfs/signature_patches.txt"
 
+static bool g_plugin_restarted;
+
 SigSource plat_signature_source(void) {
-    const char *s = getenv("SEEDSWAP_SIG");
+    const char *s = g_plugin_restarted ? getenv("SEEDSWAP_SIG_RESTARTED") : getenv("SEEDSWAP_SIG");
     if (!s) return plat_layeredfs() >= 3 ? SIGSRC_HEN : SIGSRC_NONE;
     if (!strcmp(s, "hen")) return SIGSRC_HEN;
     if (!strcmp(s, "plugin")) return SIGSRC_PLUGIN;
@@ -596,6 +598,14 @@ int plat_signature_plugin_install(void) {
     if (same) return 0;
     mkdirs(VFS_SD, "/kaihen/plugins");
     return write_text(VFS_SD, SIGCMD_PLUGIN_FILE, stand_in) ? 1 : -1;
+}
+
+bool plat_signature_plugin_restart(bool start) {
+    SigSource src = plat_signature_source();
+    if (!getenv("SEEDSWAP_SIG_RESTARTED") || (!start && src != SIGSRC_PLUGIN && src != SIGSRC_PLUGIN_OUTDATED)) return false;
+    g_plugin_restarted = true;
+    app_log("signature plugin: started again");
+    return true;
 }
 
 int plat_read_program_policy(uint64_t program, uint8_t **npdm, size_t *n, uint8_t info[0x1a4]) {
