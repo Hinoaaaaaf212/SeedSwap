@@ -314,6 +314,9 @@ static bool not_placed(FixRecord *r, const char *why) {
 
 #define DEVICE "_ZN2nn2fs19MountDeviceSaveDataEPKc"
 #define MK8DX 0x0100152000022000ull
+#define MK8DX_S2 0x0400152000022000ull
+#define MK8DX_S2_BUILD "870cbf290b308647cb615e9381c65fb1"
+static bool is_mk8dx(uint64_t program_id) { return program_id == MK8DX || program_id == MK8DX_S2; }
 #define ACCOUNT_PREFIX "_ZN2nn2fs13MountSaveDataEPKc"
 
 static bool device_64(NsoImage *main, FixRecord *r, const char *dev_name, const char *acc_name) {
@@ -356,6 +359,20 @@ static bool device_64(NsoImage *main, FixRecord *r, const char *dev_name, const 
              (unsigned)(device.address & 0xFFF), device.text, (unsigned)(account.address & 0xFFF), account.text);
     change(r, "main", device.add, old, set_imm12(old, (uint32_t)(account.address & 0xFFF)), what);
     change(r, "main", call, rd32(main->image + call), 0x2A1F03E0u, "bl nn::fs::MountDeviceSaveData -> mov w0, wzr");
+    return true;
+}
+
+static bool mk8dx_device_64(NsoImage *main, uint64_t program_id, const char *build, FixRecord *r) {
+    if (!device_64(main, r, "CommonSave", "UserSave")) return false;
+    if (program_id != MK8DX_S2) return true;
+    if (strcmp(build, MK8DX_S2_BUILD))
+        return not_placed(r, "made for Switch 2 main build 870cbf29 (4.0.1); this build's save cleanup was not checked");
+    const uint32_t guard = 0xb1e768u, expected = 0x36001334u;
+    if (guard + 4u > main->size[0]) return not_placed(r, "main is shorter than this build's");
+    uint32_t w = rd32(main->image + guard);
+    if (w != expected) return not_placed(r, "main+0xb1e768 is not the tbz w20, #0 the fix expects");
+    change(r, "main", guard, w, 0xD503201Fu,
+           "tbz w20, #0, #0xb1e9cc -> nop (keep userdata.dat/ghostlist.dat during CommonSave cleanup)");
     return true;
 }
 
@@ -1658,10 +1675,11 @@ static const FixDef FIXES[] = {
       {"36512572b7d36898767be4665557c2ad", "Breath of the Wild Switch 2 Edition 1.7.0: main+0x5ff4"}}},
     {"md2-cache-storage", "Minecraft Dungeons II: no cache storage, offline login", 0x0100a7c01b792000ull,
      {{MD2_BUILD, "1.1.3.0: runs on a console with these two changes (issue 17)"}}},
-    {"mk8dx-device-save", "Mario Kart 8 Deluxe: device save redirected to the account save", 0x0100152000022000ull,
+    {"mk8dx-device-save", "Mario Kart 8 Deluxe: device save redirected to the account save", MK8DX,
      {{"b5c39b5b7c62a88ec25fa897858c874e", "v0 (32-bit): runs on the console with this fix (2026-11-20)"},
       {"158c0c7399aabd7bf83795c2ef3484c7", "v1507328 (64-bit): runs on the console with this fix, Grand Prix included "
-                                           "(2026-11-21)"}}},
+                                           "(2026-11-21)"},
+      {MK8DX_S2_BUILD, "Switch 2 v1507328 (64-bit): runs on the console with this fix, saves persist across restarts"}}},
     {"smo-heap-pretouch", "Super Mario Odyssey: heap sized from free memory and written once before the allocator starts",
      0x0100000000010000ull, {{"3ca12dfaaf9c82da064d1698df79cda1", "v0 (1.0.0): runs on the console with this fix (2026-11-21)"}}},
     {"oot-temporary-storage", "Ocarina of Time: no temporary storage, its file kept in the save", 0x0400486024dec000ull,
@@ -1693,13 +1711,13 @@ int fixes_apply(uint64_t program_id, const uint64_t *other_saves, int nother, bo
         bool targets_sdk = is_auto_logo || is_s2e_romfs;
         bool wanted = false;
         if (!any) {
-            wanted = d->program == program_id;
+            wanted = d->program == program_id || (!strcmp(d->id, "mk8dx-device-save") && is_mk8dx(program_id));
         } else if (!strcmp(d->id, "other-game-saves")) {
             wanted = main && nother > 0 && fixes_checks_other_saves(main);
         } else if (!strcmp(d->id, "play-statistics")) {
             wanted = main && fixes_asks_play_statistics(main);
         } else if (!strcmp(d->id, "device-save")) {
-            wanted = main && program_id != MK8DX && fixes_imports(main, DEVICE);
+            wanted = main && !is_mk8dx(program_id) && fixes_imports(main, DEVICE);
         } else if (is_auto_logo) {
             wanted = auto_logo && sdk && !nso_is32(sdk) && fixes_defined(sdk, OE_INITIALIZE) > 0 &&
                      fixes_defined(sdk, OE_FINISH_LOGO) > 0 &&
@@ -1747,7 +1765,7 @@ int fixes_apply(uint64_t program_id, const uint64_t *other_saves, int nother, bo
         else if (is_s2e_conorig) ok = fix_s2e_merged_conorig(main, r);
         else if (!strcmp(d->id, "md2-cache-storage")) ok = md2(main, r->build, r);
         else if (!strcmp(d->id, "mk8dx-device-save"))
-            ok = nso_is32(main) ? device_32(main, r, "CommonSave", "UserSave") : device_64(main, r, "CommonSave", "UserSave");
+            ok = nso_is32(main) ? device_32(main, r, "CommonSave", "UserSave") : mk8dx_device_64(main, program_id, r->build, r);
         else if (!strcmp(d->id, "device-save"))
             ok = nso_is32(main) ? device_32(main, r, NULL, NULL) : device_64(main, r, NULL, NULL);
         else if (!strcmp(d->id, "oot-temporary-storage")) ok = temp_storage(main, r);
