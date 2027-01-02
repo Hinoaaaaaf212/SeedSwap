@@ -341,6 +341,12 @@ int save_create_device(uint64_t title, int64_t size, int64_t journal) {
     return 0;
 }
 
+int save_create_users(uint64_t title, int64_t size, int64_t journal) {
+    app_log("PC preview: account saves for %016llx, %lld + %lld bytes", (unsigned long long)title, (long long)size,
+            (long long)journal);
+    return 1;
+}
+
 int save_find_files(uint64_t title, const Uid *uid, const char *const *names, int n, char *found, size_t fn) {
     char h[33], path[800], buf[600];
     const char *root = saves_root_of(title, buf, sizeof(buf));

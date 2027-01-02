@@ -47,6 +47,7 @@ bool npdm_acid_signed(const uint8_t *npdm, size_t n);
 bool npdm_code_info_ok(const uint8_t *npdm, size_t n, const uint8_t *info, size_t in);
 bool npdm_signs_header(const uint8_t *npdm, size_t n, const uint8_t *header);
 bool npdm_host_ok(const uint8_t *npdm, size_t n, uint64_t id, const uint8_t *info, size_t in, char *why, size_t whyn);
+bool npdm_acid_ids(const uint8_t *npdm, size_t n, uint64_t *lowest, uint64_t *highest);
 bool npdm_acid_covers(const uint8_t *npdm, size_t n, uint64_t id);
 bool npdm_for_game(const uint8_t *host, size_t hn, const uint8_t *game, size_t gn, bool game_aci, uint8_t **out);
 

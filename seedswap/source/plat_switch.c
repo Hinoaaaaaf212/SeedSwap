@@ -505,6 +505,36 @@ int save_create_device(uint64_t title, int64_t size, int64_t journal) {
     return 1;
 }
 
+int save_create_users(uint64_t title, int64_t size, int64_t journal) {
+    Uid users[16];
+    int n = user_list_all(users, 16), made = 0;
+    if (n < 0) {
+        snprintf(g_err, sizeof(g_err), "the console's users can't be read");
+        return -1;
+    }
+    for (int i = 0; i < n; i++) {
+        FsSaveDataAttribute attr = {0};
+        attr.application_id = title;
+        memcpy(&attr.uid, users[i].b, 16);
+        attr.save_data_type = FsSaveDataType_Account;
+        FsSaveDataCreationInfo create = {0};
+        create.save_data_size = size;
+        create.journal_size = journal;
+        create.available_size = 0x4000;
+        create.owner_id = title;
+        create.save_data_space_id = FsSaveDataSpaceId_User;
+        FsSaveDataMetaInfo meta = {0};
+        Result rc = fsCreateSaveDataFileSystem(&attr, &create, &meta);
+        if (rc == MAKERESULT(2, 2)) continue;
+        if (R_FAILED(rc)) {
+            set_err("create the account save", rc);
+            return -1;
+        }
+        made++;
+    }
+    return made;
+}
+
 int save_extend(const Uid *uid, int64_t data, int64_t journal) {
     if (never_open(uid)) { snprintf(g_err, sizeof(g_err), "refused: not the play user's save"); return -1; }
     if (g_save_open) { snprintf(g_err, sizeof(g_err), "the save is open"); return -1; }

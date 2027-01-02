@@ -87,6 +87,9 @@ the ban warning at the top first.
 - A dump with its own signature (some `.nsd` and `.nup` files) needs no host. Once it's on HOME, SeedSwap keeps
   its signature and can use it for your other games of the same console. To see or remove the signatures it
   keeps, open **Hosts** (**-** in **Library**) and press **Y**.
+- A signature only allows some game IDs. If none you have allows the game's ID, SeedSwap makes the game run under a
+  free ID the signature does allow. HOME still shows it as itself, but it has to go in system memory, it starts with
+  a new save, and mods for it don't load.
 - It starts only while kaiHEN runs. If it doesn't start after a restart, open SeedSwap once, then start
   the game.
 - It works next to [sw2-home-tiles](https://github.com/ItsNerisma/sw2-home-tiles). Restart the console after you add
