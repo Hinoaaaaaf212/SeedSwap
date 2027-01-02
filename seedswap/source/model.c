@@ -1728,6 +1728,32 @@ void lib_set_host(Library *L, int host) {
     lib_load(L);
 }
 
+bool lib_game_npdm(const Library *L, int game, uint8_t **npdm, size_t *n) {
+    char exefs[SS_PATH_MAX + 64], romfs[SS_PATH_MAX + 64];
+    *npdm = NULL;
+    if (game < 0 || game >= L->count || !lib_game_files(L, game, exefs, sizeof(exefs), romfs, sizeof(romfs)) ||
+        !exefs_read_npdm(exefs, npdm, n))
+        return false;
+    if (same_s2_app(npdm_program(*npdm, *n), L->games[game].title_id)) return true;
+    free(*npdm);
+    *npdm = NULL;
+    return false;
+}
+
+int lib_host_problems(const uint8_t *game, size_t gn, const Host *h) {
+    uint8_t *npdm = NULL;
+    size_t n = 0;
+    char err[200];
+    if (npdm_program(game, gn) >> 56 != h->run >> 56) return HOST_WONT_RUN;
+    if (!hosts_npdm(h, &npdm, &n, err, sizeof(err))) return -1;
+    PolicyLine pol[12];
+    int count = stage_policy(game, gn, npdm, n, 0, h->name, pol, 12), found = stage_policy_missing(game, gn, npdm, n);
+    for (int i = 0; i < count; i++)
+        found += pol[i].level == POLICY_BLOCKER ? HOST_WONT_RUN : pol[i].level == POLICY_WARNING ? 1 : 0;
+    free(npdm);
+    return found;
+}
+
 static int candidate_order(const void *a, const void *b) {
     const AppEntry *x = a, *y = b;
     if (x->ours != y->ours) return x->ours - y->ours;

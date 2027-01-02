@@ -104,6 +104,7 @@ typedef struct {
     size_t n;
     uint8_t info[0x1a4];
     uint64_t runs_as;
+    char better[64];
 } Donor;
 
 typedef struct {
@@ -548,6 +549,8 @@ static bool job_open(const char *base_path, const char *update_path, const char 
                         return false;
                     }
                     snprintf(in->signer, sizeof(in->signer), "%s", j->donor.name);
+                    in->under_signer = j->donor.runs_as != 0;
+                    snprintf(in->better_signer, sizeof(in->better_signer), "%s", j->donor.better);
                     app_log("HOME: %016llx starts with the signature of host %016llx (%s)",
                             (unsigned long long)it->program_id, (unsigned long long)j->donor.id, j->donor.name);
                 }
@@ -2040,7 +2043,14 @@ static bool find_donor(const uint8_t *game, size_t gn, uint64_t room, bool s1, D
     uint32_t off, size;
     char unread[96], other[300];
     uint64_t picked = hosts_signature_picked(!s1);
-    if (picked && pick_donor(game, gn, room, s1, false, true, picked, d, why, whyn)) return true;
+    if (picked && pick_donor(game, gn, room, s1, false, true, picked, d, why, whyn)) {
+        Donor direct;
+        if (d->runs_as && pick_donor(game, gn, room, s1, false, false, 0, &direct, other, sizeof(other))) {
+            snprintf(d->better, sizeof(d->better), "%s", direct.name);
+            free(direct.npdm);
+        }
+        return true;
+    }
     if (picked) app_log("HOME: the picked signature (%016llx) can't sign this game", (unsigned long long)picked);
     if (pick_donor(game, gn, room, s1, false, false, 0, d, why, whyn)) return true;
     if (!acid_range(game, gn, &off, &size)) return false;

@@ -51,7 +51,8 @@ Start kaiHEN every time you turn the console on.
 4. In **Library**, press **-** and pick a host: Seedsow, or any installed game (pick it under the
    hosts to add it). If the play user has no save in that game yet, start it from HOME once first. To
    remove a host you no longer use, pick it there and press **X**. SeedSwap removes a host by itself
-   when its game is no longer on the console and no game is in it.
+   when its game is no longer on the console and no game is in it. **Best fit** marks the hosts whose
+   permissions suit the game you have selected in **Library** best.
 5. Pick a game and press **A**. Then start the host from HOME, on the play user.
 
 Each game keeps its own save. A game in a host uses that host's save, so start the host only on the
@@ -90,7 +91,7 @@ the ban warning at the top first.
 - To choose the signature yourself, open **Hosts** (**-** in **Library**), press **Y** and press **A** on one. It
   takes the place of the one you picked before for that console. Press **A** on it again to let SeedSwap choose. If
   the one you picked can't sign a game, SeedSwap uses another. **Under its ID** means other games have to run
-  under that game's ID.
+  under that game's ID. The ones marked **Recommended** allow most games as they are.
 - A signature only allows some game IDs. If none you have allows the game's ID, SeedSwap makes the game run under a
   free ID the signature does allow. HOME still shows it as itself, but it starts with a new save, mods for it don't
   load, and it can't run from the library: it has to go whole in system memory or on a microSD Express card.
