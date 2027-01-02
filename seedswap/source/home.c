@@ -122,6 +122,7 @@ typedef struct {
     bool self_info_set;
     uint8_t *fitted_npdm;
     size_t fitted_npdm_n;
+    Donor own[2];
     bool device_save;
     int64_t device_size, device_journal;
     uint8_t *stand_game;
@@ -149,6 +150,7 @@ static CodeInfo *info_add(Job *j) {
 }
 
 static bool exefs_npdm(Nca *n, uint8_t **out, size_t *size, uint64_t *room);
+static bool write_whole(const char *path, const void *data, size_t n);
 static bool find_donor(const uint8_t *game, size_t gn, uint64_t room, bool s1, Donor *d, char *why, size_t whyn);
 static bool job_target(Job *j, const HomeTarget *t, char *err, size_t errn);
 
@@ -213,6 +215,7 @@ static void job_close(Job *j) {
     free(j->donor.npdm);
     free(j->dump_icon);
     free(j->fitted_npdm);
+    for (int i = 0; i < 2; i++) free(j->own[i].npdm);
     free(j->stand_game);
     for (int i = 0; i < j->meta_count; i++) free(j->metas[i].cnmt);
     free(j->items);
@@ -334,7 +337,39 @@ static bool add_meta(Job *j, Pkg *p, const PkgMeta *want, char *err, size_t errn
     return false;
 }
 
-static bool lost_signature(const Item *it) {
+static void signature_found(Job *j, const uint8_t *npdm, size_t n, const uint8_t *info) {
+    Donor *d = &j->own[npdm_acid_key_bits(npdm, n) == 3072];
+    uint8_t *copy = malloc(n);
+    if (!copy) return;
+    memcpy(copy, npdm, n);
+    free(d->npdm);
+    d->npdm = copy;
+    d->n = n;
+    d->id = npdm_program(npdm, n);
+    memcpy(d->info, info, sizeof(d->info));
+}
+
+static void signature_keep(const Donor *d, const char *name) {
+    char why[120] = "", dir[128], p[160], ini[200];
+    unsigned long long id = d->id;
+    if (!d->npdm || !npdm_host_ok(d->npdm, d->n, d->id, d->info, sizeof(d->info), why, sizeof(why))) return;
+    snprintf(dir, sizeof(dir), "%s/%016llx", HOSTS_DIR, id);
+    snprintf(p, sizeof(p), "%s/codeinfo.bin", dir);
+    if (vfs_stat(VFS_SD, p, NULL, NULL) == 0) return;
+    bool saved = mkdirs(VFS_SD, dir) && write_whole(p, d->info, sizeof(d->info));
+    snprintf(p, sizeof(p), "%s/main.npdm", dir);
+    saved = saved && write_whole(p, d->npdm, d->n);
+    if (!saved) {
+        app_log("HOME: %016llx: its signature could not be kept (%s)", id, vfs_last_error());
+        return;
+    }
+    snprintf(p, sizeof(p), "%s/host.ini", dir);
+    snprintf(ini, sizeof(ini), "name=%s\nnpdm_from=HOME install\n", name);
+    write_text(VFS_SD, p, ini);
+    app_log("HOME: %016llx: its own signature is kept and can sign other games", id);
+}
+
+static bool lost_signature(Job *j, const Item *it) {
     Nca n;
     memset(&n, 0, sizeof(n));
     uint8_t *npdm = NULL;
@@ -342,8 +377,15 @@ static bool lost_signature(const Item *it) {
     uint64_t room = 0;
     char err[300];
     if (!nca_open(it->pkg, it->entry, &n, err, sizeof(err))) return false;
-    bool lost = exefs_npdm(&n, &npdm, &size, &room) && npdm_acid_key_bits(npdm, size) == 2048 &&
-                !npdm_signs_header(npdm, size, n.header);
+    bool old_key = exefs_npdm(&n, &npdm, &size, &room) && npdm_acid_key_bits(npdm, size) == 2048;
+    bool lost = old_key && !npdm_signs_header(npdm, size, n.header);
+    if (old_key && !lost) {
+        uint8_t info[0x1a4] = {0};
+        memcpy(info, n.header + 0x100, 0x100);
+        fsha256(n.header + 0x200, 0x200, info + 0x180);
+        info[0x1a0] = 1;
+        signature_found(j, npdm, size, info);
+    }
     nca_close(&n);
     free(npdm);
     return lost;
@@ -455,7 +497,7 @@ static bool job_open(const char *base_path, const char *update_path, const char 
             return false;
         }
         if (!it->program) continue;
-        it->resign = it->plain || lost_signature(it);
+        it->resign = it->plain || lost_signature(j, it);
         if (!(it->convert || it->cartridge || it->resign)) continue;
         if (it->resign) {
             Nca n;
@@ -484,6 +526,7 @@ static bool job_open(const char *base_path, const char *update_path, const char 
                 it->donor_sig = true;
                 it->self_sig = true;
                 memcpy(it->own_info, own_info, sizeof(it->own_info));
+                signature_found(j, npdm, nn, own_info);
                 app_log("HOME: %016llx: signed from its own codeinfo, no donor needed",
                         (unsigned long long)it->program_id);
             } else if (s2 || (read && !own_sig)) {
@@ -1860,8 +1903,9 @@ static void no_donor(bool s1, bool seen, char *why, size_t whyn) {
                           "If SeedSwap still can't read it, turn on signature patches by adding a Switch 1 game to "
                           "HOME, start the host once and try again."
                         : "A Switch 2 game from a dump needs a Switch 2 host to start from HOME. Add an installed "
-                          "Switch 2 game in Hosts (-) and try again. A game card has to be in the console, and an "
-                          "archived game has to be downloaded again.");
+                          "Switch 2 game in Hosts (-), or first put a Switch 2 game on HOME whose dump has its own "
+                          "signature. A game card has to be in the console, and an archived game has to be downloaded "
+                          "again.");
 }
 
 static bool pick_donor(const uint8_t *game, size_t gn, uint64_t room, bool s1, bool editions, Donor *d, char *why,
@@ -3361,6 +3405,7 @@ bool home_install(const char *base_path, const char *update_path, const char *ke
             app_log("HOME: %016llx: fitted main.npdm skipped for own host (%s)", (unsigned long long)app, why);
         }
     }
+    for (int i = 0; i < 2; i++) signature_keep(&j->own[i], j->info.name);
     hosts_mark_stale(app);
     app_log("HOME: installed %016llx", (unsigned long long)app);
     ok = true;

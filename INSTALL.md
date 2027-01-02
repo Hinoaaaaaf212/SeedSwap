@@ -84,6 +84,8 @@ the ban warning at the top first.
 - A Switch 2 game needs the signature of a Switch 2 game installed on the console. Add that one as a host first
   (**-** in **Library**). A game with its Switch 2 Edition installed works too, and you don't have to add it. If
   SeedSwap can't read the Edition, hold R while you start it, open SeedSwap from there once and try again.
+- A dump with its own signature (some `.nsd` and `.nup` files) needs no host. Once it's on HOME, SeedSwap keeps
+  its signature and can use it for your other games of the same console.
 - It starts only while kaiHEN runs. If it doesn't start after a restart, open SeedSwap once, then start
   the game.
 - It works next to [sw2-home-tiles](https://github.com/ItsNerisma/sw2-home-tiles). Restart the console after you add
