@@ -107,8 +107,13 @@ A game can go on HOME straight from a computer.
 3. Wait for the page to say the game is on HOME, then start it from HOME.
 
 A `.nup` goes on HOME as it arrives. The other dumps are copied to the SD card first, then go on HOME
-the same way as from the Convert page, with your prod.keys. The copies on the SD card are deleted once
-the game is on HOME, and kept if something goes wrong.
+the same way as from the Convert page, with your prod.keys. DLC in the same file as its game goes on
+HOME too. The copies on the SD card are deleted once the game and that DLC are on HOME, and kept if
+something goes wrong.
+
+A `.nup` needs a host that can sign it. SeedSwap checks that first and stops before the game is copied
+if there is none. A `.nup` with its own signature needs no host, but has to be added from the SD card
+then.
 
 With an SD card that isn't microSD Express, **Add Home (SD)** shows as **Add Home (SD, slower)**: the
 game is copied to the card, goes into the library and runs from there, with a small part in system

@@ -76,6 +76,7 @@ typedef struct {
     bool convert;
     bool cartridge;
     bool plain;
+    bool resign;
     bool program;
     bool donor_sig;
     bool self_sig;
@@ -326,6 +327,21 @@ static bool add_meta(Job *j, Pkg *p, const PkgMeta *want, char *err, size_t errn
     return false;
 }
 
+static bool lost_signature(const Item *it) {
+    Nca n;
+    memset(&n, 0, sizeof(n));
+    uint8_t *npdm = NULL;
+    size_t size = 0;
+    uint64_t room = 0;
+    char err[300];
+    if (!nca_open(it->pkg, it->entry, &n, err, sizeof(err))) return false;
+    bool lost = exefs_npdm(&n, &npdm, &size, &room) && npdm_acid_key_bits(npdm, size) == 2048 &&
+                !npdm_signs_header(npdm, size, n.header);
+    nca_close(&n);
+    free(npdm);
+    return lost;
+}
+
 static bool job_open(const char *base_path, const char *update_path, const char *keys_path, int app_idx, Job *j,
                      char *err, size_t errn) {
     memset(j, 0, sizeof(*j));
@@ -431,8 +447,10 @@ static bool job_open(const char *base_path, const char *update_path, const char 
             job_close(j);
             return false;
         }
-        if (!it->program || !(it->convert || it->cartridge || it->plain)) continue;
-        if (it->plain) {
+        if (!it->program) continue;
+        it->resign = it->plain || lost_signature(it);
+        if (!(it->convert || it->cartridge || it->resign)) continue;
+        if (it->resign) {
             Nca n;
             memset(&n, 0, sizeof(n));
             uint8_t *npdm = NULL;
@@ -1813,6 +1831,32 @@ static bool host_is_home_install(uint64_t id, const char *hex_dir) {
     return ours;
 }
 
+static void not_covered(bool s1, char *why, size_t whyn) {
+    snprintf(why, whyn, "None of your Switch %c hosts can sign for this game: their signatures don't allow its "
+                        "program ID, so it would close with 2009-0009. Add another Switch %c game in Hosts (-) and "
+                        "try again.", s1 ? '1' : '2', s1 ? '1' : '2');
+}
+
+static void no_donor(bool s1, bool seen, char *why, size_t whyn) {
+    if (s1) {
+        snprintf(why, whyn, seen ? "This dump has no Nintendo signature for the game's code, and none of the Switch 1 "
+                                   "hosts SeedSwap knows can sign for it."
+                                 : "This dump has no Nintendo signature for the game's code (a .nup never has one), so "
+                                   "it needs a Switch 1 game installed on this console to sign it. Add one in Hosts (-), "
+                                   "start it once and try again.");
+        return;
+    }
+    snprintf(why, whyn,
+             seen ? "None of the Switch 2 hosts SeedSwap knows can sign for this game."
+                  : plat_signature_source() == SIGSRC_HEN
+                        ? "A Switch 2 game from a dump needs a Switch 2 host to start from HOME. Add one in Hosts (-). "
+                          "If SeedSwap still can't read it, turn on signature patches by adding a Switch 1 game to "
+                          "HOME, start the host once and try again."
+                        : "A Switch 2 game from a dump needs a Switch 2 host to start from HOME. Add an installed "
+                          "Switch 2 game in Hosts (-) and try again. A game card has to be in the console, and an "
+                          "archived game has to be downloaded again.");
+}
+
 static bool pick_donor(const uint8_t *game, size_t gn, uint64_t room, bool s1, bool editions, Donor *d, char *why,
                        size_t whyn) {
     memset(d, 0, sizeof(*d));
@@ -1911,29 +1955,17 @@ static bool pick_donor(const uint8_t *game, size_t gn, uint64_t room, bool s1, b
         if (covers) return true;
         free(d->npdm);
         memset(d, 0, sizeof(*d));
-        snprintf(why, whyn, "None of your Switch %c hosts can sign for this game: their signatures don't allow its "
-                            "program ID, so it would close with 2009-0009. Add another Switch %c game in Hosts (-) and "
-                            "try again.", s1 ? '1' : '2', s1 ? '1' : '2');
+        not_covered(s1, why, whyn);
         return false;
     }
-    if (s1) {
-        snprintf(why, whyn, seen ? "This dump has no Nintendo signature for the game's code, and none of the Switch 1 "
-                                   "hosts SeedSwap knows can sign for it."
-                                 : "This dump has no Nintendo signature for the game's code (a .nup never has one), so "
-                                   "it needs a Switch 1 game installed on this console to sign it. Add one in Hosts (-), "
-                                   "start it once and try again.");
-        return false;
-    }
-    snprintf(why, whyn,
-             seen ? "None of the Switch 2 hosts SeedSwap knows can sign for this game."
-                  : plat_signature_source() == SIGSRC_HEN
-                        ? "A Switch 2 game from a dump needs a Switch 2 host to start from HOME. Add one in Hosts (-). "
-                          "If SeedSwap still can't read it, turn on signature patches by adding a Switch 1 game to "
-                          "HOME, start the host once and try again."
-                        : "A Switch 2 game from a dump needs a Switch 2 host to start from HOME. Add an installed "
-                          "Switch 2 game in Hosts (-) and try again. A game card has to be in the console, and an "
-                          "archived game has to be downloaded again.");
+    no_donor(s1, seen, why, whyn);
     return false;
+}
+
+static void edition_unread(const char *name, char *why, size_t whyn) {
+    snprintf(why, whyn, "This game needs the signature of an installed Switch 2 game. %s has a Switch 2 Edition, but "
+                        "SeedSwap couldn't read it. Hold R while you start it, open SeedSwap from there once and try "
+                        "again.", name);
 }
 
 static bool find_donor(const uint8_t *game, size_t gn, uint64_t room, bool s1, Donor *d, char *why, size_t whyn) {
@@ -1943,10 +1975,46 @@ static bool find_donor(const uint8_t *game, size_t gn, uint64_t room, bool s1, D
     char unread[96], other[300];
     lib_learn_editions(unread, sizeof(unread));
     if (pick_donor(game, gn, room, false, true, d, other, sizeof(other))) return true;
-    if (unread[0])
-        snprintf(why, whyn, "This game needs the signature of an installed Switch 2 game. %s has a Switch 2 Edition, but "
-                            "SeedSwap couldn't read it. Hold R while you start it, open SeedSwap from there once and try "
-                            "again.", unread);
+    if (unread[0]) edition_unread(unread, why, whyn);
+    return false;
+}
+
+static bool any_host(uint64_t app, bool s1, char *why, size_t whyn) {
+    VfsEntry *ents = NULL;
+    int count = 0;
+    bool seen = false, covers = false;
+    if (vfs_list(VFS_SD, HOSTS_DIR, &ents, &count) != 0) count = 0;
+    for (int i = 0; i < count && !covers; i++) {
+        uint64_t id;
+        if (!ents[i].is_dir || !hex_id(ents[i].name, &id) || (id >> 56) != (s1 ? 0x01 : 0x04)) continue;
+        char p[160], w[200];
+        uint8_t *npdm = NULL, *info = NULL;
+        size_t n = 0, in = 0;
+        snprintf(p, sizeof(p), "%s/%s/main.npdm", HOSTS_DIR, ents[i].name);
+        bool ok = read_blob(VFS_SD, p, 0x10000, (void **)&npdm, &n);
+        snprintf(p, sizeof(p), "%s/%s/codeinfo.bin", HOSTS_DIR, ents[i].name);
+        ok = ok && read_blob(VFS_SD, p, 0x1000, (void **)&info, &in) && in == 0x1a4 &&
+             npdm_acid_key_bits(npdm, n) == (s1 ? 2048u : 3072u) && npdm_host_ok(npdm, n, id, info, in, w, sizeof(w));
+        seen |= ok;
+        covers = ok && npdm_acid_covers(npdm, n, app);
+        free(npdm);
+        free(info);
+    }
+    free(ents);
+    if (covers) return true;
+    if (seen) not_covered(s1, why, whyn);
+    else no_donor(s1, false, why, whyn);
+    return false;
+}
+
+bool home_has_host(uint64_t app, char *why, size_t whyn) {
+    bool s1 = (app >> 56) != 0x04;
+    char unread[96], other[400];
+    if (any_host(app, s1, why, whyn)) return true;
+    if (s1) return false;
+    lib_learn_editions(unread, sizeof(unread));
+    if (any_host(app, false, other, sizeof(other))) return true;
+    if (unread[0]) edition_unread(unread, why, whyn);
     return false;
 }
 
@@ -2257,7 +2325,7 @@ static bool header_finish(Job *j, const Item *it, const Nca *n, uint8_t h[0xc00]
                           uint8_t enc[0xc00]) {
     const uint8_t *signed_info = it->self_sig ? it->own_info : j->donor.info;
     const char *signed_name = it->self_sig ? "the game's own codeinfo" : j->donor.name;
-    CodeInfo *ci = it->plain && h[0x205] == NCA_PROGRAM ? info_add(j) : NULL;
+    CodeInfo *ci = it->resign && h[0x205] == NCA_PROGRAM ? info_add(j) : NULL;
     if (ci) {
         ci->program = rd64(h + 0x210);
         memset(ci->entry, 0, sizeof(ci->entry));
@@ -2267,7 +2335,7 @@ static bool header_finish(Job *j, const Item *it, const Nca *n, uint8_t h[0xc00]
         else
             fsha256(h + 0x200, 0x200, ci->entry + 0x20 + 0x180);
     }
-    if (h[0x205] == NCA_PROGRAM && (signed_by_donor || it->plain || changed)) {
+    if (h[0x205] == NCA_PROGRAM && (signed_by_donor || it->resign || changed)) {
         const uint8_t *sig = n->header + 0x100;
         uint32_t size = 0x100;
         uint8_t hash[32], now[32];
@@ -2286,7 +2354,7 @@ static bool header_finish(Job *j, const Item *it, const Nca *n, uint8_t h[0xc00]
                     signed_by_donor ? signed_name : "the dump's", size);
         }
     }
-    if (it->plain) {
+    if (it->plain || it->resign) {
         changed = true;
         aes128_xts_encrypt(it->pkg->header_key, 0, h, enc, 0xc00);
     } else if (changed) {
@@ -2667,7 +2735,7 @@ static bool install_item(Job *j, int index, ProgressFn cb, int64_t *done, bool *
     if (control & CONTROL_CLIPS) app_log("HOME: %s: control data had video clips off; now on", n.e->name);
     if (control & CONTROL_ACD) app_log("HOME: %s: control data cleared stale ACD/multi-program fields", n.e->name);
     bool signed_by_donor = false;
-    if (it->plain && h[0x205] == NCA_PROGRAM && it->donor_sig) {
+    if (h[0x205] == NCA_PROGRAM && it->donor_sig) {
         if (it->self_sig) {
             signed_by_donor = true;
             app_log("HOME: %s: main.npdm keeps its own signed ACID", n.e->name);

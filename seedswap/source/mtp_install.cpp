@@ -287,6 +287,14 @@ struct MtpJob {
             fail(why);
             return;
         }
+        bool late = false;
+        if (!home_has_host(app_id, why, sizeof(why)) && !signs_itself(&late)) {
+            size_t len = strlen(why);
+            if (late) snprintf(why + len, sizeof(why) - len, " If the .nup has its own "
+                                "signature, copy it to the SD card and add it from there.");
+            fail(why);
+            return;
+        }
         char no_prebuild_marker[SS_PATH_MAX + 32], keep_library_marker[SS_PATH_MAX + 32];
         snprintf(no_prebuild_marker, sizeof(no_prebuild_marker), "%s/no-home-prebuild", SS_CONFIG);
         snprintf(keep_library_marker, sizeof(keep_library_marker), "%s/keep-nup-library", SS_CONFIG);
@@ -363,6 +371,21 @@ struct MtpJob {
             snprintf(romfs, rn, "%s/%016llx/romfs.bin", GAMES_DIR, (unsigned long long)program);
         }
         return true;
+    }
+
+    bool signs_itself(bool *late) {
+        char why[400];
+        Nup *n = nup_open(nup_stream_read, &stream, stream.size, why, sizeof(why));
+        const NupTitle *t = n ? nup_newest(n) : NULL;
+        bool own = false;
+        *late = t && !nup_stream_near(&stream, t->record_offset, t->record_size);
+        if (t && !*late) {
+            NupControl m;
+            own = nup_control(n, t, &m) && m.codeinfo.size == 0x1a4;
+            free(m.record);
+        }
+        if (n) nup_close(n);
+        return own;
     }
 
     void finish_home() {

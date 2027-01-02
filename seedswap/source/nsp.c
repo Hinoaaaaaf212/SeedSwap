@@ -415,6 +415,18 @@ static int app_ids_read(void *user, uint64_t off, void *buf, size_t n) {
     return vfs_read((VfsFile *)user, (int64_t)off, buf, n, &got) != 0 || got != n;
 }
 
+static int dlc_count(const Pkg *p, uint64_t app) {
+    int n = 0;
+    const PkgMeta *m, *o;
+    for (int i = 0; (m = pkg_meta(p, META_AOC, i)); i++) {
+        if (m->other_id != app) continue;
+        int k = 0;
+        while (k < i && (o = pkg_meta(p, META_AOC, k)) && o->title_id != m->title_id) k++;
+        n += k == i;
+    }
+    return n;
+}
+
 int nsp_app_ids(NspInfo *n, const char *keys_path) {
     if (!n || n->app_ids_tried) return n ? n->app_n : 0;
     if (!n->inspected) nsp_inspect(n);
@@ -429,6 +441,7 @@ int nsp_app_ids(NspInfo *n, const char *keys_path) {
         n->app_ids_tried = true;
         if (n->title_id && n->kind != NSP_UPDATE) {
             n->app_ids[0] = n->title_id;
+            n->app_dlc[0] = n->addons;
             n->app_n = 1;
         } else
             n->app_n = 0;
@@ -453,8 +466,11 @@ int nsp_app_ids(NspInfo *n, const char *keys_path) {
     if (!p) return 0;
     PkgAppInfo infos[NSP_APP_MAX];
     int count = pkg_apps(p, infos, NSP_APP_MAX);
+    for (int i = 0; i < count; i++) {
+        n->app_ids[i] = infos[i].title_id;
+        n->app_dlc[i] = dlc_count(p, infos[i].title_id);
+    }
     pkg_close(p);
-    for (int i = 0; i < count; i++) n->app_ids[i] = infos[i].title_id;
     n->app_n = count;
     return n->app_n;
 }

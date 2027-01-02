@@ -22,6 +22,7 @@ typedef struct {
     char err[96];
     char container[8];
     uint64_t app_ids[NSP_APP_MAX];
+    int app_dlc[NSP_APP_MAX];
     int app_n;
     bool app_ids_tried;
 } NspInfo;
