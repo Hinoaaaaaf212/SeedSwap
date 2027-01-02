@@ -1054,14 +1054,6 @@ static bool plugin_same(const char *path, size_t n) {
 }
 
 int plat_signature_plugin_install(void) {
-    static const char *const LEGACY_WAKE[] = {
-        "/kaihen/plugins/seedswap-wake.nso",
-        "/kaihen/plugins/seedswap-wake/seedswap-wake.nso",
-        "/kaihen/plugins/seedswap-wake/seedswap-wake.nsp",
-    };
-    for (size_t i = 0; i < sizeof(LEGACY_WAKE) / sizeof(LEGACY_WAKE[0]); i++) {
-        if (vfs_stat(VFS_SD, LEGACY_WAKE[i], NULL, NULL) == 0) vfs_delete(VFS_SD, LEGACY_WAKE[i]);
-    }
     size_t n = (size_t)(seedswap_sig_nso_end - seedswap_sig_nso);
     bool loose = vfs_stat(VFS_SD, SIGCMD_PLUGIN_FILE, NULL, NULL) == 0;
     if (plugin_same(loose || plat_hen_protocol() < 15 ? SIGCMD_PLUGIN_FILE : SIGCMD_PLUGIN_FOLDER_FILE, n)) return 0;

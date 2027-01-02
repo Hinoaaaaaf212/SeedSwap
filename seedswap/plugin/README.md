@@ -8,9 +8,11 @@ It patches FS with libkaihen's `kaihen/patch.h`. That needs FS's process handle.
 (`henGetFilesystemProcess`, kaiHEN 20261201.1 and newer) and gives the plugin a copy each time it starts. The
 plugin also asks HEN for it once after each kaiHEN start, so SeedSwap needn't be opened first. Asking goes
 through RO, and RO and HEN can end up waiting for each other while HEN is busy with RO, which hangs the console.
-So it asks only once, after LayeredFS has written `SD:/kaihen/layeredfs/status.txt` for this start (HEN uses
-RO while it installs LayeredFS), and not at all when it already has FS's process. Opening SeedSwap still works
-if that didn't.
+So it asks only after LayeredFS has written `SD:/kaihen/layeredfs/status.txt` for this start (HEN uses RO
+while it installs LayeredFS), or after HEN has started every plugin: kaiHEN 1.0.0 and newer then write
+`SD:/kaihen/plugin-status.txt`, or `SD:/kaihen/hen-reload.txt` after a reload. It tries again while HEN has no
+answer yet, and doesn't ask at all when it already has FS's process. Opening SeedSwap still works if that
+didn't.
 
 What it changes (found by bytes, `source/sig.c`):
 

@@ -28,6 +28,9 @@ void __appExit(void) {}
 #ifndef HEN_PLUGIN_CONTROL_REQUEST_EXIT
 #define HEN_PLUGIN_CONTROL_REQUEST_EXIT 1
 #endif
+#ifndef HEN_PLUGIN_CONTROL_APPLICATION
+#define HEN_PLUGIN_CONTROL_APPLICATION 2
+#endif
 
 static Service g_ro;
 static bool g_ro_open;
@@ -81,6 +84,7 @@ static Result g_start_result;
 static Thread g_start_thread;
 static bool g_start_thread_active;
 static bool g_exit_requested;
+static bool g_hen_starts_plugins;
 static bool g_stamp_had, g_stamp_fresh;
 static u64 g_stamp_before;
 static bool g_reload_had, g_plugin_had;
@@ -306,7 +310,8 @@ static const char *start_wait(void) {
         if (has_fs()) return "not needed";
         if (layeredfs_written(ticks / 5) ||
             file_updated(HEN_RELOAD_STATUS, g_reload_had, g_reload_before) ||
-            file_updated(PLUGIN_STATUS, g_plugin_had, g_plugin_before))
+            (__atomic_load_n(&g_hen_starts_plugins, __ATOMIC_ACQUIRE) &&
+             file_updated(PLUGIN_STATUS, g_plugin_had, g_plugin_before)))
             return NULL;
     }
     return "LayeredFS never reported";
@@ -429,6 +434,8 @@ static void serve_control(void) {
         } else if (r.command == HEN_PLUGIN_CONTROL_REQUEST_EXIT) {
             request_exit();
             rc = 0;
+        } else if (r.command == HEN_PLUGIN_CONTROL_APPLICATION) {
+            __atomic_store_n(&g_hen_starts_plugins, true, __ATOMIC_RELEASE);
         }
     }
     close_handles(&r, INVALID_HANDLE);
