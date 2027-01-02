@@ -330,6 +330,47 @@ bool nsdpkg_hash_all(Nca *n, ProgressFn cb, char *err, size_t errn) {
     return ok && nsdpkg_hash_end(n, n->header, err, errn);
 }
 
+static const Section *only_romfs(const Pkg *p, int entry) {
+    const Section *found = NULL;
+    if (!p->nsd || entry < 0 || entry >= p->nsd->count) return NULL;
+    for (int i = 0; i < SECTIONS; i++) {
+        const Section *s = &p->nsd->list[entry].s[i];
+        if (!s->image.size) continue;
+        if (found || !s->romfs) return NULL;
+        found = s;
+    }
+    return found;
+}
+
+uint64_t nsdpkg_romfs_size(const Pkg *p, int entry) {
+    const Section *s = only_romfs(p, entry);
+    return s ? s->image.size : 0;
+}
+
+bool nsdpkg_romfs_copy(const Pkg *p, int entry, NsdWriteFn write, void *wuser, uint64_t to, uint8_t sha[32],
+                       NsdCopyFn progress, void *puser, char *err, size_t errn) {
+    const Section *s = only_romfs(p, entry);
+    if (!s) return say(err, errn, "The .nsd holds no game data there.");
+    const uint64_t total = s->image.size;
+    uint8_t *buf = malloc(CHUNK);
+    FastSha256 c;
+    fsha256_init(&c);
+    bool ok = buf || say(err, errn, "Not enough memory.");
+    for (uint64_t at = 0; ok && at < total;) {
+        size_t n = total - at < CHUNK ? (size_t)(total - at) : CHUNK;
+        if (nsdRead(&s->image, at, buf, n)) ok = say(err, errn, "The .nsd could not be read; it is cut short or damaged.");
+        else if (write(wuser, to + at, buf, n)) ok = say(err, errn, "The DLC could not be written to the SD card.");
+        if (ok) fsha256_update(&c, buf, n);
+        at += n;
+        if (ok && progress && !progress(puser, at, total)) ok = say(err, errn, "Stopped.");
+    }
+    fsha256_final(&c, sha);
+    free(buf);
+    if (ok && s->has_sha && memcmp(sha, s->sha256, 32))
+        ok = say(err, errn, "The DLC does not have the checksum its .nsd gives: the dump is damaged. Dump or copy it again.");
+    return ok;
+}
+
 typedef struct {
     const NsdContent *own, *base;
     int content;
