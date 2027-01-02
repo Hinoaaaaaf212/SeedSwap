@@ -240,13 +240,30 @@ static AgStatus locate(Ag *ag, const AgOps *ops, uint64_t base, uint64_t size) {
     while (p < sizeof(PLANS) / sizeof(*PLANS) && PLANS[p].size != size) p++;
     if (p == sizeof(PLANS) / sizeof(*PLANS) || (base & (PAGE - 1))) return AG_UNKNOWN_FS;
     ag->base = base;
+    int detoured = 0;
+    uint64_t detour_cave[AG_SITES] = {0};
     for (int i = 0; i < AG_SITES; i++) {
         const uint64_t s = base + PLANS[p].site[i];
         uint32_t w[8], gate[3];
         if ((ag->result = ops->read(s - 0x14, w, sizeof(w)))) return AG_READ_FAILED;
         if (w[0] != 0xf9400033u || w[1] != 0xf9400800u || (w[2] & 0xff00001fu) != 0xb4000000u ||
-            (w[5] & 0xfc000000u) != 0x94000000u || w[7] != 0xa9424ff4u)
+            w[7] != 0xa9424ff4u)
             return AG_CHANGED;
+        uint32_t orig = w[5];
+        if ((w[5] & 0xfc000000u) == 0x14000000u) {
+            const uint64_t c = target26(w[5], s);
+            uint32_t cave[4];
+            if ((c & 3) || c < base || c + sizeof(cave) > base + size) return AG_CHANGED;
+            if ((ag->result = ops->read(c, cave, sizeof(cave)))) return AG_READ_FAILED;
+            if ((cave[0] & 0xfc000000u) != 0x94000000u || (cave[1] & 0xfc000000u) != 0x94000000u ||
+                cave[2] != bne(c + 8, s + 4) || cave[3] != b(c + 12, s + 8))
+                return AG_CHANGED;
+            orig = bl(s, target26(cave[0], c));
+            detour_cave[i] = c;
+            detoured++;
+        } else if ((w[5] & 0xfc000000u) != 0x94000000u) {
+            return AG_CHANGED;
+        }
         const uint64_t gateway = target26(w[6], s + 4);
         if ((w[6] & 0xfc000000u) != 0x14000000u || gateway < base + size - PAGE ||
             gateway > base + size - sizeof(gate))
@@ -254,15 +271,22 @@ static AgStatus locate(Ag *ag, const AgOps *ops, uint64_t base, uint64_t size) {
         if ((ag->result = ops->read(gateway, gate, sizeof(gate)))) return AG_READ_FAILED;
         if (gate[0] != 0xd50324dfu || gate[1] != 0x58000070u || gate[2] != 0xd61f0200u) return AG_NOT_HOOKED;
         ag->site[i] = s;
-        ag->original[i] = w[5];
+        ag->original[i] = orig;
     }
     Ins ins[AG_MAX_CODE];
     ag->ncaves = AG_SITES + check_caves(check_code(ag, ins));
     memset(ag->code, 0, sizeof(ag->code));
     if (find_kept(ag, ops, size, base + PLANS[p].vtable)) {
+        if (detoured) {
+            bool match = detoured == AG_SITES;
+            for (int i = 0; i < AG_SITES && match; i++) match = detour_cave[i] == ag->cave[i];
+            if (!match) return AG_CHANGED;
+            ag->adopted = true;
+        }
         ag->caves_in = ag->reused = true;
         return AG_OK;
     }
+    if (detoured) return AG_CHANGED;
     const AgStatus st = find_caves(ag, ops, size, ag->ncaves);
     if (st == AG_OK) assemble(ag, base + PLANS[p].vtable);
     return st;
@@ -304,6 +328,7 @@ AgStatus ag_on(Ag *ag, const AgOps *ops, uint64_t base, uint64_t size) {
         }
         ag->caves_in = true;
     }
+    if (ag->adopted) return AG_OK;
     for (int i = 0; i < AG_SITES; i++) {
         if (ag->id[i] >= 0) continue;
         const int rc = ops->install(ag->site[i], &ag->original[i], &ag->detour[i], 4, false, &ag->id[i]);
@@ -317,6 +342,7 @@ AgStatus ag_on(Ag *ag, const AgOps *ops, uint64_t base, uint64_t size) {
 }
 
 int ag_installed(const Ag *ag) {
+    if (ag->adopted) return AG_SITES;
     int n = 0;
     for (int i = 0; i < AG_SITES; i++) n += ag->id[i] >= 0;
     return n;
