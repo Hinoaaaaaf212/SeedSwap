@@ -86,6 +86,8 @@ the ban warning at the top first.
   SeedSwap can't read the Edition, hold R while you start it, open SeedSwap from there once and try again.
 - It starts only while kaiHEN runs. If it doesn't start after a restart, open SeedSwap once, then start
   the game.
+- It works next to [sw2-home-tiles](https://github.com/ItsNerisma/sw2-home-tiles). Restart the console after you add
+  or update either one.
 - It has its own save, separate from the copy in SeedSwap's library.
 - To add DLC, put the DLC dumps in `SD:/switch/seedswap/nsp/`, pick the game in **HOME** and choose
   **Add DLC**.

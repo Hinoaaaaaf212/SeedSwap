@@ -30,8 +30,12 @@ typedef struct {
     int (*remove)(void *ctx, int id);
 } SigOps;
 
+typedef enum { SIG_ALONE, SIG_BUSY, SIG_BESIDE } SigNeighbour;
+
 typedef struct {
     uint64_t base, size;
+    uint64_t spot[SIG_SITES];
+    bool beside;
     uint64_t site[SIG_SITES];
     uint32_t original[SIG_SITES];
     uint64_t caves[SIG_MAX_CAVES];
@@ -50,7 +54,9 @@ typedef struct {
     char note[96];
 } Sig;
 
-int sig_locate(Sig *s, const SigOps *ops, uint64_t base, uint64_t size);
+int sig_scan(Sig *s, const SigOps *ops, uint64_t base, uint64_t size);
+SigNeighbour sig_neighbour(const Sig *s, const SigOps *ops);
+int sig_locate(Sig *s, const SigOps *ops);
 int sig_set(Sig *s, const SigOps *ops, uint32_t want);
 uint32_t sig_refresh(Sig *s, const SigOps *ops);
 int sig_program(const Sig *s, int f, uint8_t out[][16], int max);
