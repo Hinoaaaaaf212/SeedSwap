@@ -1527,7 +1527,6 @@ static void nacp_apply_root_acd_fix(uint8_t *nacp, uint64_t tid, bool promote_ac
             wr64(nacp + 0x34e8, tid & ~0xfffull);
         }
     } else if (promote_acd1) {
-        nacp[0x34d1] = 1;
         nacp[0x3217] = 1;
     }
 }
