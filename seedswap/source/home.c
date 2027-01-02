@@ -22,6 +22,7 @@
 #include "pkg.h"
 #include "stage.h"
 #include "stand.h"
+#include "titleinfo.h"
 
 #define MAX_METAS 2
 #define STORAGE_NAND 4
@@ -128,6 +129,8 @@ typedef struct {
     const uint8_t *icon;
     size_t icon_n;
     bool icon_used, icon_kept;
+    uint8_t *dump_icon;
+    size_t dump_icon_n;
     HomeTarget t;
     uint8_t (*console)[24];
     int console_n, console_cap;
@@ -199,6 +202,7 @@ static const char *base_name(const char *path) {
 
 static void job_close(Job *j) {
     free(j->donor.npdm);
+    free(j->dump_icon);
     free(j->fitted_npdm);
     free(j->stand_game);
     for (int i = 0; i < j->meta_count; i++) free(j->metas[i].cnmt);
@@ -401,6 +405,9 @@ static bool job_open(const char *base_path, const char *update_path, const char 
         snprintf(in->display_version, sizeof(in->display_version), "%s", ctl.display_version);
         j->device_size = (int64_t)ctl.save_device;
         j->device_journal = (int64_t)ctl.save_device_journal;
+        j->dump_icon = ctl.icon;
+        j->dump_icon_n = ctl.icon_size;
+        ctl.icon = NULL;
         pkg_control_free(&ctl);
     }
     if (!in->name[0]) nsp_name_from_file(base_path, in->name, sizeof(in->name));
@@ -512,6 +519,37 @@ static bool write_whole(const char *path, const void *data, size_t n) {
     bool ok = f && vfs_write(f, 0, data, n) == 0 && vfs_flush(f) == 0;
     if (f) vfs_close(f);
     return ok;
+}
+
+#define ICON_KEPT_MAX (512u * 1024)
+
+static void kept_icon_path(uint64_t app, bool chosen, char *out, size_t n) {
+    char dir[SS_PATH_MAX + 32];
+    kept_dir(app, dir, sizeof(dir));
+    snprintf(out, n, "%s/%s.jpg", dir, chosen ? "icon-chosen" : "icon");
+}
+
+static void icon_keep(uint64_t app, bool chosen, const uint8_t *icon, size_t n) {
+    char path[SS_PATH_MAX + 80], dir[SS_PATH_MAX + 32];
+    uint8_t *made = NULL;
+    size_t size = 0;
+    if (!icon || !n) return;
+    kept_dir(app, dir, sizeof(dir));
+    kept_icon_path(app, chosen, path, sizeof(path));
+    bool fits = titleinfo_icon_from_image(icon, n, &made, &size) && titleinfo_icon_fit(&made, &size, HOME_ICON_MAX);
+    bool ok = (fits || n <= ICON_KEPT_MAX) && mkdirs(VFS_SD, dir) &&
+              write_whole(path, fits ? made : icon, fits ? size : n);
+    if (!ok) app_log("HOME: %016llx: its icon for SeedSwap's list was not kept", (unsigned long long)app);
+    free(made);
+}
+
+bool home_kept_icon(uint64_t app, void **jpeg, size_t *n) {
+    char path[SS_PATH_MAX + 80];
+    for (int chosen = 1; chosen >= 0; chosen--) {
+        kept_icon_path(app, chosen, path, sizeof(path));
+        if (vfs_stat(VFS_SD, path, NULL, NULL) == 0 && read_blob(VFS_SD, path, ICON_KEPT_MAX, jpeg, n)) return true;
+    }
+    return false;
 }
 
 static bool write_ini(const Job *j, bool complete) {
@@ -3210,6 +3248,8 @@ bool home_install(const char *base_path, const char *update_path, const char *ke
     if (home_launch_version(app, j->info.entry_version)) app_log("HOME: launch version not set (%s)", home_last_error());
     if (home_control_invalidate(app)) app_log("HOME: name cache not cleared (%s)", home_last_error());
     if (!write_ini(j, true)) app_log("HOME: %s not marked complete (%s)", path, vfs_last_error());
+    icon_keep(app, false, j->dump_icon, j->dump_icon_n);
+    if (j->icon_used && !j->icon_kept) icon_keep(app, true, j->icon, j->icon_n);
     j->info.complete = true;
     j->info.icon = !icon ? 0 : j->icon_used && !j->icon_kept ? 1 : -1;
     if (out) *out = j->info;
@@ -3463,6 +3503,12 @@ int home_set_icon(uint64_t app, const char *keys_path, const uint8_t *icon, size
     }
     if (changed && home_control_invalidate(app)) app_log("HOME: name cache not cleared (%s)", home_last_error());
     if (!ic && !failed) snprintf(err, errn, "The game has no control data on HOME.");
+    if (changed && !failed) {
+        char kept[SS_PATH_MAX + 80];
+        kept_icon_path(app, true, kept, sizeof(kept));
+        if (icon) icon_keep(app, true, icon, icon_n);
+        else if (vfs_stat(VFS_SD, kept, NULL, NULL) == 0) vfs_delete(VFS_SD, kept);
+    }
     r = failed || !ic ? -1 : changed > 0;
 close:
     home_close();

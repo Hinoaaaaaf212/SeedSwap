@@ -51,6 +51,7 @@ bool home_check(const char *base_path, const char *update_path, const char *keys
                 HomeInstall *out, char *err, size_t errn);
 bool home_install(const char *base_path, const char *update_path, const char *keys_path, const HomeTarget *t,
                   const uint8_t *icon, size_t icon_n, ProgressFn cb, HomeInstall *out, char *err, size_t errn);
+bool home_kept_icon(uint64_t app, void **jpeg, size_t *n);
 int home_set_icon(uint64_t app, const char *keys_path, const uint8_t *icon, size_t icon_n, char *err, size_t errn);
 typedef struct {
     int64_t bytes;
