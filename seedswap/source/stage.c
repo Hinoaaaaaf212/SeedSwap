@@ -599,6 +599,66 @@ static int fit_services(uint8_t *aci, uint32_t aci_size, const uint8_t *allowed,
     return dropped;
 }
 
+#define CAP_EMPTY 0xFFFFFFFFu
+
+static uint32_t cap_find(const uint8_t *k, uint32_t n, int id) {
+    for (uint32_t i = 0; i + 4 <= n; i += 4)
+        if (cap_id(rd32(k + i)) == id) return rd32(k + i);
+    return CAP_EMPTY;
+}
+
+static bool cap_has(const uint8_t *k, uint32_t n, uint32_t v) {
+    for (uint32_t i = 0; i + 4 <= n; i += 4)
+        if (rd32(k + i) == v) return true;
+    return false;
+}
+
+static void fit_range(uint32_t *low, uint32_t *high, uint32_t rlow, uint32_t rhigh) {
+    uint32_t a = *low > rlow ? *low : rlow, b = *high < rhigh ? *high : rhigh;
+    *low = a <= b ? a : rlow;
+    *high = a <= b ? b : rhigh;
+}
+
+static uint32_t fit_threads(uint8_t *npdm, uint32_t v, uint32_t r) {
+    uint32_t pmax = v >> 4 & 0x3f, pmin = v >> 10 & 0x3f, cmin = v >> 16 & 0xff, cmax = v >> 24;
+    fit_range(&pmin, &pmax, r >> 10 & 0x3f, r >> 4 & 0x3f);
+    fit_range(&cmin, &cmax, r >> 16 & 0xff, r >> 24);
+    uint32_t want = (v & 0xf) | pmax << 4 | pmin << 10 | cmin << 16 | cmax << 24;
+    if (want == v) return v;
+    if (npdm[0x0e] < pmin) npdm[0x0e] = (uint8_t)pmin;
+    if (npdm[0x0e] > pmax) npdm[0x0e] = (uint8_t)pmax;
+    if (npdm[0x0f] < cmin) npdm[0x0f] = (uint8_t)cmin;
+    if (npdm[0x0f] > cmax) npdm[0x0f] = (uint8_t)cmax;
+    return want;
+}
+
+static uint32_t fit_syscalls(uint32_t v, const uint8_t *k, uint32_t n) {
+    if (cap_has(k, n, v)) return v;
+    for (uint32_t i = 0; i + 4 <= n; i += 4)
+        if (cap_id(rd32(k + i)) == 4 && rd32(k + i) >> 29 == v >> 29) return rd32(k + i);
+    return CAP_EMPTY;
+}
+
+static bool map_allowed(uint32_t at, uint32_t size, const uint8_t *k, uint32_t n) {
+    uint32_t start = at >> 7 & 0xffffff, end = start + (size >> 7 & 0xffffff);
+    for (uint32_t i = 0; i + 8 <= n; i += 4) {
+        uint32_t a = rd32(k + i), s = rd32(k + i + 4);
+        if (cap_id(a) != 6) continue;
+        i += 4;
+        uint32_t from = a >> 7 & 0xffffff;
+        if (cap_id(s) == 6 && a >> 31 == at >> 31 && s >> 31 == size >> 31 && from <= start &&
+            end <= from + (s >> 7 & 0xffffff))
+            return true;
+    }
+    return false;
+}
+
+static const char *cap_name(int id) {
+    return id == 3 ? "thread limits" : id == 4 ? "system calls" : id == 6 || id == 7 || id == 10 ? "memory map"
+           : id == 11 ? "interrupts" : id == 13 ? "program type" : id == 14 ? "kernel version"
+           : id == 15 ? "handle table" : "debug flags";
+}
+
 int npdm_fit_acid(uint8_t *npdm, size_t n, char *note, size_t noten) {
     note[0] = 0;
     Npdm x;
@@ -612,12 +672,18 @@ int npdm_fit_acid(uint8_t *npdm, size_t n, char *note, size_t noten) {
     for (uint32_t i = 0; i + 4 <= kn; i += 4) {
         uint32_t v = rd32(k + i), want = v;
         int id = cap_id(v);
-        if (id < 13 || id > 16) continue;
-        uint32_t r = 0;
-        bool found = false;
-        for (uint32_t j = 0; !found && j + 4 <= dn; j += 4)
-            if (cap_id(rd32(dk + j)) == id) found = true, r = rd32(dk + j);
-        if (!found) want = 0xFFFFFFFFu;
+        bool pair = id == 6 && i + 8 <= kn;
+        if (pair && map_allowed(v, rd32(k + i + 4), dk, dn)) {
+            i += 4;
+            continue;
+        }
+        if (id != 3 && id != 4 && id != 6 && id != 7 && id != 10 && id != 11 && (id < 13 || id > 16)) continue;
+        uint32_t r = cap_find(dk, dn, id);
+        if (r == CAP_EMPTY || id == 6) want = CAP_EMPTY;
+        else if (id == 3) want = fit_threads(npdm, v, r);
+        else if (id == 4) want = fit_syscalls(v, dk, dn);
+        else if (id == 7) want = cap_has(dk, dn, v) ? v : CAP_EMPTY;
+        else if (id == 10 || id == 11) want = v;
         else if (id == 13 || id == 14) want = r;
         else if (id == 15) {
             uint32_t size = (v >> 16) & 0x3ff, limit = (r >> 16) & 0x3ff;
@@ -629,15 +695,16 @@ int npdm_fit_acid(uint8_t *npdm, size_t n, char *note, size_t noten) {
         }
         if (want == v) continue;
         char item[64];
-        if (id == 14 && want != 0xFFFFFFFFu)
+        if (id == 14 && want != CAP_EMPTY)
             snprintf(item, sizeof(item), "kernel version %u.%u to %u.%u", v >> 19, (v >> 15) & 0xf, want >> 19,
                      (want >> 15) & 0xf);
         else
-            snprintf(item, sizeof(item), "%s %s", id == 13 ? "program type" : id == 14 ? "kernel version"
-                     : id == 15 ? "handle table" : "debug flags", want == 0xFFFFFFFFu ? "removed" : "lowered");
+            snprintf(item, sizeof(item), "%s %s", cap_name(id), want == CAP_EMPTY ? "removed"
+                     : id == 4 ? "set to the host's" : "lowered");
         size_t at = strlen(note);
         snprintf(note + at, noten - at, "%s%s", at ? ", " : "", item);
         wr32(k + i, want);
+        if (pair) wr32(k + (i += 4), CAP_EMPTY);
         changed++;
     }
     uint32_t sn;
