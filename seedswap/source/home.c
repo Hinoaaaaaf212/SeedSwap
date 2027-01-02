@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "home.h"
 #include "aoc.h"
+#include "compat_words.h"
 #include "dlc_game.h"
 #include "home_prebuild.h"
 #include "wb.h"
@@ -389,6 +390,7 @@ static bool job_open(const char *base_path, const char *update_path, const char 
     HomeInstall *in = &j->info;
     in->app_id = app->title_id;
     in->version = patch ? patch->version : app->version;
+    in->entry_version = in->version;
     bool s2_edition = false;
     for (int i = 0; i < j->item_count; i++)
         if (j->items[i].program && (j->items[i].program_id >> 56) == 0x04 && (j->items[i].program_id & 0xfff) > 0)
@@ -479,8 +481,6 @@ static void ini_path(uint64_t app, char *out, size_t n) {
     snprintf(out, n, "%s/%016llx.ini", HOME_DIR, (unsigned long long)app);
 }
 
-/* Switch 2 Editions carry a non-zero program index (e.g. ...001); older
- * SeedSwap builds named their .ini with the masked base ID (...000). */
 static bool find_ini(uint64_t app, char *out, size_t n) {
     ini_path(app, out, n);
     if (vfs_stat(VFS_SD, out, NULL, NULL) == 0) return true;
@@ -520,9 +520,11 @@ static bool write_ini(const Job *j, bool complete) {
     if (!t) return false;
     const HomeInstall *in = &j->info;
     snprintf(t, cap,
-             "app=%016llx\nversion=%u\ndisplay_version=%s\nname=%s\nsigner=%s\ncomplete=%d\ncontents=%d\nbytes=%lld\n"
+             "app=%016llx\nversion=%u\nentry_version=%u\ndisplay_version=%s\nname=%s\nsigner=%s\ncomplete=%d\n"
+             "contents=%d\nbytes=%lld\n"
              "converted=%d\ncode_infos=%d\nwhere=%s\nfiles=%s\n",
-             (unsigned long long)in->app_id, in->version, in->display_version, in->name, in->signer, complete ? 1 : 0,
+             (unsigned long long)in->app_id, in->version, in->entry_version, in->display_version, in->name, in->signer,
+             complete ? 1 : 0,
              in->contents, (long long)in->bytes, in->converted, in->code_infos, in->where == HOME_NAND ? "nand" : "sd",
              in->files_sd ? "sd" : "installed");
     for (int i = 0; i < j->meta_count; i++) {
@@ -568,6 +570,25 @@ static uint8_t *ini_records(const char *t, const char *name, int *n) {
     return r;
 }
 
+static void drop_double(uint64_t app, const uint8_t *keys, int n) {
+    uint64_t base = app & ~0xfffull;
+    uint8_t got[64][24];
+    int ng = 0;
+    if (!keys || base == app || home_record_exists(base) != 1) return;
+    if (home_record_list(base, got, 64, &ng) || ng < 1 || ng >= 64) return;
+    for (int i = 0; i < ng; i++) {
+        bool ours = false;
+        for (int k = 0; k < n && !ours; k++) ours = !memcmp(got[i], keys + 16 * k, 16);
+        if (!ours) return;
+    }
+    if (home_record_delete(base)) {
+        app_log("HOME: double entry %016llx not removed (%s)", (unsigned long long)base, home_last_error());
+        return;
+    }
+    home_control_invalidate(base);
+    app_log("HOME: double entry %016llx of %016llx removed", (unsigned long long)base, (unsigned long long)app);
+}
+
 static int push_entry(uint64_t app, const uint8_t *keys, int n, const char *ini) {
     int nb = 0;
     uint8_t *b = ini ? ini_records(ini, "beside=", &nb) : NULL;
@@ -582,6 +603,7 @@ static bool parse_install(const char *text, HomeInstall *out) {
     if (!ini_get(text, "app", v, sizeof(v))) return false;
     out->app_id = strtoull(v, NULL, 16);
     out->version = (uint32_t)ini_get_i64(text, "version", 0);
+    out->entry_version = (uint32_t)ini_get_i64(text, "entry_version", out->version);
     if (ini_get(text, "display_version", v, sizeof(v)))
         snprintf(out->display_version, sizeof(out->display_version), "%s", v);
     if (ini_get(text, "name", v, sizeof(v))) snprintf(out->name, sizeof(out->name), "%s", v);
@@ -1068,7 +1090,7 @@ static bool undo(uint64_t app, const char *text, bool record, char *err, size_t 
     char sdir[64];
     klfs_dir(app, sdir, sizeof(sdir));
     stand_clear(sdir, "home");
-    dlc_beside_clear(sdir, app);
+    dlc_beside_clear(sdir, app & ~0xfffull);
     char dir[SS_PATH_MAX + 32];
     kept_dir(app, dir, sizeof(dir));
     if (vfs_stat(VFS_SD, dir, NULL, NULL) == 0 && vfs_rmtree(VFS_SD, dir))
@@ -1119,6 +1141,10 @@ bool home_remove(uint64_t app, char *err, size_t errn) {
         free(t);
         return false;
     }
+    int nl = 0;
+    uint8_t *listed = ini_keys(t, &nl);
+    drop_double(app, listed, nl);
+    free(listed);
     bool ok = undo(app, t, true, err, errn);
     if (ok && home_control_invalidate(app)) {}
     home_close();
@@ -2889,6 +2915,47 @@ static bool console_plan(Job *j, const char *base_path, const char *keys_path, c
     return true;
 }
 
+uint32_t home_launch_needs(const HomeInstall *in, bool *blocked) {
+    uint32_t newest = 0;
+    char why[160];
+    int r = cw_launch_block(in->app_id, &newest, why, sizeof(why));
+    if (!r && (in->app_id & 0xfffull)) r = cw_launch_block(in->app_id & ~0xfffull, &newest, why, sizeof(why));
+    if (r < 0) app_log("HOME: the firmware's list of blocked versions can't be read: %s", why);
+    *blocked = r > 0 && in->entry_version <= newest;
+    if (!*blocked) return 0;
+    bool newer = in->version == 0 && in->entry_version == 0 && strchr(in->display_version, '.') &&
+                 strcmp(in->display_version, "1.0.0");
+    app_log("HOME: %016llx: the firmware blocks it up to v%u; it is v%u (%s)%s", (unsigned long long)in->app_id, newest,
+            in->entry_version, in->display_version, newer ? "" : ", so it needs a real update");
+    return newer ? newest + 0x10000 : 0;
+}
+
+static int version_key(const uint8_t *keys, int n, uint64_t app) {
+    int at = -1;
+    for (int i = 0; i < n; i++) {
+        const uint8_t *k = keys + 16 * i;
+        if ((rd64(k) & ~0xfffull) != (app & ~0xfffull)) continue;
+        if (k[12] == META_PATCH) return i;
+        if (k[12] == META_APPLICATION && at < 0) at = i;
+    }
+    return at;
+}
+
+static void raise_past_block(Job *j) {
+    uint64_t app = j->info.app_id;
+    for (int i = 0; i < j->console_n; i++)
+        if (j->keep[i] && j->console[i][12] == META_PATCH) return;
+    bool blocked;
+    uint32_t needs = home_launch_needs(&j->info, &blocked);
+    if (!needs) return;
+    uint8_t keys[MAX_METAS][16];
+    for (int i = 0; i < j->meta_count; i++) memcpy(keys[i], j->metas[i].key, 16);
+    int at = version_key(keys[0], j->meta_count, app);
+    if (at < 0) return;
+    wr32(j->metas[at].key + 8, needs);
+    j->info.entry_version = needs;
+}
+
 static int check_free(Job *j, const char *base_path, const char *keys_path, char *err, size_t errn) {
     uint64_t app = j->info.app_id;
     int exists = home_record_exists(app);
@@ -2896,12 +2963,18 @@ static int check_free(Job *j, const char *base_path, const char *keys_path, char
         snprintf(err, errn, "The console's title list cannot be read (%s).", home_last_error());
         return -1;
     }
-    bool ours = home_is_ours(app);
+    char path[96];
+    bool ours = find_ini(app, path, sizeof(path));
     j->console_n = 0;
     if (ours) {
-        char path[96];
-        ini_path(app, path, sizeof(path));
         char *t = read_text(VFS_SD, path, 64 * 1024);
+        HomeInstall was;
+        if (t && parse_install(t, &was) && was.app_id != app) {
+            snprintf(err, errn, "%s (%016llx) is already on HOME and shares this game's files. Remove it from HOME "
+                     "first.", was.name, (unsigned long long)was.app_id);
+            free(t);
+            return -1;
+        }
         int n = 0;
         uint8_t *c = t ? ini_records(t, "console=", &n) : NULL;
         if (c && n && console_room(j, n)) {
@@ -2942,6 +3015,7 @@ static int check_free(Job *j, const char *base_path, const char *keys_path, char
                          "SeedSwap leaves it alone.", home_where_name(j->info.where));
                 return -1;
             }
+    raise_past_block(j);
     return ours ? 1 : 0;
 }
 
@@ -3003,7 +3077,7 @@ bool home_check(const char *base_path, const char *update_path, const char *keys
         home_close();
     }
     char path[96];
-    ini_path(j->info.app_id, path, sizeof(path));
+    find_ini(j->info.app_id, path, sizeof(path));
     char *old = ok ? read_text(VFS_SD, path, 64 * 1024) : NULL;
     HomeInstall was;
     if (old && room >= 0 && parse_install(old, &was) && was.where == where) room += was.bytes;
@@ -3054,7 +3128,9 @@ bool home_install(const char *base_path, const char *update_path, const char *ke
     int state = check_free(j, base_path, keys_path, err, errn);
     if (state < 0) goto close;
     if (state == 1) {
-        char *old = read_text(VFS_SD, path, 64 * 1024);
+        char from[96];
+        find_ini(app, from, sizeof(from));
+        char *old = read_text(VFS_SD, from, 64 * 1024);
         bool had_old = old != NULL;
         HomeWhere at = old ? where_of(old) : where;
         bool gone = old && (at == where || open_where(at, e2, sizeof(e2))) && undo(app, old, true, e2, sizeof(e2));
@@ -3064,6 +3140,7 @@ bool home_install(const char *base_path, const char *update_path, const char *ke
             snprintf(err, errn, "The earlier install could not be removed: %s", had_old ? e2 : "its list cannot be read.");
             goto close;
         }
+        if (strcmp(from, path)) vfs_delete(VFS_SD, from);
         hosts_forget_asked(app);
         if (at != where) app_log("HOME: the earlier install %s removed", home_where_name(at));
     }
@@ -3075,10 +3152,13 @@ bool home_install(const char *base_path, const char *update_path, const char *ke
     {
         char dir[64];
         klfs_dir(app, dir, sizeof(dir));
-        dlc_beside_clear(dir, app);
+        dlc_beside_clear(dir, app & ~0xfffull);
     }
     app_log("HOME: installing %016llx v%u %s: %d files, %lld bytes, %d with a title key", (unsigned long long)app,
             j->info.version, home_where_name(where), j->info.contents, (long long)j->info.bytes, j->info.converted);
+    if (j->info.entry_version != j->info.version)
+        app_log("HOME: %016llx: its HOME entry gets v%u instead of v%u", (unsigned long long)app, j->info.entry_version,
+                j->info.version);
     int64_t done = 0;
     for (int i = 0; i < j->item_count; i++)
         if (!install_item(j, i, cb, &done, &stopped, err, errn)) goto close;
@@ -3125,7 +3205,7 @@ bool home_install(const char *base_path, const char *update_path, const char *ke
         else
             app_log("HOME: %016llx: device save %s", (unsigned long long)app, made ? "made" : "already there");
     }
-    if (home_launch_version(app, j->info.version)) app_log("HOME: launch version not set (%s)", home_last_error());
+    if (home_launch_version(app, j->info.entry_version)) app_log("HOME: launch version not set (%s)", home_last_error());
     if (home_control_invalidate(app)) app_log("HOME: name cache not cleared (%s)", home_last_error());
     if (!write_ini(j, true)) app_log("HOME: %s not marked complete (%s)", path, vfs_last_error());
     j->info.complete = true;
@@ -3965,8 +4045,9 @@ static VersionEntry *vl_read(uint32_t *count, char *err, size_t errn) {
     return NULL;
 }
 
-bool home_hide_update(uint64_t app, uint32_t version, char *err, size_t errn) {
+bool home_hide_update(uint64_t app, uint32_t version, bool *changed, char *err, size_t errn) {
     app &= ~0xfffull;
+    *changed = false;
     uint32_t count = 0;
     VersionEntry *list = vl_read(&count, err, errn);
     if (!list) return false;
@@ -3992,8 +4073,12 @@ bool home_hide_update(uint64_t app, uint32_t version, char *err, size_t errn) {
             if (!ok) snprintf(err, errn, "The console's version list can't be written: %s", home_last_error());
             else app_log("HOME: version list: %016llx newest %u (was %u, required %u)", (unsigned long long)hit->app,
                          version, was, was_required);
+            *changed = ok;
         }
         free(rec);
+    } else {
+        app_log("HOME: version list: nothing to hide for %016llx v%u (%s)", (unsigned long long)app, version,
+                hit ? "its entry asks for nothing newer" : "it has no entry");
     }
     free(list);
     return ok;
@@ -4040,7 +4125,45 @@ bool home_updates_hidden(void) {
     return vfs_stat(VFS_SD, p, NULL, NULL) == 0;
 }
 
-bool home_repair_record(uint64_t app, char *err, size_t errn) {
+static char *raise_installed(const char *text, uint8_t *key, uint32_t version, char *err, size_t errn) {
+    uint8_t *blob = malloc(META_MAX), up[16];
+    char *t = malloc(strlen(text) + 1), *line, num[16], was[40] = "key=", now[40] = "key=";
+    size_t n = 0;
+    if (!blob || !t) {
+        snprintf(err, errn, "Not enough memory.");
+        goto fail;
+    }
+    memcpy(up, key, 16);
+    wr32(up + 8, version);
+    hex(key, 16, was + 4);
+    hex(up, 16, now + 4);
+    strcpy(t, text);
+    if (!(line = strstr(t, was))) {
+        snprintf(err, errn, "Its install list cannot be read.");
+        goto fail;
+    }
+    memcpy(line, now, strlen(now));
+    snprintf(num, sizeof(num), "%u", version);
+    ini_text_set(&t, "entry_version", num);
+    if (!t) {
+        snprintf(err, errn, "Not enough memory.");
+        goto fail;
+    }
+    if (home_meta_get(key, blob, META_MAX, &n) || home_meta_set(up, blob, n)) {
+        snprintf(err, errn, "Its content list could not be given version %u (%s).", version, home_last_error());
+        goto fail;
+    }
+    memcpy(key, up, 16);
+    free(blob);
+    return t;
+fail:
+    free(blob);
+    free(t);
+    return NULL;
+}
+
+bool home_repair_record(uint64_t app, uint32_t *raised, char *err, size_t errn) {
+    *raised = 0;
     char path[200];
     find_ini(app, path, sizeof(path));
     char *t = read_text(VFS_SD, path, 64 * 1024);
@@ -4061,37 +4184,56 @@ bool home_repair_record(uint64_t app, char *err, size_t errn) {
     }
     bool ok = open_where(in.where, err, errn);
     if (ok) {
-        if (home_record_exists(id) == 1 && home_record_delete(id)) {
+        drop_double(id, listed, nl);
+        bool blocked;
+        uint32_t needs = home_launch_needs(&in, &blocked), entry = in.entry_version;
+        uint8_t was[16];
+        char *nt = NULL;
+        int at = version_key(listed, nl, id), nb = 0;
+        uint8_t *beside = ini_records(t, "beside=", &nb);
+        for (int i = 0; beside && i < nb; i++)
+            if (beside[24 * i + 12] == META_PATCH) at = -1;
+        free(beside);
+        if (at >= 0 && needs) {
+            memcpy(was, listed + 16 * at, 16);
+            nt = raise_installed(t, listed + 16 * at, needs, err, errn);
+            ok = nt != NULL;
+            if (ok && !write_text(VFS_SD, path, nt)) {
+                snprintf(err, errn, "%s cannot be written (%s).", path, vfs_last_error());
+                ok = false;
+            }
+            if (ok) entry = needs;
+        }
+        if (!ok) {
+            app_log("ERROR HOME: %016llx: not raised to v%u: %s", (unsigned long long)id, needs, err);
+        } else if (home_record_exists(id) == 1 && home_record_delete(id)) {
             snprintf(err, errn, "The old HOME entry could not be removed (%s).", home_last_error());
             ok = false;
         } else if (push_entry(id, listed, nl, t)) {
             snprintf(err, errn, "The HOME entry could not be added again (%s).", home_last_error());
             ok = false;
         } else {
-            /* Clean up a duplicate masked record created by older builds. */
-            uint64_t masked = id & ~0xfffull;
-            if (masked != id && home_record_exists(masked) == 1) {
-                uint8_t got[64][24];
-                int ng = 0;
-                if (home_record_list(masked, got, 64, &ng) == 0 && ng > 0) {
-                    bool all_ours = true;
-                    for (int i = 0; i < ng && all_ours; i++) {
-                        bool match = false;
-                        for (int k = 0; k < nl && !match; k++)
-                            match = !memcmp(got[i], listed + 16 * k, 16);
-                        if (!match) all_ours = false;
-                    }
-                    if (all_ours && home_record_delete(masked) == 0) {
-                        home_control_invalidate(masked);
-                        app_log("HOME: removed duplicate masked record %016llx for %016llx",
-                                (unsigned long long)masked, (unsigned long long)id);
-                    }
-                }
+            if (nt) {
+                if (home_meta_remove(was)) app_log("HOME: old content list not removed (%s)", home_last_error());
+                app_log("HOME: %016llx: its HOME entry went from v%u to v%u", (unsigned long long)id,
+                        in.entry_version, entry);
+                *raised = entry;
             }
-            home_launch_version(id, in.version);
+            home_launch_version(id, entry);
             home_control_invalidate(id);
-            app_log("HOME: repaired record for %016llx (%d meta key(s))", (unsigned long long)id, nl);
+            app_log("HOME: repaired record for %016llx (%d meta key(s)), v%u", (unsigned long long)id, nl,
+                    entry);
         }
+        if (!ok && nt) {
+            if (write_text(VFS_SD, path, t)) {
+                home_meta_remove(listed + 16 * at);
+                memcpy(listed + 16 * at, was, 16);
+                if (!home_record_exists(id) && push_entry(id, listed, nl, t))
+                    app_log("ERROR HOME: %016llx: its HOME entry could not be put back (%s)", (unsigned long long)id,
+                            home_last_error());
+            } else app_log("ERROR HOME: %s could not be put back (%s)", path, vfs_last_error());
+        }
+        free(nt);
         home_close();
     }
     free(t);
