@@ -1,10 +1,10 @@
 # seedswap-sig
 
-SeedSwap's signature patch plugin for kaiHEN 20261201.1 and newer. kaiHEN starts it from
+SeedSwap's signature patch plugin for kaiHEN 1.0.0 and newer. kaiHEN starts it from
 `SD:/kaihen/plugins/seedswap-sig.nso`; SeedSwap puts it there when Add to HOME needs it.
 
 It patches FS with libkaihen's `kaihen/patch.h`. That needs FS's process handle. SeedSwap gets it from HEN
-(`henGetFilesystemProcess`, kaiHEN 20261201.1 and newer) and gives the plugin a copy each time it starts. The
+(`henGetFilesystemProcess`, kaiHEN 1.0.0 and newer) and gives the plugin a copy each time it starts. The
 plugin also asks HEN for it once after each kaiHEN start, so SeedSwap needn't be opened first. Asking goes
 through RO, and RO and HEN can end up waiting for each other while HEN is busy with RO, which hangs the console.
 So it asks only once, after LayeredFS has written `SD:/kaihen/layeredfs/status.txt` for this start (HEN uses

@@ -908,7 +908,15 @@ static Result hen_open(Service *hen) {
 }
 
 static int g_level = -2;
+static int g_protocol = -2;
 static bool g_hen_patches;
+
+static int hen_status_protocol(Service *hen) {
+    if (g_protocol != -2) return g_protocol;
+    struct { u64 process_id; u32 protocol_version; Result initialization_result; } st = {0};
+    Result rc = serviceDispatchOut(hen, HEN_GET_STATUS, st);
+    return g_protocol = R_FAILED(rc) ? -1 : (int)st.protocol_version;
+}
 
 int plat_layeredfs(void) {
     if (g_level != -2) return g_level;
@@ -916,8 +924,9 @@ int plat_layeredfs(void) {
     struct { u32 phase; Result result; u64 detail; } st = {0};
     u32 on = 0;
     if (R_FAILED(hen_open(&hen))) return -1;
+    int proto = hen_status_protocol(&hen);
     Result rc = serviceDispatchOut(&hen, HEN_GET_LAYEREDFS_STATUS, st);
-    Result sig = serviceDispatchOut(&hen, HEN_GET_SIGNATURE_PATCHES, on);
+    Result sig = proto >= 15 ? (Result)HEN_UNKNOWN_COMMAND : serviceDispatchOut(&hen, HEN_GET_SIGNATURE_PATCHES, on);
     serviceClose(&hen);
     if (R_FAILED(rc)) return g_level = -1;
     g_hen_patches = R_SUCCEEDED(sig);
@@ -953,7 +962,7 @@ static bool plugin_status(SigCmdStatus *st) {
 
 static void plugin_give_fs(void) {
     static bool tried;
-    if (tried || plat_hen_protocol() < 14) return;
+    if (tried || plat_hen_protocol() < 15) return;
     tried = true;
     Service hen, p;
     Handle fs = INVALID_HANDLE;
@@ -985,18 +994,16 @@ SigSource plat_signature_source(void) {
         if (!plugin_status(&st)) return SIGSRC_NONE;
     }
     if (st.flags & SIGCMD_HAS_FS) return SIGSRC_PLUGIN;
-    return plat_hen_protocol() < 14 ? SIGSRC_PLUGIN_OLD_HEN : SIGSRC_PLUGIN_NO_FS;
+    return plat_hen_protocol() < 15 ? SIGSRC_PLUGIN_OLD_HEN : SIGSRC_PLUGIN_NO_FS;
 }
 
 int plat_hen_protocol(void) {
-    static int protocol = -2;
-    if (protocol != -2) return protocol;
+    if (g_protocol != -2) return g_protocol;
     Service hen;
-    struct { u64 process_id; u32 protocol_version; Result initialization_result; } st = {0};
-    if (R_FAILED(hen_open(&hen))) return protocol = -1;
-    Result rc = serviceDispatchOut(&hen, HEN_GET_STATUS, st);
+    if (R_FAILED(hen_open(&hen))) return g_protocol = -1;
+    int proto = hen_status_protocol(&hen);
     serviceClose(&hen);
-    return protocol = R_FAILED(rc) ? -1 : (int)st.protocol_version;
+    return proto;
 }
 
 int plat_signature_patches(void) {

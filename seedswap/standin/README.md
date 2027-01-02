@@ -14,7 +14,7 @@ there.
 
 It comes from the service stand-in in Olmectron's kaiHEN fork for nx2-flow
 (`github.com/Olmectron/kaihen`, `standin/`, GPL-2.0), without the parts that serve saves from the SD card.
-It needs only official kaiHEN 20261201.1 or newer.
+It needs only official kaiHEN 1.0.0 or newer.
 
 Build: `bash standin/build.sh` in `seedswap/`, with Docker and the ounce-devkit image. It downloads libkaihen
 from kaiHEN's 20261201.1 release and checks it. SeedSwap's build includes the `standin.nso` it makes.
