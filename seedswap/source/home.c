@@ -3213,8 +3213,7 @@ static bool job_target(Job *j, const HomeTarget *t, char *err, size_t errn) {
     j->info.where = t->where;
     j->info.files_sd = t->files == HOME_FILES_STUB || (t->files == HOME_FILES_DUMP && t->stub_package);
     if (j->donor.runs_as && j->info.files_sd) {
-        snprintf(err, errn, "No signature allows this game's ID, so the whole game has to be installed. Use system "
-                            "memory.");
+        snprintf(err, errn, "No signature allows this game's ID, so it can't run from the library. Use system memory.");
         return false;
     }
     if (t->files == HOME_FILES_DUMP) return true;
