@@ -242,10 +242,7 @@ bool stand_apply(const char *dir, const uint8_t *game, size_t gn, const uint8_t 
         return false;
     }
     snprintf(want, sizeof(want), "subsdk%d", slot);
-    if (had && strcmp(module, want)) {
-        remove_module(dir, module);
-        owners[0] = 0;
-    }
+    if (had && strcmp(module, want)) remove_module(dir, module);
     if (!had) owners[0] = 0;
     size_t n = 0;
     uint8_t *m = module_for(run, rn, &n);

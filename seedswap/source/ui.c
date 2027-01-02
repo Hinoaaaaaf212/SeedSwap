@@ -2887,19 +2887,8 @@ static void draw_convert(void) {
         y += INFO_H;
         int app_count = n->ok && n->kind != NSP_DLC ? dump_app_count(n) : 0;
         if (app_count > 1) {
-            v[0] = 0;
-            int shown = 0;
-            for (int i = 0; i < app_count && shown < 5; i++) {
-                char one[24];
-                snprintf(one, sizeof(one), "%s%016llX", shown ? ", " : "", (unsigned long long)n->app_ids[i]);
-                if (strlen(v) + strlen(one) + 1 < sizeof(v)) { strncat(v, one, sizeof(v) - strlen(v) - 1); shown++; }
-            }
-            if (app_count > shown) {
-                char more[24];
-                snprintf(more, sizeof(more), " +%d more", app_count - shown);
-                strncat(v, more, sizeof(v) - strlen(v) - 1);
-            }
-            info_row(x, y, w, "Title IDs", v, C_TEXT);
+            snprintf(v, sizeof(v), app_count < NSP_APP_MAX ? "%d in this dump" : "%d or more in this dump", app_count);
+            info_row(x, y, w, "Games", v, C_TEXT);
         } else {
             if (app_count == 1) snprintf(v, sizeof(v), "%016llX", (unsigned long long)n->app_ids[0]);
             else if (n->title_id) snprintf(v, sizeof(v), "%016llX", (unsigned long long)n->title_id);
@@ -4059,6 +4048,8 @@ static void home_all_run(void) {
     }
     bool all = n_ok == U.home_queue_n && app_rows_added();
     home_results_limit();
+    size_t end = strlen(U.home_results);
+    if (end && U.home_results[end - 1] == '\n') U.home_results[end - 1] = 0;
     if (all) {
         usb_delete(U.app_pick_usb_item.path);
         for (int k = 0; k < nu; k++)
@@ -5151,7 +5142,7 @@ static void usb_game_resume(void) {
         snprintf(U.dlg_body + n, sizeof(U.dlg_body) - n, "\n\nThe file holds other games too, so it stays in SD:%s.", NSP_DIR);
     } else if (in_file && (at < 0 || U.home_installs[at].dlc < in_file)) usb_kept();
     else usb_delete(it->path);
-    if (update[0] && path_update_only(update) && usb_drop(update)) usb_delete(update);
+    if (update[0] && strcmp(update, it->path) && path_update_only(update) && usb_drop(update)) usb_delete(update);
     U.app_pick_usb = false;
     reload();
 }
